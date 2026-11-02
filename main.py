@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
@@ -12,10 +13,11 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
-from .core import permissions, reminder, timeutil
+from .core import binding, permissions, reminder, timeutil
+from .core.binding import BoundGroupFilter
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ReminderScheduler
-from .core.store import MAX_TEAM_MEMBERS, SettingsError, Store, TeamError
+from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
 COMMAND_GROUP = "超核"
@@ -30,46 +32,60 @@ def _base_url(url: str) -> str:
     PLUGIN_NAME,
     "AsterleedsGuild0",
     "星痕共鸣超核小队签到提醒",
-    "0.1.0",
+    "0.2.0",
 )
 class SupercoreCheckin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
         data_dir = Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
         self.store = Store(data_dir)
+        binding.store = self.store
         self._scheduler = ReminderScheduler(
-            self._reminder_times, self._run_reminders
+            lambda now: timeutil.next_fire(now, self._reminder_times()), self._run_reminders
         )
-        context.register_web_api(
-            f"/{PLUGIN_NAME}/panel/state",
-            self.panel_state,
-            ["GET"],
-            "超核签到管理页面数据",
-        )
-        context.register_web_api(
-            f"/{PLUGIN_NAME}/panel/settings",
-            self.panel_save_settings,
-            ["POST"],
-            "保存超核签到设置",
-        )
-        context.register_web_api(
-            f"/{PLUGIN_NAME}/panel/teams/<team_id>/delete",
-            self.panel_delete_team,
-            ["POST"],
-            "删除超核小队",
-        )
+        self._congrats_scheduler = ReminderScheduler(self._next_end, self._run_congrats)
+        for route, handler, method in (
+            ("overview", self.panel_overview, "GET"),
+            ("bots", self.panel_bots, "GET"),
+            ("groups", self.panel_groups, "GET"),
+            ("bindings", self.panel_bindings, "POST"),
+            ("groups/toggle", self.panel_toggle_group, "POST"),
+            ("settings", self.panel_save_settings, "POST"),
+            ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
+        ):
+            context.register_web_api(
+                f"/{PLUGIN_NAME}/panel/{route}", handler, [method], "超核签到管理"
+            )
 
     async def initialize(self) -> None:
         self._scheduler.start()
+        self._congrats_scheduler.start()
         logger.info("[超核签到] 插件已启动")
 
     async def terminate(self) -> None:
         await self._scheduler.stop()
+        await self._congrats_scheduler.stop()
 
     # ---------------------------------------------------------------- 通用
 
     def _reminder_times(self) -> list[str]:
         return list(self.store.settings_snapshot().get("reminder_times") or [])
+
+    def _next_end(self, now):
+        end = timeutil.parse_datetime(self.store.settings_snapshot()["activity_end"])
+        return end if end and end > now else None
+
+    def _bound_event(self, event) -> bool:
+        return bool(event.get_group_id()) and self.store.is_bound(
+            str(event.get_platform_id() or ""), str(event.get_group_id() or "")
+        )
+
+    @staticmethod
+    def _member_labels(members):
+        return {
+            str(member["user_id"]): str(member.get("card") or member.get("nickname") or member["user_id"])
+            for member in members or [] if member.get("user_id") is not None
+        }
 
     @staticmethod
     def _at_targets(event: AstrMessageEvent) -> list[str]:
@@ -85,10 +101,21 @@ class SupercoreCheckin(Star):
     def _wake_prefix(self, umo: str) -> str:
         try:
             config = self.context.get_config(umo)
-            prefix = config["wake_prefix"][0] if config.get("wake_prefix") else ""
-        except Exception:  # noqa: BLE001 - 配置异常时使用占位符
+            prefixes = config["wake_prefix"]
+        except Exception:
+            logger.error("[超核签到] wake_prefix_lookup")
             return "<唤醒词>"
+        if not isinstance(prefixes, list):
+            logger.error("[超核签到] wake_prefix_type")
+            return "<唤醒词>"
+        if not prefixes:
+            return ""
+        prefix = prefixes[0]
         if not isinstance(prefix, str):
+            logger.error("[超核签到] wake_prefix_type")
+            return "<唤醒词>"
+        if any(unicodedata.category(char).startswith("C") for char in prefix):
+            logger.error("[超核签到] wake_prefix_control")
             return "<唤醒词>"
         return prefix
 
@@ -96,9 +123,10 @@ class SupercoreCheckin(Star):
         return f"{self._wake_prefix(umo)}{COMMAND_GROUP} {sub}"
 
     def _event_ids(self, event: AstrMessageEvent) -> tuple[str, str, str, str]:
-        umo = event.unified_msg_origin
+        # AstrBot 开启 unique_session 时群消息的 UMO 会按发送者拆分，小队数据统一用群级 UMO。
         platform_id = str(event.get_platform_id() or "")
         group_id = str(event.get_group_id() or "")
+        umo = f"{platform_id}:GroupMessage:{group_id}" if group_id else event.unified_msg_origin
         return umo, platform_id, group_id, str(event.get_sender_id() or "")
 
     def _enabled(self, umo: str) -> bool:
@@ -118,23 +146,27 @@ class SupercoreCheckin(Star):
             return "小队链接必须带 team_inv_code"
         return None
 
-    async def _render_card(self, html: str) -> str | None:
+    async def _render_card(self, card: tuple[str, dict[str, Any]]) -> str | None:
+        template, data = card
         try:
             return await self.html_render(
-                html, {}, options={"full_page": True, "type": "png"}
+                template, data, options={"full_page": True, "type": "png"}
             )
         except Exception:  # noqa: BLE001 - 渲染失败时降级为纯文本
             logger.exception("[超核签到] 卡片渲染失败")
             return None
 
-    async def _send_chain(self, umo: str, chain: list[Any]) -> None:
+    async def _send_chain(self, umo: str, chain: list[Any]) -> bool:
         try:
             await self.context.send_message(umo, MessageChain(chain=chain))
-        except Exception:  # noqa: BLE001 - 发送失败只记录
+            return True
+        except Exception:
             logger.exception(f"[超核签到] 消息发送失败 umo={umo}")
+            return False
 
     # ---------------------------------------------------------------- 指令：群管理
 
+    @filter.custom_filter(BoundGroupFilter, False)
     @filter.command_group(COMMAND_GROUP)
     def supercore(self):
         """超核小队签到"""
@@ -142,20 +174,11 @@ class SupercoreCheckin(Star):
     @supercore.command("开启")
     async def cmd_enable(self, event: AstrMessageEvent):
         umo, platform_id, group_id, _ = self._event_ids(event)
-        if not group_id:
-            yield event.plain_result("请在群聊中使用")
+        if not self._bound_event(event):
             return
         if not await permissions.can_manage_group(event):
             yield event.plain_result("需要群主、群管理员或 Bot 管理员才能开启")
             return
-        others = [g for g in self.store.enabled_groups() if g["umo"] != umo]
-        if others and not permissions.is_astrbot_admin(event):
-            yield event.plain_result(
-                f"已在群 {others[0].get('group_id')} 开启，请先在那里关闭，或由 Bot 管理员迁移"
-            )
-            return
-        for group in others:
-            self.store.set_group(group["umo"], group.get("platform_id", ""), group.get("group_id", ""), False)
         self.store.set_group(umo, platform_id, group_id, True)
         yield event.plain_result(
             f"已开启超核签到提醒。队员先发送 {self._cmd(umo, '建队 <小队链接>')} 登记小队"
@@ -164,6 +187,8 @@ class SupercoreCheckin(Star):
     @supercore.command("关闭")
     async def cmd_disable(self, event: AstrMessageEvent):
         umo, _, group_id, _ = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -176,6 +201,8 @@ class SupercoreCheckin(Star):
     @supercore.command("删除小队")
     async def cmd_delete_team(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -201,6 +228,8 @@ class SupercoreCheckin(Star):
     @supercore.command("建队")
     async def cmd_create_team(self, event: AstrMessageEvent, link: str = "", points: int = 0):
         umo, platform_id, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -235,6 +264,8 @@ class SupercoreCheckin(Star):
     @supercore.command("链接")
     async def cmd_set_link(self, event: AstrMessageEvent, link: str = ""):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -252,6 +283,8 @@ class SupercoreCheckin(Star):
     @supercore.command("校准")
     async def cmd_calibrate(self, event: AstrMessageEvent, points: int = -1):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -268,6 +301,8 @@ class SupercoreCheckin(Star):
     @supercore.command("加入")
     async def cmd_join(self, event: AstrMessageEvent, text: str = ""):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -312,34 +347,12 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result(f"已加入 {teams[0].get('name') or '小队'}")
 
-    @supercore.command("对应")
-    async def cmd_bind(self, event: AstrMessageEvent, index: int = 0):
-        umo, _, group_id, sender = self._event_ids(event)
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
-            return
-        team = self._team_for(umo, sender)
-        if team is None:
-            yield event.plain_result("仅超核小队成员可用")
-            return
-        targets = self._at_targets(event)
-        game_members = team.get("game_members") or []
-        if not targets or index < 1 or index > len(game_members):
-            yield event.plain_result(
-                f"用法：{self._cmd(umo, '对应 <序号> @某人')}；序号见状态卡片，接入活动数据后才可用"
-            )
-            return
-        member = game_members[index - 1]
-        mapping = dict(team.get("member_map") or {})
-        mapping[str(member)] = targets[0]
-        labels = dict(team.get("member_labels") or {})
-        labels[targets[0]] = str(member)
-        self.store.update_team(team["team_id"], member_map=mapping, member_labels=labels)
-        yield event.plain_result(f"已把 {member} 对应到 {targets[0]}")
 
     @supercore.command("退出提醒队列")
     async def cmd_leave(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -357,6 +370,8 @@ class SupercoreCheckin(Star):
     @supercore.command("解散")
     async def cmd_dissolve(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -372,6 +387,8 @@ class SupercoreCheckin(Star):
     @supercore.command("已签")
     async def cmd_mark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -385,6 +402,8 @@ class SupercoreCheckin(Star):
     @supercore.command("撤销")
     async def cmd_unmark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -400,6 +419,8 @@ class SupercoreCheckin(Star):
     @supercore.command("状态")
     async def cmd_status(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
             return
@@ -413,6 +434,7 @@ class SupercoreCheckin(Star):
         rows = reminder.member_rows(team, day["done"])
         points = self.store.manual_points(team)
         hint = reminder.tier_hint(points)
+        members = await group_members(self.context, str(event.get_platform_id()), group_id)
         html = reminder.compose_status_card(
             team=team,
             today=today,
@@ -421,6 +443,7 @@ class SupercoreCheckin(Star):
             settings=settings,
             source_label="手动记录",
             notes=[hint] if hint else [],
+            member_labels=self._member_labels(members),
         )
         card = await self._render_card(html)
         chain: list[Any] = [Comp.Plain(f"{team.get('name') or '小队'} 今日状态")]
@@ -429,14 +452,13 @@ class SupercoreCheckin(Star):
         chain.append(Comp.Plain(f"已签到 {len(rows) - len(reminder.pending_members(rows))}/{len(rows)} 人 · 小队 {points} 分"))
         yield event.chain_result(chain)
 
-    @supercore.command("签到")
-    async def cmd_auto_checkin(self, event: AstrMessageEvent):
-        yield event.plain_result("自动领取尚未启用")
 
     # ---------------------------------------------------------------- 回复提醒录入
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
     async def on_group_message(self, event: AstrMessageEvent):
+        if not self._bound_event(event):
+            return
         if (event.get_message_str() or "").strip() != "已签":
             return
         if not self._is_reply_to_reminder(event):
@@ -472,6 +494,8 @@ class SupercoreCheckin(Star):
             return
         today = timeutil.today(now_dt)
         for group in self.store.enabled_groups():
+            if not self.store.is_bound(group["platform_id"], group["group_id"]):
+                continue
             members = await group_members(self.context, group.get("platform_id", ""), group.get("group_id", ""))
             self_id = await bot_self_id(self.context, group.get("platform_id", ""))
             for team in self.store.teams(group["umo"]):
@@ -485,6 +509,8 @@ class SupercoreCheckin(Star):
         today: str,
         settings: dict[str, Any],
     ) -> None:
+        if not self.store.is_bound(team["platform_id"], team["group_id"]) or not self._enabled(team["umo"]):
+            return
         ok, present, reason = membership_check(members, self_id, team)
         if not ok:
             logger.info(
@@ -508,6 +534,7 @@ class SupercoreCheckin(Star):
                 settings=settings,
                 source_label="手动记录",
                 notes=[hint] if hint else [],
+                member_labels=self._member_labels(members),
             )
         )
         chain: list[Any] = []
@@ -516,7 +543,7 @@ class SupercoreCheckin(Star):
                 Comp.Plain(
                     reminder.all_done_text(
                         team.get("name") or "小队",
-                        len(day["done"]),
+                        self.store.monthly_checkins(team["team_id"]),
                         len(team.get("members", [])),
                     )
                 )
@@ -542,45 +569,178 @@ class SupercoreCheckin(Star):
             chain.append(Comp.Plain("\n" + link))
         await self._send_chain(team["umo"], chain)
 
+    async def _run_congrats(self) -> None:
+        for team in self.store.teams():
+            if not self.store.is_bound(team["platform_id"], team["group_id"]) or not self._enabled(team["umo"]):
+                continue
+            points = self.store.manual_points(team)
+            if team.get("congrats_sent") or points < 100:
+                continue
+            members = await group_members(self.context, team["platform_id"], team["group_id"])
+            self_id = await bot_self_id(self.context, team["platform_id"])
+            if not membership_check(members, self_id, team)[0]:
+                continue
+            card = await self._render_card(reminder.compose_congrats_card(
+                team=team, today=timeutil.today(), points=points,
+                monthly_checkins=self.store.monthly_checkins(team["team_id"]),
+            ))
+            chain = [Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 本月集结助力达到 {points} 分")]
+            if card:
+                chain.append(Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card))
+            if await self._send_chain(team["umo"], chain):
+                self.store.update_team(team["team_id"], congrats_sent=True)
+
     # ---------------------------------------------------------------- 管理面板
 
     @staticmethod
     def _panel_denied():
         if not getattr(request, "username", None):
-            return error_response("未登录 Dashboard")
+            return error_response("未登录 Dashboard", status_code=401)
         return None
 
-    async def panel_state(self):
+    def _platforms(self):
+        return {
+            str(inst.meta().id): inst
+            for inst in self.context.platform_manager.platform_insts
+            if inst.meta().name == "aiocqhttp"
+        }
+
+    def _binding_rows(self):
+        teams = self.store.teams()
+        enabled = {(g["platform_id"], g["group_id"]) for g in self.store.enabled_groups()}
+        return [
+            {
+                **item,
+                "enabled": (item["platform_id"], item["group_id"]) in enabled,
+                "team_count": sum(
+                    team["platform_id"] == item["platform_id"] and team["group_id"] == item["group_id"]
+                    for team in teams
+                ),
+            }
+            for item in self.store.settings_snapshot()["bindings"]
+        ]
+
+    async def panel_overview(self):
         denied = self._panel_denied()
         if denied is not None:
             return denied
-        snapshot = self.store.snapshot()
+        now = timeutil.now()
+        today = timeutil.today(now)
+        settings = self.store.settings_snapshot()
+        settings.pop("bindings", None)
+        end = timeutil.parse_datetime(settings["activity_end"])
+        next_reminder = timeutil.next_fire(now, settings["reminder_times"])
         teams = []
-        for team_id, team in snapshot["teams"].items():
-            day = snapshot["days"].get(timeutil.today(), {}).get(team_id, {})
-            teams.append(
-                {
-                    "team_id": team_id,
-                    "group_id": team.get("group_id"),
-                    "umo": team.get("umo"),
-                    "name": team.get("name"),
-                    "registrant": team.get("registrant"),
-                    "members": team.get("members", []),
-                    "link": team.get("link"),
-                    "formed_on": team.get("formed_on"),
-                    "points": self.store.manual_points({"team_id": team_id}),
-                    "today_done": sorted(day.get("done", {}).keys()),
-                }
-            )
-        return json_response(
-            {
-                "settings": self.store.settings_snapshot(),
-                "groups": [g["umo"] for g in self.store.enabled_groups()],
-                "teams": teams,
-                "platform": "aiocqhttp",
-                "max_members": MAX_TEAM_MEMBERS,
-            }
-        )
+        for team in self.store.teams():
+            day = self.store.day_record(team["team_id"], today)
+            points = self.store.manual_points(team)
+            members = [
+                {"qq": qq, "done": qq in day["done"],
+                 "source": day["done"].get(qq, {}).get("source", "")}
+                for qq in team.get("members", [])
+            ]
+            teams.append({
+                **{key: team.get(key, "") for key in (
+                    "team_id", "name", "platform_id", "group_id", "registrant", "link", "formed_on"
+                )},
+                "bound": self.store.is_bound(team["platform_id"], team["group_id"]),
+                "enabled": self._enabled(team["umo"]),
+                "day_index": reminder.day_index(team.get("formed_on", ""), today),
+                "points": points, "points_source": "manual",
+                "tiers_reached": reminder.tiers_reached(points),
+                "next_tier": next((tier for tier in reminder.cards.TIER_VALUES if points < tier), None),
+                "members": members, "done_today": sum(member["done"] for member in members),
+                "member_count": len(members), "congrats_sent": bool(team.get("congrats_sent")),
+            })
+        return json_response({
+            "version": "0.2.0", "now": now.isoformat(),
+            "activity": {
+                "start": settings["activity_start"], "end": settings["activity_end"],
+                "active": timeutil.is_active(now, settings["activity_start"], settings["activity_end"]),
+                "days_left": max(0, (end.date() - now.date()).days) if end else 0,
+            },
+            "schedule": {"reminder_times": settings["reminder_times"],
+                         "next_reminder": next_reminder.isoformat() if next_reminder else None},
+            "settings": settings, "bindings": self._binding_rows(), "teams": teams,
+        })
+
+    async def panel_bots(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        bots = []
+        for platform_id, inst in self._platforms().items():
+            row = {"platform_id": platform_id, "status": str(inst.status.value),
+                   "self_id": None, "nickname": None}
+            try:
+                info = await asyncio.wait_for(inst.bot.call_action("get_login_info"), timeout=5)
+                if isinstance(info, dict) and "data" in info:
+                    info = info["data"]
+                if isinstance(info, dict):
+                    row["self_id"] = str(info["user_id"]) if info.get("user_id") is not None else None
+                    row["nickname"] = str(info["nickname"]) if info.get("nickname") is not None else None
+            except Exception:
+                logger.debug("[超核签到] panel_login_info_failed")
+            bots.append(row)
+        return json_response({"bots": bots})
+
+    async def panel_groups(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        platform_id = request.query.get("platform_id", "")
+        inst = self._platforms().get(platform_id)
+        if inst is None:
+            return error_response("Bot 不存在", status_code=404)
+        try:
+            groups = await asyncio.wait_for(inst.bot.call_action("get_group_list"), timeout=10)
+            if isinstance(groups, dict):
+                groups = groups.get("data")
+            if not isinstance(groups, list):
+                raise ValueError("invalid group list")
+            rows = [
+                {"group_id": str(group["group_id"]), "group_name": str(group.get("group_name") or ""),
+                 "member_count": int(group["member_count"]) if group.get("member_count") is not None else None}
+                for group in groups
+            ]
+        except Exception:
+            return error_response("无法获取群列表", status_code=502)
+        return json_response({"groups": rows})
+
+    async def panel_bindings(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or not isinstance(payload.get("bindings"), list):
+            return error_response("绑定必须是列表", status_code=400)
+        platforms = self._platforms()
+        for item in payload["bindings"]:
+            if not isinstance(item, dict) or not isinstance(item.get("platform_id"), str):
+                return error_response("绑定格式无效", status_code=400)
+            if item["platform_id"] not in platforms:
+                return error_response("Bot 不存在", status_code=400)
+        try:
+            self.store.update_settings({"bindings": payload["bindings"]})
+        except SettingsError as exc:
+            return error_response(str(exc), status_code=400)
+        return json_response({"bindings": self._binding_rows()})
+
+    async def panel_toggle_group(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        platform_id, group_id = payload.get("platform_id"), payload.get("group_id")
+        if not self.store.is_bound(platform_id, group_id):
+            return error_response("该群未绑定", status_code=400)
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            return error_response("enabled 必须是布尔值", status_code=400)
+        self.store.set_group(f"{platform_id}:GroupMessage:{group_id}", platform_id, group_id, enabled)
+        return json_response({"enabled": enabled})
 
     async def panel_save_settings(self):
         denied = self._panel_denied()
@@ -588,13 +748,17 @@ class SupercoreCheckin(Star):
             return denied
         payload = await request.json(default={})
         if not isinstance(payload, dict):
-            return error_response("请求体必须是 JSON 对象")
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        payload = {key: value for key, value in payload.items() if key != "bindings"}
         try:
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
-            return error_response(str(exc))
+            return error_response(str(exc), status_code=400)
         await self._scheduler.stop()
+        await self._congrats_scheduler.stop()
         self._scheduler.start()
+        self._congrats_scheduler.start()
+        settings.pop("bindings", None)
         return json_response({"settings": settings})
 
     async def panel_delete_team(self, team_id: str):
@@ -602,5 +766,5 @@ class SupercoreCheckin(Star):
         if denied is not None:
             return denied
         if not self.store.delete_team(team_id):
-            return error_response("小队不存在")
+            return error_response("小队不存在", status_code=404)
         return json_response({"deleted": team_id})

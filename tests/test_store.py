@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.store import MAX_TEAM_MEMBERS, SettingsError, Store, TeamError
+from core.store import MAX_BINDINGS, MAX_TEAM_MEMBERS, SettingsError, Store, TeamError
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -181,6 +181,145 @@ def test_manual_points_include_previous_days(tmp_path):
     team = create(store)
     store.update_team(team["team_id"], calibrate={"points": 0, "date": "2026-11-01"})
     store.state["days"]["2026-11-01"] = {
-        team["team_id"]: {"done": {"1001": {"source": "manual"}}, "all_done_sent": False, "tiers_notified": []}
+        team["team_id"]: {"done": {"1001": {"source": "manual"}}, "all_done_sent": False}
     }
     assert store.manual_points(store.get_team(team["team_id"])) == 1
+
+
+@pytest.mark.parametrize("operation", ["teams", "day_record", "mark_done", "manual_points"])
+def test_public_operations_roll_month_without_snapshot(tmp_path, operation):
+    store, clock = make_store(tmp_path, "2026-11-30 23:59")
+    umo = "aiocqhttp:GroupMessage:1"
+    store.set_group(umo, "aiocqhttp", "1", True)
+    store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "1"}]})
+    team = create(store)
+    team = store.calibrate(team["team_id"], 40)
+    store.mark_done(team["team_id"], "1001")
+    clock.value = datetime(2026, 12, 1, 0, 0, tzinfo=TZ)
+
+    if operation == "teams":
+        assert store.teams(umo) == []
+    elif operation == "day_record":
+        assert store.day_record(team["team_id"]) == {"done": {}, "all_done_sent": False}
+    elif operation == "mark_done":
+        with pytest.raises(TeamError, match="小队不存在"):
+            store.mark_done(team["team_id"], "1001")
+    else:
+        assert store.manual_points(team) == 0
+
+    # Inspect state directly so another public method cannot hide a missed rollover.
+    assert store.state["month"] == "2026-12"
+    assert store.state["teams"] == {}
+    assert "2026-11-30" not in store.state["days"]
+    assert store.state["groups"] == {
+        umo: {"platform_id": "aiocqhttp", "group_id": "1"}
+    }
+    persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
+    assert persisted["month"] == "2026-12"
+    assert persisted["teams"] == persisted["days"] == {}
+    assert persisted["groups"] == store.state["groups"]
+    assert store.is_bound("aiocqhttp", "1")
+    assert create(store)["team_id"] != team["team_id"]
+
+
+def test_bindings_default_deduplication_and_persistence(tmp_path):
+    store, clock = make_store(tmp_path)
+    assert store.settings_snapshot()["bindings"] == []
+    assert not store.is_bound("adapter-a", "123")
+    first = {"platform_id": "adapter-a", "group_id": "123"}
+    second = {"platform_id": "adapter-b", "group_id": "123"}
+    saved = store.update_settings({
+        "bindings": [first, second, dict(first), {"platform_id": " adapter-a ", "group_id": " 123 "}]
+    })
+    assert saved["bindings"] == [first, second]
+    assert store.is_bound("adapter-a", "123")
+    assert store.is_bound("adapter-b", "123")
+    assert not store.is_bound("adapter-c", "123")
+    assert not store.is_bound("adapter-a", "124")
+    first["group_id"] = "999"
+    saved["bindings"].clear()
+    assert store.is_bound("adapter-a", "123")
+    restored = Store(tmp_path, clock=clock)
+    assert restored.is_bound("adapter-a", "123")
+    restored.update_settings({"bindings": []})
+    assert not restored.is_bound("adapter-a", "123")
+
+
+@pytest.mark.parametrize("bindings", [
+    None, {}, "123", [None], ["123"], [{}],
+    [{"platform_id": "", "group_id": "123"}],
+    [{"platform_id": " ", "group_id": "123"}],
+    [{"platform_id": 1, "group_id": "123"}],
+    [{"platform_id": "a", "group_id": ""}],
+    [{"platform_id": "a", "group_id": " "}],
+    [{"platform_id": "a", "group_id": 123}],
+    [{"platform_id": "a", "group_id": None}],
+    [{"platform_id": "a", "group_id": "12a"}],
+    [{"platform_id": "a", "group_id": "-123"}],
+    [{"platform_id": "a", "group_id": "12.3"}],
+    [{"platform_id": "a", "group_id": "１２３"}],
+])
+def test_invalid_bindings_leave_settings_unchanged(tmp_path, bindings):
+    store, _ = make_store(tmp_path)
+    before = store.settings_snapshot()
+    with pytest.raises(SettingsError):
+        store.update_settings({"bindings": bindings})
+    assert store.settings_snapshot() == before
+    assert not store.settings_path.exists()
+
+
+def test_bindings_limit_applies_after_deduplication(tmp_path):
+    store, _ = make_store(tmp_path)
+    bindings = [{"platform_id": "a", "group_id": str(index)} for index in range(MAX_BINDINGS)]
+    assert store.update_settings({"bindings": bindings + bindings})["bindings"] == bindings
+    with pytest.raises(SettingsError):
+        store.update_settings({"bindings": bindings + [{"platform_id": "b", "group_id": "1"}]})
+    assert store.settings_snapshot()["bindings"] == bindings
+
+
+def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
+    store, clock = make_store(tmp_path)
+    team = create(store)
+    team_id = team["team_id"]
+    assert store.monthly_checkins(team_id) == 0
+    store.mark_done(team_id, "1001")
+    store.mark_done(team_id, "1001")
+    store.join_team(team_id, "1002")
+    store.mark_done(team_id, "1002", "auto")
+    clock.value = datetime(2026, 11, 3, 10, 0, tzinfo=TZ)
+    store.mark_done(team_id, "1001")
+    store.calibrate(team_id, 100)
+    assert store.monthly_checkins(team_id) == 3
+    assert store.manual_points(store.get_team(team_id)) == 101
+    store.state["days"]["2026-10-31"] = {team_id: {"done": {"1001": {}}}}
+    store.state["days"]["2026-12-01"] = {team_id: {"done": {"1001": {}}}}
+    store.state["days"]["2026-11-01"] = {"other-team": {"done": {"2001": {}}}}
+    assert store.monthly_checkins(team_id) == 3
+    assert store.monthly_checkins("missing") == 0
+    assert store.unmark_done(team_id, "1001")
+    assert store.monthly_checkins(team_id) == 2
+    clock.value = datetime(2026, 12, 1, 10, 0, tzinfo=TZ)
+    assert store.monthly_checkins(team_id) == 0
+    assert store.state["teams"] == store.state["days"] == {}
+
+
+def test_congrats_sent_defaults_and_persists(tmp_path):
+    store, clock = make_store(tmp_path)
+    team = create(store)
+    assert team["congrats_sent"] is False
+    restored = Store(tmp_path, clock=clock)
+    assert restored.get_team(team["team_id"])["congrats_sent"] is False
+    restored.update_team(team["team_id"], congrats_sent=True)
+    assert Store(tmp_path, clock=clock).get_team(team["team_id"])["congrats_sent"] is True
+
+
+def test_existing_team_gets_persisted_congrats_default(tmp_path):
+    store, clock = make_store(tmp_path)
+    team = create(store)
+    state = json.loads(store.state_path.read_text(encoding="utf-8"))
+    del state["teams"][team["team_id"]]["congrats_sent"]
+    store.state_path.write_text(json.dumps(state), encoding="utf-8")
+    restored = Store(tmp_path, clock=clock)
+    assert restored.get_team(team["team_id"])["congrats_sent"] is False
+    persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
+    assert persisted["teams"][team["team_id"]]["congrats_sent"] is False

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 from . import cards, timeutil
@@ -75,59 +75,49 @@ def compose_status_card(
     team: dict[str, Any],
     today: str,
     rows: list[dict[str, Any]],
+    member_labels: dict[str, str],
     points: int,
     settings: dict[str, Any],
     source_label: str,
     notes: list[str],
-) -> str:
+) -> tuple[str, dict[str, Any]]:
     end = settings.get("activity_end") or ""
     left = remaining_days(end, today)
     projected = points + left * len(team.get("members", []))
-    return cards.render_status_card(
+    members = [
         {
-            "team_name": team.get("name") or "超核小队",
-            "date": today,
-            "day_index": day_index(team.get("formed_on", ""), today),
-            "members": rows,
-            "points": points,
-            "tiers": cards.TIER_VALUES,
-            "days_left": left,
-            "projected": projected,
-            "source_label": source_label,
-            "notes": notes,
+            **row,
+            "label": member_labels.get(row["qq"]) or row.get("label") or row["qq"],
+            "source_label": row.get("source_label")
+            or ("服务器" if row.get("source") == "server" else "手动"),
         }
-    )
+        for row in rows
+    ]
+    return cards.STATUS_TEMPLATE, {
+        "team_name": team.get("name") or "超核小队",
+        "date": today,
+        "day_index": day_index(team.get("formed_on", ""), today),
+        "members": members,
+        "points": points,
+        "tiers": cards.TIER_VALUES,
+        "days_left": left,
+        "projected": projected,
+        "source_label": source_label,
+        "notes": notes,
+    }
 
 
 def compose_congrats_card(
-    *, team: dict[str, Any], today: str, points: int, checkins: int
-) -> str:
-    return cards.render_congrats_card(
-        {
-            "team_name": team.get("name") or "超核小队",
-            "date": today,
-            "points": points,
-            "checkins": checkins,
-        }
-    )
-
-
-def reminder_text(team_name: str, pending: list[str], hint: str | None, command: str) -> str:
-    mentions = " ".join(f"@{qq}" for qq in pending)
-    prefix = f"{REMINDER_MARKER}{team_name} 今天还没签到：{mentions}"
-    tail = f"领完发送 {command}"
-    if hint:
-        return f"{prefix}\n{hint}\n{tail}"
-    return f"{prefix}\n{tail}"
+    *, team: dict[str, Any], today: str, points: int, monthly_checkins: int
+) -> tuple[str, dict[str, Any]]:
+    return cards.CONGRATS_TEMPLATE, {
+        "team_name": team.get("name") or "超核小队",
+        "date": today,
+        "points": points,
+        "tiers": cards.TIER_VALUES,
+        "monthly_checkins": monthly_checkins,
+    }
 
 
 def all_done_text(team_name: str, total: int, member_count: int) -> str:
     return f"{REMINDER_MARKER}{team_name} 今天全员已签到，本月已签到 {total} 人次（共 {member_count} 人）"
-
-
-def tier_crossed(previous: int, current: int) -> list[int]:
-    return [value for value in cards.TIER_VALUES if previous < value <= current]
-
-
-def today_str(now_dt: datetime) -> str:
-    return now_dt.strftime("%Y-%m-%d")

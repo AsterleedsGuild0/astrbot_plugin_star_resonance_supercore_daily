@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from astrbot.api import logger
@@ -22,7 +23,7 @@ async def group_members(context: Any, platform_id: str, group_id: str) -> list[d
     if action is None:
         return None
     try:
-        data = await action("get_group_member_list", group_id=int(group_id))
+        data = await asyncio.wait_for(action("get_group_member_list", group_id=int(group_id)), timeout=10)
     except Exception as exc:  # noqa: BLE001 - OneBot 各实现的异常类型不统一
         logger.debug(f"[超核签到] get_group_member_list 失败 platform={platform_id} group={group_id} error={type(exc).__name__}")
         return None
@@ -38,9 +39,11 @@ async def bot_self_id(context: Any, platform_id: str) -> str | None:
     if action is None:
         return None
     try:
-        info = await action("get_login_info")
+        info = await asyncio.wait_for(action("get_login_info"), timeout=5)
     except Exception:  # noqa: BLE001
         return None
+    if isinstance(info, dict) and "data" in info:
+        info = info["data"]
     if isinstance(info, dict):
         user_id = info.get("user_id") or info.get("uin")
         if user_id:

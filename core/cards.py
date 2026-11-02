@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from html import escape
-from typing import Any
 
 TIER_VALUES = [10, 50, 100, 200, 300]
 
@@ -43,72 +41,56 @@ body { width: 750px; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; 
 """
 
 
-def _tier_rows(points: int) -> str:
-    cells = []
-    for value in TIER_VALUES:
-        state = "reached" if points >= value else ""
-        mark = "已达成" if points >= value else f"差 {value - points} 分"
-        cells.append(f'<div class="tier {state}">{value} 分<br><span>{mark}</span></div>')
-    return "".join(cells)
+_TIERS = """
+{% for tier in tiers %}
+<div class="tier {% if points >= tier %}reached{% endif %}">
+  {{ tier|e }} 分<br><span>{% if points >= tier %}已达成{% else %}差 {{ (tier - points)|e }} 分{% endif %}</span>
+</div>
+{% endfor %}
+"""
 
-
-def _member_rows(members: list[dict[str, Any]]) -> str:
-    rows = []
-    for member in members:
-        done = bool(member.get("done"))
-        label = escape(str(member.get("label") or member.get("qq") or ""))
-        source = member.get("source_label") or ("服务器" if member.get("source") == "server" else "手动")
-        if done:
-            badge = f'<span class="badge ok">已签到 · {escape(source)}</span>'
-        else:
-            badge = '<span class="badge wait">未签到</span>'
-        rows.append(
-            f'<div class="member {"done" if done else "pending"}">'
-            f"<span>{label}</span>{badge}</div>"
-        )
-    return "".join(rows) or '<div class="note">小队暂无队员</div>'
-
-
-def render_status_card(context: dict[str, Any]) -> str:
-    members = context.get("members") or []
-    points = int(context.get("points") or 0)
-    notes = "".join(f"<div>{escape(str(note))}</div>" for note in context.get("notes", []))
-    notes_html = f'<div class="note">{notes}</div>' if notes else ""
-    return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><style>{_STYLE}</style></head>
+STATUS_TEMPLATE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>""" + _STYLE + """</style></head>
 <body><div class="card">
-  <div class="title">{escape(str(context.get("team_name") or "超核小队"))}</div>
-  <div class="subtitle">{escape(str(context.get("date") or ""))}
-    · 成行第 {int(context.get("day_index") or 1)} 天</div>
+  <div class="title">{{ team_name|e }}</div>
+  <div class="subtitle">{{ date|e }} · 成行第 {{ day_index|e }} 天</div>
   <div class="section">
     <div class="section-title">今日签到</div>
-    {_member_rows(members)}
+    {% for member in members %}
+    <div class="member {% if member.done %}done{% else %}pending{% endif %}">
+      <span>{{ member.label|e }}</span>
+      {% if member.done %}
+      <span class="badge ok">已签到 · {{ member.source_label|e }}</span>
+      {% else %}
+      <span class="badge wait">未签到</span>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="note">小队暂无队员</div>
+    {% endfor %}
   </div>
   <div class="section">
     <div class="section-title">小队积分</div>
-    <div class="points"><span class="value">{points}</span><span class="unit">分</span></div>
-    <div class="tiers">{_tier_rows(points)}</div>
+    <div class="points"><span class="value">{{ points|e }}</span><span class="unit">分</span></div>
+    <div class="tiers">""" + _TIERS + """</div>
   </div>
-  {notes_html}
-  <div class="footer">数据来源：{escape(str(context.get("source_label") or "手动记录"))}
-    · 剩余 {int(context.get("days_left") or 0)} 天全勤预计可达 {int(context.get("projected") or 0)} 分</div>
+  {% if notes %}<div class="note">{% for note in notes %}<div>{{ note|e }}</div>{% endfor %}</div>{% endif %}
+  <div class="footer">数据来源：{{ source_label|e }}
+    · 剩余 {{ days_left|e }} 天全勤预计可达 {{ projected|e }} 分</div>
 </div></body></html>"""
 
-
-def render_congrats_card(context: dict[str, Any]) -> str:
-    points = int(context.get("points") or 0)
-    return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><style>{_STYLE}</style></head>
+CONGRATS_TEMPLATE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>""" + _STYLE + """</style></head>
 <body><div class="card">
-  <div class="title">{escape(str(context.get("team_name") or "超核小队"))} 达标</div>
-  <div class="subtitle">{escape(str(context.get("date") or ""))} · 本月集结助力收官</div>
+  <div class="title">{{ team_name|e }} 达标</div>
+  <div class="subtitle">{{ date|e }} · 本月集结助力收官</div>
   <div class="section">
-    <div class="points"><span class="value">{points}</span><span class="unit">分</span></div>
-    <div class="tiers">{_tier_rows(points)}</div>
+    <div class="points"><span class="value">{{ points|e }}</span><span class="unit">分</span></div>
+    <div class="tiers">""" + _TIERS + """</div>
   </div>
   <div class="section">
     <div class="section-title">本月签到</div>
-    <div class="note">小队累计 {int(context.get("checkins") or 0)} 人次签到</div>
+    <div class="note">小队累计 {{ monthly_checkins|e }} 人次签到</div>
   </div>
   <div class="note">档位礼包需要每名队员在活动页手动领取，领取资格仅限活动期间有效。</div>
 </div></body></html>"""

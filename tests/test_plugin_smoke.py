@@ -62,7 +62,20 @@ class _Group:
         return decorator
 
 
+class CustomFilter:
+    def __init__(self, raise_error=False):
+        self.raise_error = raise_error
+
+
 class _Filter:
+    CustomFilter = CustomFilter
+
+    @staticmethod
+    def custom_filter(custom, raise_error=True):
+        def decorator(func):
+            return func
+        return decorator
+
     class EventMessageType:
         GROUP_MESSAGE = "group"
 
@@ -133,8 +146,9 @@ class FakeEvent:
 
 def install_stubs(tmp_path: Path) -> None:
     global FAKE_PLATFORM
+    plugin_name = Path(__file__).resolve().parent.parent.name
     for name in list(sys.modules):
-        if name == "astrbot" or name.startswith("astrbot."):
+        if name == "astrbot" or name.startswith("astrbot.") or name == plugin_name or name.startswith(plugin_name + "."):
             del sys.modules[name]
 
     def module(name, **attrs):
@@ -168,6 +182,7 @@ def install_stubs(tmp_path: Path) -> None:
             self.routes = {}
             self.sent = []
             self.config = {"wake_prefix": ["/"]}
+            self.platform_manager = types.SimpleNamespace(platform_insts=[FAKE_PLATFORM])
 
         def register_web_api(self, route, handler, methods, desc):
             self.routes[route] = (handler, methods)
@@ -179,12 +194,21 @@ def install_stubs(tmp_path: Path) -> None:
             self.sent.append((umo, chain))
 
         def get_platform_inst(self, platform_id):
-            return FAKE_PLATFORM
+            return next(
+                (platform for platform in self.platform_manager.platform_insts
+                 if platform.meta().id == platform_id),
+                None,
+            )
 
     class Request:
-        username = "admin"
-        query = types.SimpleNamespace(get=lambda *a, **k: None)
-        path_params = {}
+        def __init__(self):
+            self.username = "admin"
+            self.query = {}
+            self.path_params = {}
+            self.body = {}
+
+        async def json(self, default=None):
+            return self.body
 
     def json_response(data):
         return ("json", data)
@@ -200,7 +224,10 @@ def install_stubs(tmp_path: Path) -> None:
         error=lambda *a, **k: None,
         exception=lambda *a, **k: None,
     ))
-    module("astrbot.api.event", AstrMessageEvent=FakeEvent, MessageChain=types.SimpleNamespace, filter=_Filter)
+    module("astrbot.api.event", AstrMessageEvent=FakeEvent, MessageChain=types.SimpleNamespace, filter=_Filter, CustomFilter=CustomFilter)
+    module("astrbot.core.star")
+    module("astrbot.core.star.filter", CustomFilter=CustomFilter)
+    module("astrbot.core.star.filter.custom_filter", CustomFilter=CustomFilter)
     module("astrbot.api.star", Context=Context, Star=Star, register=register)
     module("astrbot.api.web", json_response=json_response, error_response=error_response, request=Request())
     module("astrbot.api.message_components", At=At, Reply=Reply, Plain=Plain, Image=Image)
@@ -213,16 +240,32 @@ def install_stubs(tmp_path: Path) -> None:
 
     class Bot:
         def __init__(self):
-            self.members = [{"user_id": 42}, {"user_id": 1001}, {"user_id": 1002}]
+            self.members = [
+                {"user_id": 42, "nickname": "签到机器人"},
+                {"user_id": 1001, "nickname": "昵称甲", "card": "群名片甲"},
+                {"user_id": 1002, "nickname": "昵称乙", "card": ""},
+            ]
+            self.groups = [{"group_id": 123456, "group_name": "测试群", "member_count": 3}]
+            self.calls = []
+            self.group_error = False
 
         async def call_action(self, action, **kwargs):
+            self.calls.append((action, kwargs))
             if action == "get_group_member_list":
                 return self.members
             if action == "get_login_info":
-                return {"user_id": 42}
+                return {"user_id": 42, "nickname": "签到机器人"}
+            if action == "get_group_list":
+                if self.group_error:
+                    raise RuntimeError("group list unavailable")
+                return self.groups
             raise AssertionError(action)
 
-    FAKE_PLATFORM = types.SimpleNamespace(bot=Bot())
+    FAKE_PLATFORM = types.SimpleNamespace(
+        bot=Bot(),
+        meta=lambda: types.SimpleNamespace(name="aiocqhttp", id="aiocqhttp"),
+        status=types.SimpleNamespace(value="connected"),
+    )
 
 
 FAKE_PLATFORM = None
@@ -242,9 +285,13 @@ def load_plugin(tmp_path: Path):
     module = importlib.import_module(f"{plugin_root.name}.main")
     context = sys.modules["astrbot.api.star"].Context()
     plugin = module.SupercoreCheckin(context)
-    from core.store import Store
+    from importlib import import_module
 
-    plugin.store = Store(tmp_path / "data", clock=lambda: FIXED)
+    store_module = import_module(f"{plugin_root.name}.core.store")
+    binding_module = import_module(f"{plugin_root.name}.core.binding")
+    plugin.store = store_module.Store(tmp_path / "data", clock=lambda: FIXED)
+    plugin.store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]})
+    binding_module.store = plugin.store
     plugin.html_render = lambda *a, **k: _async("http://example.com/card.png")
     return module, plugin, context
 
@@ -266,10 +313,13 @@ def consume(async_gen):
 
 def test_routes_registered(tmp_path):
     _, plugin, context = load_plugin(tmp_path)
-    routes = sorted(context.routes)
-    assert any(route.endswith("/panel/state") for route in routes)
-    assert any(route.endswith("/panel/settings") for route in routes)
-    assert any(route.endswith("/delete") for route in routes)
+    expected = {
+        "overview": ["GET"], "bots": ["GET"], "groups": ["GET"],
+        "bindings": ["POST"], "groups/toggle": ["POST"], "settings": ["POST"],
+        "teams/<team_id>/delete": ["POST"],
+    }
+    assert {route.rsplit("/panel/", 1)[1]: methods
+            for route, (_, methods) in context.routes.items()} == expected
 
 
 def test_enable_requires_group_admin(tmp_path):
@@ -311,6 +361,26 @@ def test_create_team_join_mark_and_status(tmp_path):
     assert results[0].payload[0] == "chain"
 
 
+def test_unique_session_umo_still_shares_one_group_team(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
+    admin.unified_msg_origin = "aiocqhttp:GroupMessage:999_123456"
+    consume(plugin.cmd_enable(admin))
+
+    creator = FakeEvent(sender="1001")
+    creator.unified_msg_origin = "aiocqhttp:GroupMessage:1001_123456"
+    consume(plugin.cmd_create_team(creator, link=LINK))
+    joiner = FakeEvent(sender="1002")
+    joiner.unified_msg_origin = "aiocqhttp:GroupMessage:1002_123456"
+    consume(plugin.cmd_join(joiner))
+    consume(plugin.cmd_mark(joiner))
+
+    teams = plugin.store.teams("aiocqhttp:GroupMessage:123456")
+    assert len(teams) == 1
+    assert teams[0]["members"] == ["1001", "1002"]
+    assert set(plugin.store.day_record(teams[0]["team_id"], "2026-11-02")["done"]) == {"1002"}
+
+
 def test_reply_marking_ignores_non_reminder(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
@@ -338,9 +408,7 @@ def test_reply_marking_ignores_non_reminder(tmp_path):
 
 def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkeypatch):
     module, plugin, context = load_plugin(tmp_path)
-    import core.timeutil as timeutil
-
-    monkeypatch.setattr(timeutil, "now", lambda: FIXED)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
 
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
@@ -364,6 +432,7 @@ def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkey
         component.text for component in context.sent[1][1].chain if isinstance(component, Plain)
     )
     assert "全员已签到" in text
+    assert "本月已签到 1 人次" in text
 
     run(plugin._run_reminders())
     assert len(context.sent) == 2
@@ -371,9 +440,7 @@ def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkey
 
 def test_reminder_skips_when_bot_missing_from_group(tmp_path, monkeypatch):
     module, plugin, context = load_plugin(tmp_path)
-    import core.timeutil as timeutil
-
-    monkeypatch.setattr(timeutil, "now", lambda: FIXED)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
     consume(
@@ -390,9 +457,7 @@ def test_reminder_skips_when_bot_missing_from_group(tmp_path, monkeypatch):
 
 def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
     module, plugin, context = load_plugin(tmp_path)
-    import core.timeutil as timeutil
-
-    monkeypatch.setattr(timeutil, "now", lambda: FIXED)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
     consume(plugin.cmd_create_team(FakeEvent(sender="1001"), link=LINK))
@@ -402,7 +467,6 @@ def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
         team["team_id"]: {
             "done": {"1001": {"source": "manual"}},
             "all_done_sent": False,
-            "tiers_notified": [],
         }
     }
 
@@ -410,3 +474,289 @@ def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
 
     assert "2026-11-01" in plugin.store.state["days"]
     assert plugin.store.manual_points(plugin.store.get_team(team["team_id"])) == 1
+
+
+def make_team(plugin, points=0):
+    consume(plugin.cmd_enable(FakeEvent(admin=True)))
+    consume(plugin.cmd_create_team(FakeEvent(), link=LINK, points=points))
+    return plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
+
+
+def panel_call(module, plugin, method, *, body=None, query=None, username="admin", args=()):
+    module.request.username = username
+    module.request.body = {} if body is None else body
+    module.request.query = {} if query is None else query
+    return run(getattr(plugin, method)(*args))
+
+
+def test_fixture_reloads_plugin_and_request(tmp_path):
+    first, old_plugin, old_context = load_plugin(tmp_path / "first")
+    second, plugin, context = load_plugin(tmp_path / "second")
+    assert first is not second
+    assert first.request is not second.request
+    assert context is not old_context
+    assert plugin.store is not old_plugin.store
+    assert second.request is sys.modules["astrbot.api.web"].request
+    assert plugin.store.is_bound("aiocqhttp", "123456")
+
+
+@pytest.mark.parametrize("group_id", ["654321", ""])
+def test_every_command_and_reply_are_silent_outside_binding(tmp_path, group_id):
+    import copy
+
+    _, plugin, context = load_plugin(tmp_path)
+    make_team(plugin)
+    before = copy.deepcopy(plugin.store.snapshot())
+    commands = sorted(name for name in dir(plugin) if name.startswith("cmd_"))
+    assert commands
+    for name in commands + ["on_group_message"]:
+        event = FakeEvent(
+            group_id=group_id, admin=True, text="已签",
+            message=[Reply(sender_id="42", message_str="【超核签到】小队 今天还没签到：")],
+        )
+        if not group_id:
+            event.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
+        assert consume(getattr(plugin, name)(event)) == [], name
+        assert not event.stopped, name
+    assert plugin.store.snapshot() == before
+    assert context.sent == []
+
+
+@pytest.mark.parametrize("group_id,accepted", [("123456", True), ("654321", False), ("", False)])
+def test_bound_group_filter(tmp_path, group_id, accepted):
+    import importlib
+    import inspect
+
+    module, plugin, _ = load_plugin(tmp_path)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+    event = FakeEvent(group_id=group_id)
+    result = binding.BoundGroupFilter(False).filter(event, {})
+    if inspect.isawaitable(result):
+        result = run(result)
+    assert result is accepted
+
+
+def test_bound_disabled_group_sends_nothing(tmp_path, monkeypatch):
+    module, plugin, context = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    make_team(plugin, points=100)
+    consume(plugin.cmd_disable(FakeEvent(admin=True)))
+    run(plugin._run_reminders())
+    run(plugin._run_congrats())
+    assert context.sent == []
+
+
+def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    make_team(plugin)
+    consume(plugin.cmd_join(FakeEvent(sender="1002")))
+    rendered = []
+
+    async def capture(html, *args, **kwargs):
+        from jinja2 import Template
+
+        rendered.append(Template(html).render(args[0] if args else {}))
+        return "http://example.com/card.png"
+
+    plugin.html_render = capture
+    FAKE_PLATFORM.bot.calls.clear()
+    consume(plugin.cmd_status(FakeEvent()))
+    assert any(action == "get_group_member_list" for action, _ in FAKE_PLATFORM.bot.calls)
+    assert "群名片甲" in rendered[0]
+    assert "昵称乙" in rendered[0]
+
+
+@pytest.mark.parametrize("points,expected", [(0, 0), (99, 0), (100, 1), (101, 1)])
+def test_congrats_threshold_once_and_persisted_restart(tmp_path, monkeypatch, points, expected):
+    module, plugin, context = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    team = make_team(plugin, points)
+    run(plugin._run_congrats())
+    run(plugin._run_congrats())
+    assert len(context.sent) == expected
+    assert bool(plugin.store.get_team(team["team_id"])["congrats_sent"]) is bool(expected)
+    restarted_module, restarted, restarted_context = load_plugin(tmp_path)
+    monkeypatch.setattr(restarted_module.timeutil, "now", lambda: FIXED)
+    run(restarted._run_congrats())
+    assert restarted_context.sent == []
+    assert bool(restarted.store.get_team(team["team_id"])["congrats_sent"]) is bool(expected)
+
+
+@pytest.mark.parametrize("prefix,expected", [
+    (["/"], "/"), (["!"], "!"), ([], ""), ([""], ""),
+    (None, "<唤醒词>"), ("/", "<唤醒词>"), ({}, "<唤醒词>"),
+    ([None], "<唤醒词>"), ([7], "<唤醒词>"), (["\n"], "<唤醒词>"),
+    (["/\r"], "<唤醒词>"), (["\t"], "<唤醒词>"), (["\x00"], "<唤醒词>"),
+    (["\x7f"], "<唤醒词>"),
+])
+def test_wake_prefix_contract(tmp_path, prefix, expected):
+    _, plugin, context = load_plugin(tmp_path)
+    context.config["wake_prefix"] = prefix
+    assert plugin._wake_prefix("aiocqhttp:GroupMessage:123456") == expected
+
+
+def test_panel_overview_contract(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    team = make_team(plugin, 20)
+    consume(plugin.cmd_mark(FakeEvent()))
+    kind, data = panel_call(module, plugin, "panel_overview")
+    assert kind == "json"
+    assert set(data) == {"version", "now", "activity", "schedule", "settings", "bindings", "teams"}
+    assert data["version"] == "0.2.0"
+    assert set(data["activity"]) == {"start", "end", "active", "days_left"}
+    assert set(data["schedule"]) == {"reminder_times", "next_reminder"}
+    assert "bindings" not in data["settings"]
+    assert data["bindings"] == [{
+        "platform_id": "aiocqhttp", "group_id": "123456", "enabled": True, "team_count": 1,
+    }]
+    row = data["teams"][0]
+    assert set(row) == {
+        "team_id", "name", "platform_id", "group_id", "bound", "enabled",
+        "registrant", "link", "formed_on", "day_index", "points", "points_source",
+        "tiers_reached", "next_tier", "members", "done_today", "member_count", "congrats_sent",
+    }
+    assert row["team_id"] == team["team_id"]
+    assert row["bound"] is True and row["enabled"] is True
+    assert row["points_source"] == "manual"
+    assert row["members"] == [{"qq": "1001", "done": True, "source": "manual"}]
+    assert row["done_today"] == row["member_count"] == 1
+    assert all(isinstance(tier, int) for tier in row["tiers_reached"])
+    assert row["next_tier"] is None or isinstance(row["next_tier"], int)
+
+
+def test_panel_bot_and_group_contract(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    assert panel_call(module, plugin, "panel_bots") == ("json", {"bots": [{
+        "platform_id": "aiocqhttp", "status": "connected", "self_id": "42", "nickname": "签到机器人",
+    }]})
+    assert panel_call(module, plugin, "panel_groups", query={"platform_id": "aiocqhttp"}) == (
+        "json", {"groups": [{"group_id": "123456", "group_name": "测试群", "member_count": 3}]},
+    )
+
+
+def test_panel_bindings_toggle_and_delete(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    team = make_team(plugin)
+    pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
+    result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair, pair]})
+    assert result == ("json", {"bindings": [{**pair, "enabled": True, "team_count": 1}]})
+    result = panel_call(module, plugin, "panel_toggle_group", body={**pair, "enabled": False})
+    assert result[0] == "json"
+    assert not plugin.store.is_group_enabled(team["umo"])
+    result = panel_call(module, plugin, "panel_toggle_group", body={**pair, "enabled": True})
+    assert result[0] == "json"
+    assert plugin.store.is_group_enabled(team["umo"])
+    assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
+        "json", {"deleted": team["team_id"]},
+    )
+    assert plugin.store.get_team(team["team_id"]) is None
+    assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
+        "error", "小队不存在", 404,
+    )
+
+
+def test_panel_settings_cannot_replace_bindings(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    calls = []
+
+    class Scheduler:
+        def __init__(self, name):
+            self.name = name
+
+        async def stop(self):
+            calls.append((self.name, "stop"))
+
+        def start(self):
+            calls.append((self.name, "start"))
+
+    plugin._scheduler = Scheduler("reminder")
+    plugin._congrats_scheduler = Scheduler("congrats")
+    result = panel_call(module, plugin, "panel_save_settings", body={
+        "reminder_times": ["12:30"], "bindings": [],
+    })
+    assert result[0] == "json"
+    assert plugin.store.settings_snapshot()["reminder_times"] == ["12:30"]
+    assert plugin.store.is_bound("aiocqhttp", "123456")
+    for name in ("reminder", "congrats"):
+        assert [action for scheduler, action in calls if scheduler == name] == ["stop", "start"]
+
+
+@pytest.mark.parametrize("method,args", [
+    ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
+    ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
+    ("panel_delete_team", ("missing",)),
+])
+@pytest.mark.parametrize("username", [None, ""])
+def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):
+    module, plugin, _ = load_plugin(tmp_path)
+    assert panel_call(module, plugin, method, args=args, username=username) == (
+        "error", "未登录 Dashboard", 401,
+    )
+
+
+@pytest.mark.parametrize("bindings", [
+    "invalid", [{"platform_id": "missing", "group_id": "123456"}],
+    [{"platform_id": "aiocqhttp", "group_id": "not-a-group"}],
+    [{"platform_id": "aiocqhttp", "group_id": ""}], [{}],
+    [{"platform_id": "aiocqhttp", "group_id": str(i + 1)} for i in range(51)],
+])
+def test_panel_rejects_invalid_bindings_atomically(tmp_path, bindings):
+    module, plugin, _ = load_plugin(tmp_path)
+    before = plugin.store.settings_snapshot()
+    result = panel_call(module, plugin, "panel_bindings", body={"bindings": bindings})
+    assert result[0] == "error" and result[2] == 400
+    assert plugin.store.settings_snapshot() == before
+
+
+def test_panel_rejects_non_onebot_and_group_fetch_failure(tmp_path):
+    module, plugin, context = load_plugin(tmp_path)
+    other = types.SimpleNamespace(
+        meta=lambda: types.SimpleNamespace(name="telegram", id="telegram"),
+        status=types.SimpleNamespace(value="connected"),
+    )
+    context.platform_manager.platform_insts.append(other)
+    assert len(panel_call(module, plugin, "panel_bots")[1]["bots"]) == 1
+    for platform_id in ("missing", "telegram"):
+        assert panel_call(module, plugin, "panel_groups", query={"platform_id": platform_id}) == (
+            "error", "Bot 不存在", 404,
+        )
+    result = panel_call(module, plugin, "panel_bindings", body={
+        "bindings": [{"platform_id": "telegram", "group_id": "123456"}],
+    })
+    assert result[0] == "error" and result[2] == 400
+    FAKE_PLATFORM.bot.group_error = True
+    assert panel_call(module, plugin, "panel_groups", query={"platform_id": "aiocqhttp"}) == (
+        "error", "无法获取群列表", 502,
+    )
+
+
+def test_panel_rejects_unbound_toggle_and_invalid_payloads(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    assert panel_call(module, plugin, "panel_toggle_group", body={
+        "platform_id": "aiocqhttp", "group_id": "654321", "enabled": True,
+    }) == ("error", "该群未绑定", 400)
+    for method in ("panel_bindings", "panel_toggle_group", "panel_save_settings"):
+        result = panel_call(module, plugin, method, body=[])
+        assert result[0] == "error" and result[2] == 400
+    result = panel_call(module, plugin, "panel_toggle_group", body={
+        "platform_id": "aiocqhttp", "group_id": "123456", "enabled": "false",
+    })
+    assert result[0] == "error" and result[2] == 400
+
+
+def test_panel_bots_login_failure_is_nullable(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    original = FAKE_PLATFORM.bot.call_action
+
+    async def unavailable(action, **kwargs):
+        if action == "get_login_info":
+            raise RuntimeError("login info unavailable")
+        return await original(action, **kwargs)
+
+    monkeypatch.setattr(FAKE_PLATFORM.bot, "call_action", unavailable)
+    kind, data = panel_call(module, plugin, "panel_bots")
+    assert kind == "json"
+    assert data["bots"][0]["self_id"] is None
+    assert data["bots"][0]["nickname"] is None
