@@ -295,6 +295,7 @@ def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
     store.state["days"]["2026-12-01"] = {team_id: {"done": {"1001": {}}}}
     store.state["days"]["2026-11-01"] = {"other-team": {"done": {"2001": {}}}}
     assert store.monthly_checkins(team_id) == 3
+    assert store.member_checkin_days(team_id) == {"1001": 2, "1002": 1}
     assert store.monthly_checkins("missing") == 0
     assert store.unmark_done(team_id, "1001")
     assert store.monthly_checkins(team_id) == 2

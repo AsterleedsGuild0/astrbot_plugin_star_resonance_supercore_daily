@@ -27,7 +27,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "flow_team_info": 522109,
     "flow_team_points": 522121,
     "flow_quota": 521971,
+    "panel_theme": "auto",
 }
+
+PANEL_THEMES = ("auto", "light", "dark")
 
 MAX_TEAM_MEMBERS = 5
 MAX_BINDINGS = 50
@@ -145,6 +148,9 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
             raise SettingsError(f"{key} 必须是整数") from exc
         if merged[key] <= 0:
             raise SettingsError(f"{key} 必须是正整数")
+
+    if merged.get("panel_theme") not in PANEL_THEMES:
+        raise SettingsError("管理页面主题只能是 auto、light 或 dark")
     return merged
 
 
@@ -421,15 +427,21 @@ class Store:
             bucket["all_done_sent"] = True
             self._save_state()
 
-    def monthly_checkins(self, team_id: str) -> int:
-        """本月累计签到人次，不受积分校准影响。"""
+    def member_checkin_days(self, team_id: str) -> dict[str, int]:
+        """本月每个 QQ 在该小队的签到天数，含已退出的队员；不受积分校准影响。"""
         with self._locked():
             month = self.state["month"]
-            return sum(
-                len(teams.get(team_id, {}).get("done", {}))
-                for day, teams in self.state["days"].items()
-                if day.startswith(f"{month}-")
-            )
+            days: dict[str, int] = {}
+            for day, teams in self.state["days"].items():
+                if not day.startswith(f"{month}-"):
+                    continue
+                for qq in teams.get(team_id, {}).get("done", {}):
+                    days[qq] = days.get(qq, 0) + 1
+            return days
+
+    def monthly_checkins(self, team_id: str) -> int:
+        """本月累计签到人次。"""
+        return sum(self.member_checkin_days(team_id).values())
 
     def manual_points(self, team: dict[str, Any]) -> int:
         """手动模式下的小队积分：校准值 + 校准后记录到的签到人次。"""

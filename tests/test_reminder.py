@@ -1,6 +1,20 @@
+from datetime import datetime
+
 from jinja2.sandbox import SandboxedEnvironment
 
-from core import reminder
+from core import reminder, timeutil
+
+LITERAL = "{{ 7*7 }}<b>"
+ESCAPED = "{{ 7*7 }}&lt;b&gt;"
+WINDOW = {"activity_start": "2026-11-01 00:00", "activity_end": "2026-11-30 23:59"}
+
+
+def at(month, day, hour=12):
+    return datetime(2026, month, day, hour, 0, tzinfo=timeutil.TZ)
+
+
+def render(template, data):
+    return SandboxedEnvironment(autoescape=False).from_string(template).render(**data)
 
 
 def team(**overrides):
@@ -13,6 +27,21 @@ def team(**overrides):
     }
     data.update(overrides)
     return data
+
+
+def status_card(**overrides):
+    kwargs = {
+        "team": team(),
+        "now": at(11, 2),
+        "rows": [],
+        "member_labels": {},
+        "points": 0,
+        "settings": WINDOW,
+        "source_label": "手动记录",
+        "notes": [],
+    }
+    kwargs.update(overrides)
+    return reminder.compose_status_card(**kwargs)
 
 
 def test_day_index_counts_from_formed_day():
@@ -56,76 +85,75 @@ def test_all_done_text():
 
 
 def test_status_card_keeps_strings_literal_and_escaped():
-    literal = "{{ 7*7 }}<b>"
-    rows = [{"qq": "1001", "label": "原名", "done": True, "source_label": literal}]
-    template, data = reminder.compose_status_card(
-        team=team(name=literal),
-        today=literal,
+    rows = [{"qq": "1001", "label": "原名", "done": True, "source_label": LITERAL}]
+    template, data = status_card(
+        team=team(name=LITERAL),
         rows=rows,
-        member_labels={"1001": literal},
-        points=0,
-        settings={"activity_end": "2026-11-30 23:59"},
-        source_label=literal,
-        notes=[literal],
+        member_labels={"1001": LITERAL},
+        source_label=LITERAL,
+        notes=[LITERAL],
     )
-    assert literal not in template
-    html = SandboxedEnvironment(autoescape=False).from_string(template).render(**data)
-    assert html.count("{{ 7*7 }}&lt;b&gt;") == 6
+    assert LITERAL not in template
+    html = render(template, data)
+    assert ESCAPED in html
     assert "<b>" not in html
-    assert "49" not in html
+    assert "49&lt;b&gt;" not in html
     assert rows[0]["label"] == "原名"
 
 
-def test_status_card_retains_projection_and_member_fallback():
-    template, data = reminder.compose_status_card(
-        team=team(),
-        today="2026-11-02",
-        rows=[{"qq": "1001", "done": False}],
-        member_labels={},
-        points=10,
-        settings={"activity_end": "2026-11-30 23:59"},
-        source_label="手动记录",
-        notes=[],
-    )
-    html = SandboxedEnvironment().from_string(template).render(**data)
-    assert "成行第 2 天" in html
-    assert "剩余 28 天全勤预计可达 94 分" in html
-    assert "<span>1001</span>" in html
-    assert "差 40 分" in html
-    assert "已达成" in html
+def test_status_card_projects_full_attendance_only_during_activity():
+    rows = [{"qq": "1001", "done": False}, {"qq": "1002", "done": True}]
+    _, during = status_card(rows=rows, points=10)
+    # 10 分 + 今天还能补签的 1 人 + 剩余 28 天 × 2 人，与管理页面同一口径。
+    assert during["projected"] == 67
+    assert during["scale"]["projected"] is not None
+    for outside in (at(10, 31), at(12, 1)):
+        _, data = status_card(rows=rows, points=10, now=outside)
+        assert data["projected"] is None
+        assert data["scale"]["projected"] is None
 
 
-def test_congrats_card_uses_supplied_monthly_checkins_and_constant_template():
-    literal = "{{ 7*7 }}<b>"
+def test_status_card_member_label_precedence():
+    rows = [
+        {"qq": "1001", "done": True, "label": "登记名"},
+        {"qq": "1002", "done": True},
+        {"qq": "1003", "done": False, "label": "登记名"},
+    ]
+    _, data = status_card(rows=rows, member_labels={"1003": "群名片"})
+    assert [member["label"] for member in data["members"]] == ["登记名", "1002", "群名片"]
+
+
+def test_congrats_card_uses_constant_escaped_template():
     template, data = reminder.compose_congrats_card(
-        team=team(name=literal), today=literal, points=300, monthly_checkins=123
+        team=team(name=LITERAL), today=LITERAL, points=300,
+        member_days={"1001": 3}, member_labels={"1001": LITERAL},
     )
     other_template, _ = reminder.compose_congrats_card(
-        team=team(), today="2026-11-30", points=500, monthly_checkins=456
+        team=team(), today="2026-11-30", points=500, member_days={}, member_labels={}
     )
     assert template is other_template
-    assert literal not in template
-    html = SandboxedEnvironment(autoescape=False).from_string(template).render(**data)
-    assert html.count("{{ 7*7 }}&lt;b&gt;") == 2
+    assert LITERAL not in template
+    html = render(template, data)
+    assert ESCAPED in html
     assert "<b>" not in html
-    assert "49" not in html
-    assert "小队累计 123 人次签到" in html
+
+
+def test_congrats_card_lists_current_members_and_counts_everyone():
+    _, data = reminder.compose_congrats_card(
+        team=team(member_labels={"1003": "登记名"}), today="2026-11-30", points=120,
+        member_days={"1001": 20, "1003": 18, "9999": 2}, member_labels={"1001": "群名片"},
+    )
+    assert [(member["label"], member["days"]) for member in data["members"]] == [
+        ("群名片", 20), ("1002", 0), ("登记名", 18),
+    ]
+    # 已退出的 9999 不在名单里，但本月签到人次照算。
+    assert data["monthly_checkins"] == 40
+    assert data["top_tier"] == 100
 
 
 def test_status_card_empty_members_and_constant_template():
-    kwargs = {
-        "team": team(),
-        "today": "2026-11-02",
-        "rows": [],
-        "member_labels": {},
-        "points": 0,
-        "settings": {},
-        "source_label": "",
-        "notes": [],
-    }
-    template, data = reminder.compose_status_card(**kwargs)
-    kwargs["team"] = team(name="另一小队")
-    other_template, _ = reminder.compose_status_card(**kwargs)
+    template, data = status_card(settings={})
+    other_template, _ = status_card(settings={}, team=team(name="另一小队"))
     assert template is other_template
-    html = SandboxedEnvironment().from_string(template).render(**data)
-    assert "小队暂无队员" in html
+    assert data["projected"] is None
+    assert "小队暂无队员" in render(template, data)

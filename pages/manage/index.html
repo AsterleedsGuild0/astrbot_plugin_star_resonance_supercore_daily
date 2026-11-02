@@ -1,71 +1,159 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-scheme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>超核签到管理</title>
     <link rel="stylesheet" href="./style.css" />
+    <script>
+      // AstrBot 在页面地址上附带 ?theme=dark|light。首帧先按宿主主题着色，app.js 载入后再应用保存的偏好。
+      (() => {
+        const host = new URLSearchParams(location.search).get("theme");
+        const light = host ? host === "light" : matchMedia("(prefers-color-scheme: light)").matches;
+        document.documentElement.dataset.scheme = light ? "light" : "dark";
+      })();
+    </script>
   </head>
   <body>
-    <main class="page">
-      <header class="hero">
-        <div>
-          <h1>超核小队签到</h1>
-          <p class="muted">提醒时刻、活动时间与小队数据都在这里维护，插件配置页不需要填写。</p>
+    <div class="app">
+      <header class="masthead">
+        <svg class="masthead-pattern" aria-hidden="true" focusable="false"></svg>
+        <div class="brand">
+          <svg class="emblem" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path d="M24 3 42 13.5v21L24 45 6 34.5v-21Z" />
+            <path d="M24 11 35 17.5v13L24 37 13 30.5v-13Z" />
+            <path d="M24 19 28.5 21.6v5L24 29.2l-4.5-2.6v-5Z" class="emblem-core" />
+          </svg>
+          <div>
+            <h1>超核小队签到</h1>
+            <p class="brand-sub">星痕共鸣 · 集结助力 <span class="version" id="version"></span></p>
+          </div>
         </div>
-        <span class="chip" id="status-chip">加载中</span>
+        <dl class="vitals">
+          <div class="vital vital-next">
+            <dt>下一次提醒</dt>
+            <dd><span class="vital-day" id="next-day">—</span><span class="num vital-time" id="next-time">--:--</span></dd>
+          </div>
+          <div class="vital">
+            <dt>本期活动</dt>
+            <dd id="activity-window">—</dd>
+          </div>
+          <div class="vital">
+            <dt>生效范围</dt>
+            <dd id="scope-summary">—</dd>
+          </div>
+        </dl>
       </header>
 
-      <section class="card">
-        <h2>提醒与活动</h2>
-        <div class="grid">
-          <label>
-            <span>提醒时刻</span>
-            <input id="reminder-times" placeholder="10:00, 17:00, 21:00" />
-            <small>多个时刻用逗号分隔，按北京时间触发。</small>
-          </label>
-          <label>
-            <span>活动开始</span>
-            <input id="activity-start" placeholder="2026-11-01 00:00" />
-          </label>
-          <label>
-            <span>活动结束</span>
-            <input id="activity-end" placeholder="2026-11-30 23:59" />
-          </label>
-          <label>
-            <span>活动页地址</span>
-            <input id="activity-url" placeholder="https://act.supercore.qq.com/..." />
-          </label>
-          <label>
-            <span>活动编号</span>
-            <input id="act-id" type="number" min="1" />
-          </label>
-          <label>
-            <span>小队信息流程</span>
-            <input id="flow-team-info" type="number" min="1" />
-          </label>
-          <label>
-            <span>小队积分流程</span>
-            <input id="flow-team-points" type="number" min="1" />
-          </label>
-          <label>
-            <span>本人资格流程</span>
-            <input id="flow-quota" type="number" min="1" />
-          </label>
-        </div>
-        <footer class="actions">
-          <span class="muted" id="save-hint"></span>
-          <button id="save-settings" class="primary">保存设置</button>
-        </footer>
-      </section>
+      <div class="tabbar">
+        <nav class="tabs" role="tablist" aria-label="管理页面">
+          <button class="tab" role="tab" id="tab-teams" aria-controls="panel-teams" aria-selected="true">小队</button>
+          <button class="tab" role="tab" id="tab-bindings" aria-controls="panel-bindings" aria-selected="false" tabindex="-1">绑定</button>
+          <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
+          <button class="tab" role="tab" aria-selected="false" tabindex="-1" disabled title="凭证录入在 #2 实现后开放">凭证 <span class="tab-note">#2</span></button>
+        </nav>
+        <button class="scheme-toggle" type="button" id="scheme-toggle" aria-label="切换为浅色" title="切换为浅色">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" /></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.5 14.6A7.8 7.8 0 1 1 9.4 4.5a6.2 6.2 0 0 0 10.1 10.1Z" /></svg>
+        </button>
+      </div>
 
-      <section class="card">
-        <h2>小队</h2>
-        <p class="muted">队员在群里用“超核 建队”“超核 加入”登记小队；这里用于查看和清理。</p>
-        <div id="teams" class="teams"></div>
-      </section>
-    </main>
-    <div id="toast" class="toast" hidden></div>
+      <div class="banner" id="banner" role="alert" hidden>
+        <span id="banner-text"></span>
+        <button class="btn btn-quiet" type="button" id="banner-retry">重新加载</button>
+      </div>
+
+      <main>
+        <section class="panel" id="panel-teams" role="tabpanel" aria-labelledby="tab-teams">
+          <div class="loading" id="teams-loading">
+            <div class="skeleton skeleton-head"></div>
+            <div class="skeleton skeleton-card"></div>
+            <div class="skeleton skeleton-card"></div>
+          </div>
+          <div id="teams-content" hidden></div>
+        </section>
+
+        <section class="panel" id="panel-bindings" role="tabpanel" aria-labelledby="tab-bindings" hidden>
+          <div class="picker">
+            <div class="picker-bots">
+              <h2 class="section-title">选择 Bot</h2>
+              <p class="section-note">只列出 OneBot（aiocqhttp）平台实例。</p>
+              <ul class="bot-list" id="bot-list" role="listbox" aria-label="Bot 列表"></ul>
+            </div>
+            <div class="picker-groups">
+              <div class="picker-groups-head">
+                <h2 class="section-title" id="groups-title">群聊</h2>
+                <label class="search">
+                  <span class="visually-hidden">搜索群名或群号</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+                  <input type="search" id="group-search" placeholder="搜索群名或群号" autocomplete="off" />
+                </label>
+              </div>
+              <div class="group-list" id="group-list" aria-live="polite"></div>
+              <div class="picker-foot">
+                <span id="picker-status" class="picker-status"></span>
+                <button class="btn btn-quiet" type="button" id="picker-reset">撤销改动</button>
+                <button class="btn btn-primary" type="button" id="picker-save">保存绑定</button>
+              </div>
+            </div>
+          </div>
+
+          <h2 class="section-title section-title-gap">已绑定的群</h2>
+          <p class="section-note">未绑定的群里插件完全静默。提醒开关与群里的“超核 开启 / 关闭”是同一个设置。</p>
+          <div id="binding-table"></div>
+        </section>
+
+        <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+          <form class="settings" id="settings-form" novalidate>
+            <fieldset class="field-group">
+              <legend>提醒时刻</legend>
+              <p class="section-note">按北京时间在每个已开启的群里提醒当天未签到的队员；全员已签后当天不再提醒。</p>
+              <ul class="time-list" id="time-list"></ul>
+              <div class="time-add">
+                <label class="visually-hidden" for="time-input">新增提醒时刻</label>
+                <input type="time" id="time-input" step="60" />
+                <button class="btn btn-quiet" type="button" id="time-add">添加</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group">
+              <legend>活动时间</legend>
+              <p class="section-note">时间外不发提醒；结束时刻给达到 100 分的小队发恭喜卡片。留空表示不限制。</p>
+              <div class="field-row">
+                <label class="field"><span>开始</span><input type="datetime-local" id="activity-start" step="60" /></label>
+                <label class="field"><span>结束</span><input type="datetime-local" id="activity-end" step="60" /></label>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group">
+              <legend>活动页</legend>
+              <label class="field field-wide">
+                <span>活动页地址</span>
+                <input type="url" id="activity-url" inputmode="url" spellcheck="false" />
+                <small>队员登记的小队链接去掉参数后必须与此地址相同。</small>
+              </label>
+              <details class="advanced">
+                <summary>活动与流程编号</summary>
+                <p class="section-note">每期活动更换编号时修改，来自活动页接口。</p>
+                <div class="field-row">
+                  <label class="field"><span>活动编号</span><input type="number" min="1" id="act-id" /></label>
+                  <label class="field"><span>小队信息</span><input type="number" min="1" id="flow-team-info" /></label>
+                  <label class="field"><span>小队积分</span><input type="number" min="1" id="flow-team-points" /></label>
+                  <label class="field"><span>本人资格</span><input type="number" min="1" id="flow-quota" /></label>
+                </div>
+              </details>
+            </fieldset>
+
+            <div class="form-foot">
+              <span class="form-error" id="settings-error" role="alert"></span>
+              <button class="btn btn-primary" type="submit" id="settings-save">保存设置</button>
+            </div>
+          </form>
+        </section>
+      </main>
+
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    </div>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

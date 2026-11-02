@@ -316,7 +316,7 @@ def test_routes_registered(tmp_path):
     expected = {
         "overview": ["GET"], "bots": ["GET"], "groups": ["GET"],
         "bindings": ["POST"], "groups/toggle": ["POST"], "settings": ["POST"],
-        "teams/<team_id>/delete": ["POST"],
+        "preferences": ["POST"], "teams/<team_id>/delete": ["POST"],
     }
     assert {route.rsplit("/panel/", 1)[1]: methods
             for route, (_, methods) in context.routes.items()} == expected
@@ -604,26 +604,45 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     kind, data = panel_call(module, plugin, "panel_overview")
     assert kind == "json"
     assert set(data) == {"version", "now", "activity", "schedule", "settings", "bindings", "teams"}
-    assert data["version"] == "0.2.0"
+    assert data["version"] == "v0.2.0"
     assert set(data["activity"]) == {"start", "end", "active", "days_left"}
     assert set(data["schedule"]) == {"reminder_times", "next_reminder"}
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
         "platform_id": "aiocqhttp", "group_id": "123456", "enabled": True, "team_count": 1,
+        "group_name": "测试群",
     }]
     row = data["teams"][0]
     assert set(row) == {
-        "team_id", "name", "platform_id", "group_id", "bound", "enabled",
+        "team_id", "name", "platform_id", "group_id", "group_name", "bound", "enabled",
         "registrant", "link", "formed_on", "day_index", "points", "points_source",
         "tiers_reached", "next_tier", "members", "done_today", "member_count", "congrats_sent",
     }
+    assert row["group_name"] == "测试群"
     assert row["team_id"] == team["team_id"]
     assert row["bound"] is True and row["enabled"] is True
     assert row["points_source"] == "manual"
-    assert row["members"] == [{"qq": "1001", "done": True, "source": "manual"}]
+    assert row["members"] == [{"qq": "1001", "label": "群名片甲", "done": True, "source": "manual"}]
     assert row["done_today"] == row["member_count"] == 1
     assert all(isinstance(tier, int) for tier in row["tiers_reached"])
     assert row["next_tier"] is None or isinstance(row["next_tier"], int)
+
+
+def test_panel_overview_survives_onebot_failures(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    make_team(plugin, 20)
+    FAKE_PLATFORM.bot.group_error = True
+
+    async def failing_members(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(module, "group_members", failing_members)
+    kind, data = panel_call(module, plugin, "panel_overview")
+    assert kind == "json"
+    assert data["bindings"][0]["group_name"] is None
+    assert data["teams"][0]["group_name"] is None
+    assert data["teams"][0]["members"][0]["label"] is None
 
 
 def test_panel_bot_and_group_contract(tmp_path):
@@ -683,10 +702,34 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
         assert [action for scheduler, action in calls if scheduler == name] == ["stop", "start"]
 
 
+def test_panel_theme_preference_is_separate_from_settings(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    calls = []
+
+    class Scheduler:
+        async def stop(self):
+            calls.append("stop")
+
+        def start(self):
+            calls.append("start")
+
+    plugin._scheduler = plugin._congrats_scheduler = Scheduler()
+    assert panel_call(module, plugin, "panel_save_preferences", body={"panel_theme": "light"}) == (
+        "json", {"panel_theme": "light"},
+    )
+    assert calls == []
+    for body in ({"panel_theme": "sky"}, {}, []):
+        result = panel_call(module, plugin, "panel_save_preferences", body=body)
+        assert result[0] == "error" and result[2] == 400
+    panel_call(module, plugin, "panel_save_settings", body={"panel_theme": "dark", "reminder_times": ["12:30"]})
+    assert plugin.store.settings_snapshot()["panel_theme"] == "light"
+
+
+
 @pytest.mark.parametrize("method,args", [
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
     ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
-    ("panel_delete_team", ("missing",)),
+    ("panel_save_preferences", ()), ("panel_delete_team", ("missing",)),
 ])
 @pytest.mark.parametrize("username", [None, ""])
 def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):
