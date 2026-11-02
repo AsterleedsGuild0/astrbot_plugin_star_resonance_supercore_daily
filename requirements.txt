@@ -1,0 +1,1 @@
+# 运行时无第三方依赖，仅使用 AstrBot 内置的 aiohttp/httpx 与标准库。

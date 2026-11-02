@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>超核签到管理</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <h1>超核小队签到</h1>
+          <p class="muted">提醒时刻、活动时间与小队数据都在这里维护，插件配置页不需要填写。</p>
+        </div>
+        <span class="chip" id="status-chip">加载中</span>
+      </header>
+
+      <section class="card">
+        <h2>提醒与活动</h2>
+        <div class="grid">
+          <label>
+            <span>提醒时刻</span>
+            <input id="reminder-times" placeholder="10:00, 17:00, 21:00" />
+            <small>多个时刻用逗号分隔，按北京时间触发。</small>
+          </label>
+          <label>
+            <span>活动开始</span>
+            <input id="activity-start" placeholder="2026-11-01 00:00" />
+          </label>
+          <label>
+            <span>活动结束</span>
+            <input id="activity-end" placeholder="2026-11-30 23:59" />
+          </label>
+          <label>
+            <span>活动页地址</span>
+            <input id="activity-url" placeholder="https://act.supercore.qq.com/..." />
+          </label>
+          <label>
+            <span>活动编号</span>
+            <input id="act-id" type="number" min="1" />
+          </label>
+          <label>
+            <span>小队信息流程</span>
+            <input id="flow-team-info" type="number" min="1" />
+          </label>
+          <label>
+            <span>小队积分流程</span>
+            <input id="flow-team-points" type="number" min="1" />
+          </label>
+          <label>
+            <span>本人资格流程</span>
+            <input id="flow-quota" type="number" min="1" />
+          </label>
+        </div>
+        <footer class="actions">
+          <span class="muted" id="save-hint"></span>
+          <button id="save-settings" class="primary">保存设置</button>
+        </footer>
+      </section>
+
+      <section class="card">
+        <h2>小队</h2>
+        <p class="muted">队员在群里用“超核 建队”“超核 加入”登记小队；这里用于查看和清理。</p>
+        <div id="teams" class="teams"></div>
+      </section>
+    </main>
+    <div id="toast" class="toast" hidden></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

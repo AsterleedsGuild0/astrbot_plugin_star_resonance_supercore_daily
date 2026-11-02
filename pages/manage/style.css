@@ -1,0 +1,86 @@
+:root {
+  color-scheme: light dark;
+  --bg: var(--browser-bg, #0f1524);
+  --panel: rgba(255, 255, 255, 0.04);
+  --border: rgba(255, 255, 255, 0.12);
+  --fg: #e8eefc;
+  --muted: #93a3c4;
+  --accent: #5aa9ff;
+  --danger: #ff6b6b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.6 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.page { max-width: 980px; margin: 0 auto; padding: 28px 20px 60px; }
+
+.hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 18px; margin: 0 0 14px; }
+.muted { color: var(--muted); margin: 0; font-size: 14px; }
+
+.chip {
+  padding: 4px 12px; border-radius: 999px; font-size: 13px;
+  background: rgba(90, 169, 255, 0.16); color: var(--accent); white-space: nowrap;
+}
+.chip.error { background: rgba(255, 107, 107, 0.16); color: var(--danger); }
+
+.card {
+  margin-top: 20px; padding: 20px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--border);
+}
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+
+label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+label small { color: var(--muted); font-size: 12px; }
+
+input {
+  padding: 9px 11px; border-radius: 9px; font: inherit; color: var(--fg);
+  background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border);
+}
+input:focus { outline: none; border-color: var(--accent); }
+
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; margin-top: 18px; }
+
+button {
+  font: inherit; cursor: pointer; padding: 8px 16px; border-radius: 9px;
+  border: 1px solid var(--border); background: transparent; color: var(--fg);
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #08111f; font-weight: 600; }
+button.danger { border-color: rgba(255, 107, 107, 0.5); color: var(--danger); }
+
+.teams { display: flex; flex-direction: column; gap: 12px; }
+
+.team {
+  padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.team-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.team-title { font-weight: 600; }
+.team-meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.members { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.member {
+  padding: 3px 10px; border-radius: 999px; font-size: 13px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.member.done { background: rgba(46, 204, 113, 0.22); color: #7df3b1; }
+
+.empty { color: var(--muted); padding: 12px 0; }
+
+.toast {
+  position: fixed; right: 24px; bottom: 24px; max-width: 420px;
+  padding: 12px 16px; border-radius: 10px; background: #1d2740;
+  border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-size: 14px;
+}
+.toast.error { border-color: var(--danger); color: #ffd3d3; }

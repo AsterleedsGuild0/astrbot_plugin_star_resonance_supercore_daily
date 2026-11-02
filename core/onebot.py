@@ -1,0 +1,67 @@
+"""与 OneBot 平台的只读交互：群成员与机器人身份。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from astrbot.api import logger
+
+
+def _call_action(context: Any, platform_id: str):
+    platform = context.get_platform_inst(platform_id)
+    if platform is None:
+        return None
+    bot = getattr(platform, "bot", None)
+    action = getattr(bot, "call_action", None)
+    return action if callable(action) else None
+
+
+async def group_members(context: Any, platform_id: str, group_id: str) -> list[dict[str, Any]] | None:
+    """返回群成员列表；平台不可用或调用失败时返回 None。"""
+    action = _call_action(context, platform_id)
+    if action is None:
+        return None
+    try:
+        data = await action("get_group_member_list", group_id=int(group_id))
+    except Exception as exc:  # noqa: BLE001 - OneBot 各实现的异常类型不统一
+        logger.debug(f"[超核签到] get_group_member_list 失败 platform={platform_id} group={group_id} error={type(exc).__name__}")
+        return None
+    if isinstance(data, dict):
+        data = data.get("data")
+    if not isinstance(data, list):
+        return None
+    return [item for item in data if isinstance(item, dict)]
+
+
+async def bot_self_id(context: Any, platform_id: str) -> str | None:
+    action = _call_action(context, platform_id)
+    if action is None:
+        return None
+    try:
+        info = await action("get_login_info")
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(info, dict):
+        user_id = info.get("user_id") or info.get("uin")
+        if user_id:
+            return str(user_id)
+    return None
+
+
+def membership_check(
+    members: list[dict[str, Any]] | None,
+    self_id: str | None,
+    team: dict[str, Any],
+) -> tuple[bool, list[str], str | None]:
+    """返回 (是否可以发送, 仍在群内的队员, 跳过原因)。"""
+    if members is None:
+        return False, [], "target_existence_unknown"
+    if self_id is None:
+        return False, [], "target_existence_unknown"
+    ids = {str(item.get("user_id")) for item in members}
+    if self_id not in ids:
+        return False, [], "group_membership_missing"
+    present = [qq for qq in team.get("members", []) if qq in ids]
+    if not present:
+        return False, [], "member_not_in_group"
+    return True, present, None
