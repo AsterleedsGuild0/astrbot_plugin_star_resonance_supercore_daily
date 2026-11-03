@@ -24,7 +24,7 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.4.2"
+PLUGIN_VERSION = "v0.4.3"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -335,12 +335,13 @@ class SupercoreCheckin(Star):
         if self._login_sessions.get(owner) is not session:
             return
         instruction = "愿意提交的话，请在 10 分钟内回复「同意」，再用当前 QQ 扫码。"
+        # 停止传播后框架可能不再恢复生成器；发布回复前必须提交待确认状态。
+        session["notice_ready"] = True
         if card:
             image = Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card)
             yield event.chain_result([image, Comp.Plain(instruction)])
         else:
             yield event.plain_result(CONSENT_TEXT + "\n\n" + instruction)
-        session["notice_ready"] = True
 
     @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):

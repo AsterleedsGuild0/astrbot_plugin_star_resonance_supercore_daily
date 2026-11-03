@@ -130,7 +130,9 @@ def test_consent_render_failure_falls_back_without_exception_details(tmp_path, c
     plugin.html_render = fail
 
     async def scenario():
-        result, = await collect(plugin.cmd_login(private()))
+        handler = plugin.cmd_login(private())
+        result = await anext(handler)
+        await handler.aclose()
         assert result.payload[0] == "plain"
         assert module.CONSENT_TEXT in result.payload[1]
         assert plugin._consent_pending("aiocqhttp", OWNER)
@@ -510,10 +512,14 @@ def test_real_protocol_through_private_handler(tmp_path, monkeypatch, failure):
 
     async def scenario_run():
         login_event = private(owner=FAKE_QQ)
-        assert await collect(plugin.cmd_login(login_event))
+        handler = plugin.cmd_login(login_event)
+        await anext(handler)
+        await handler.aclose()
         assert not scenario.requests
         consent = private("同意", owner=FAKE_QQ)
+        assert module.CredentialMessageFilter().filter(consent, None)
         await collect(plugin.credential_message(consent))
+        assert consent.stopped
         await plugin._login_sessions[FAKE_QQ]["task"]
         assert not plugin._login_sessions
         assert all(
