@@ -39,6 +39,22 @@ CONSENT_SECTIONS = (
 )
 CONSENT_TEXT = "\n\n".join(f"{title}\n{text}" for title, text in CONSENT_SECTIONS)
 
+
+# #region agent log
+_DEBUG_LOG = Path(__file__).resolve().parent.parent / "debug-agent.log"
+
+
+def _debug_log(log_id: str, location: str, data: dict) -> None:
+    try:
+        with _DEBUG_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"id": log_id, "loc": location, "data": data}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+# #endregion
+
+
 _MESSAGES = {
     "network": "网络或 HTTP 请求失败，请稍后重试。",
     "scan": "扫码状态异常，请重新登录或改用管理面板录入。",
@@ -183,12 +199,27 @@ def parse_headers(text: str) -> dict[str, str]:
         raise CredentialError("activity", "headers") from None
 
 
+def _set_private_mode(path: str | Path, descriptor: int | None = None) -> None:
+    """Apply the private-file mode on both POSIX and Windows Python."""
+    if descriptor is not None and hasattr(os, "fchmod"):
+        os.fchmod(descriptor, 0o600)
+    else:
+        # Windows does not expose fchmod; keep the same best-effort mode request
+        # through chmod rather than failing plugin installation.
+        os.chmod(path, 0o600)
+
+
 def _atomic_write(path: Path, content: bytes) -> None:
     """The temporary file contains only ciphertext (or a standalone key)."""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
+        _debug_log("A", "credentials.atomic_write.before_private_mode", {
+            "target_name": path.name,
+            "fchmod_available": hasattr(os, "fchmod"),
+            "os_name": os.name,
+        })
         with os.fdopen(descriptor, "wb") as handle:
-            os.fchmod(handle.fileno(), 0o600)
+            _set_private_mode(temporary, handle.fileno())
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -221,7 +252,16 @@ class CredentialStore:
                 for owner, record in records.items():
                     self._validate_record(owner, record)
                 self._records = records
-        except Exception:
+        except Exception as error:
+            _debug_log("B", "credentials.store_init.exception", {
+                "error_type": type(error).__name__,
+                "fchmod_available": hasattr(os, "fchmod"),
+                "os_name": os.name,
+                "key_exists": self.key_path.exists(),
+                "data_exists": self.data_path.exists(),
+                "key_is_symlink": self.key_path.is_symlink(),
+                "data_is_symlink": self.data_path.is_symlink(),
+            })
             raise CredentialError("activity", "storage") from None
 
     @staticmethod
