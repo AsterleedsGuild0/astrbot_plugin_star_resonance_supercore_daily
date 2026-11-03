@@ -4,7 +4,7 @@ const TIERS = [10, 50, 100, 200, 300];
 const SCALE_STOPS = [0, ...TIERS];
 const TZ = "Asia/Shanghai";
 const root = document.documentElement;
-// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；偏好为“跟随”时以宿主为准。
+// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；运行中继续跟随宿主主题。
 let hostScheme = root.dataset.scheme === "light" ? "light" : "dark";
 
 const state = {
@@ -15,10 +15,7 @@ const state = {
   draft: null,
   search: "",
   confirming: null,
-  syncing: null,
   times: [],
-  panelTheme: "auto",
-  schemeSaving: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -127,7 +124,6 @@ async function load() {
     const bound = state.overview.bindings[0]?.platform_id;
     state.selectedBot = bound || state.bots[0]?.platform_id || null;
   }
-  state.panelTheme = state.overview.settings.panel_theme || "auto";
   applyScheme();
   resetDraft();
   renderAll();
@@ -147,35 +143,12 @@ function resetDraft() {
 
 /* ------------------------------------------------------------------ 深浅色 */
 
-const SCHEME_NAMES = { dark: "深色", light: "浅色" };
-
-/** 应用当前偏好；返回配色是否变化，变化时小队卡片需要重绘（两种配色的积分组件不同）。 */
+/** 主题完全由 AstrBot 宿主控制，不在插件内保存或覆盖偏好。 */
 function applyScheme() {
-  const scheme = state.panelTheme === "auto" ? hostScheme : state.panelTheme;
-  const label = `切换为${SCHEME_NAMES[scheme === "dark" ? "light" : "dark"]}`;
-  const toggle = $("scheme-toggle");
-  toggle.setAttribute("aria-label", label);
-  toggle.title = label;
+  const scheme = hostScheme;
   if (root.dataset.scheme === scheme) return false;
   root.dataset.scheme = scheme;
   return true;
-}
-
-async function toggleScheme() {
-  if (state.schemeSaving) return;
-  const previous = state.panelTheme;
-  state.panelTheme = root.dataset.scheme === "dark" ? "light" : "dark";
-  if (applyScheme() && state.overview) renderTeams();
-  state.schemeSaving = true;
-  try {
-    await bridge.apiPost("panel/preferences", { panel_theme: state.panelTheme });
-  } catch (error) {
-    state.panelTheme = previous;
-    if (applyScheme() && state.overview) renderTeams();
-    showToast(error.message || "深浅色设置没有保存", "bad");
-  } finally {
-    state.schemeSaving = false;
-  }
 }
 
 /* ------------------------------------------------------------------ 页头 */
@@ -318,32 +291,10 @@ function memberRow(member) {
   </li>`;
 }
 
-function teamActions(team) {
-  if (state.confirming === team.team_id) {
-    return `<div class="confirm" role="group" aria-label="确认删除小队">
-      <span class="confirm-text">删除后小队记录和本月签到记录都会清除。</span>
-      <button class="btn btn-danger" type="button" data-action="confirm-delete" data-team="${esc(team.team_id)}">确认删除</button>
-      <button class="btn btn-quiet" type="button" data-action="cancel-delete">取消</button>
-    </div>`;
-  }
-  return `<button class="btn btn-danger-quiet" type="button" data-action="delete" data-team="${esc(team.team_id)}">删除小队</button>`;
-}
-
 function syncNote(team) {
   const at = team.synced?.at ? zonedParts(new Date(team.synced.at)) : null;
   if (!at) return "小队积分（手动记录）";
   return `手动记录：${shortDate(at.date)} ${at.time} 记为 <span class="num">${team.synced.points}</span> 分，此后每次签到 +1`;
-}
-
-function syncForm(team) {
-  if (state.syncing !== team.team_id) return "";
-  return `<form class="sync-form" data-team="${esc(team.team_id)}" novalidate>
-    <label class="field"><span>活动页上的小队总积分</span>
-      <input type="number" min="0" max="10000" step="1" required value="${team.points}" id="sync-input" /></label>
-    <button class="btn btn-primary" type="submit">保存</button>
-    <button class="btn btn-quiet" type="button" data-action="cancel-sync">取消</button>
-    <small class="sync-hint">保存后从此刻起重新累加签到；之前标记的已签不再重复计分。</small>
-  </form>`;
 }
 
 function renderTeam(team) {
@@ -366,9 +317,7 @@ function renderTeam(team) {
       </div>
       <div class="progress-block">
         <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>
-          <span class="points-note">${syncNote(team)}</span>
-          ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}">同步积分</button>`}</div>
-        ${syncForm(team)}
+          <span class="points-note">${syncNote(team)}</span></div>
         ${progress}
         ${progressCaption(team)}
         ${tierNote}
@@ -376,7 +325,7 @@ function renderTeam(team) {
     </div>
     <footer class="team-foot">
       <span class="team-link" title="${esc(team.link)}">${ICONS.link}<span>${esc(team.link || "未登记小队链接")}</span></span>
-      ${teamActions(team)}
+      <span class="team-readonly">概览只读</span>
     </footer>
   </article>`;
 }
@@ -811,11 +760,11 @@ function fillSettings() {
   $("flow-quota").value = settings.flow_quota ?? "";
   $("card-theme").value = settings.card_theme || "light";
   $("settings-error").textContent = "";
+  $("activity-error").textContent = "";
 }
 
-async function saveSettings(event) {
-  event.preventDefault();
-  const payload = {
+function settingsPayload() {
+  return {
     reminder_times: state.times,
     activity_start: fromLocal($("activity-start").value),
     activity_end: fromLocal($("activity-end").value),
@@ -826,16 +775,22 @@ async function saveSettings(event) {
     flow_quota: Number($("flow-quota").value),
     card_theme: $("card-theme").value,
   };
-  const button = $("settings-save");
+}
+
+async function saveSettings(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  const errorNode = form.querySelector(".form-error");
   button.disabled = true;
-  $("settings-error").textContent = "";
+  errorNode.textContent = "";
   try {
-    await bridge.apiPost("panel/settings", payload);
+    await bridge.apiPost("panel/settings", settingsPayload());
     await loadOverview();
     renderAll();
-    showToast("设置已保存，提醒已按新时刻重新安排");
+    showToast(form.id === "activity-form" ? "活动设置已保存" : "定时配置已保存，提醒已按新时刻重新安排");
   } catch (error) {
-    $("settings-error").textContent = error.message || "保存失败";
+    errorNode.textContent = error.message || "保存失败";
   } finally {
     button.disabled = false;
   }
@@ -843,7 +798,7 @@ async function saveSettings(event) {
 
 /* ------------------------------------------------------------------ 标签页 */
 
-const TABS = ["teams", "bindings", "settings", "credentials"];
+const TABS = ["teams", "bindings", "settings", "activity", "credentials"];
 
 function selectTab(name, focus = false) {
   if (name !== "credentials") closeCredentialForm();
@@ -870,27 +825,6 @@ function renderAll() {
   fillSettings();
 }
 
-function drawPattern() {
-  const svg = document.querySelector(".masthead-pattern");
-  const width = 1200;
-  const height = 132;
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("preserveAspectRatio", "xMidYMid slice");
-  const paths = [];
-  for (let line = 0; line < 16; line += 1) {
-    const amplitude = 18 + 7 * Math.sin(line * 0.6);
-    const phase = line * 0.42;
-    let d = "";
-    for (let x = 0; x <= width; x += 6) {
-      const k = (Math.PI * 2 * x) / 300;
-      const y = height / 2 + amplitude * Math.sin(k + phase) + amplitude * 0.38 * Math.sin(k * 2.5 - phase * 1.7);
-      d += `${x === 0 ? "M" : "L"}${x} ${y.toFixed(2)}`;
-    }
-    paths.push(`<path d="${d}"/>`);
-  }
-  svg.innerHTML = paths.join("");
-}
-
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action], [data-goto], [data-bot], .time-remove");
   if (!target) return;
@@ -913,31 +847,9 @@ document.addEventListener("click", async (event) => {
     return;
   }
   const action = target.dataset.action;
-  if (action === "delete") {
-    state.confirming = target.dataset.team;
-    renderTeams();
-    document.querySelector(`article[data-team="${CSS.escape(state.confirming)}"] [data-action="cancel-delete"]`)?.focus();
-  } else if (action === "cancel-delete") {
+  if (action === "cancel-delete") {
     state.confirming = null;
-    renderTeams();
     renderBindingTable();
-  } else if (action === "confirm-delete") {
-    try {
-      await bridge.apiPost(`panel/teams/${target.dataset.team}/delete`, {});
-      state.confirming = null;
-      await loadOverview();
-      renderAll();
-      showToast("小队已删除");
-    } catch (error) {
-      showToast(error.message || "删除失败", "bad");
-    }
-  } else if (action === "sync") {
-    state.syncing = target.dataset.team;
-    renderTeams();
-    $("sync-input")?.select();
-  } else if (action === "cancel-sync") {
-    state.syncing = null;
-    renderTeams();
   } else if (action === "unbind") {
     state.confirming = `unbind:${target.dataset.platform}/${target.dataset.gid}`;
     renderBindingTable();
@@ -1011,26 +923,7 @@ $("time-add").addEventListener("click", () => {
 });
 
 $("settings-form").addEventListener("submit", saveSettings);
-
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest(".sync-form");
-  if (!form) return;
-  event.preventDefault();
-  const value = Number($("sync-input").value);
-  if (!Number.isInteger(value) || value < 0 || value > 10000) {
-    showToast("积分必须是 0 到 10000 的整数", "bad");
-    return;
-  }
-  try {
-    await bridge.apiPost(`panel/teams/${form.dataset.team}/points`, { points: value });
-    state.syncing = null;
-    await loadOverview();
-    renderAll();
-    showToast(`小队积分已同步为 ${value} 分`);
-  } catch (error) {
-    showToast(error.message || "同步失败", "bad");
-  }
-});
+$("activity-form").addEventListener("submit", saveSettings);
 $("banner-retry").addEventListener("click", load);
 
 document.querySelector(".tabs").addEventListener("click", (event) => {
@@ -1055,8 +948,6 @@ NARROW.addEventListener("change", () => {
   if (state.overview) renderTeams();
 });
 
-$("scheme-toggle").addEventListener("click", toggleScheme);
-
 bridge.onContext((context) => {
   if (typeof context?.isDark !== "boolean") return;
   hostScheme = context.isDark ? "dark" : "light";
@@ -1064,6 +955,9 @@ bridge.onContext((context) => {
 });
 
 applyScheme();
-drawPattern();
-await bridge.ready();
+const initialContext = await bridge.ready();
+if (typeof initialContext?.isDark === "boolean") {
+  hostScheme = initialContext.isDark ? "dark" : "light";
+  applyScheme();
+}
 await load();
