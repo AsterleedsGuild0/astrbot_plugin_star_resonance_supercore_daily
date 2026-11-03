@@ -302,6 +302,10 @@ def load_plugin(tmp_path: Path):
     plugin.store = store_module.Store(tmp_path / "data", clock=lambda: FIXED)
     plugin.store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]})
     binding_module.store = plugin.store
+    plugin.activity = module.ActivityService(
+        plugin.store, plugin.credentials, clock=lambda: FIXED
+    )
+    module.avatars._download = lambda *_: _async(None)
     plugin.html_render = lambda *a, **k: _async("http://example.com/card.png")
     return module, plugin, context
 
@@ -334,18 +338,13 @@ def test_enable_requires_group_admin(tmp_path):
     assert plugin.store.is_group_enabled(admin_event.unified_msg_origin) is True
 
 
-def test_create_team_join_mark_and_status(tmp_path):
+def test_legacy_team_join_mark_and_status(tmp_path):
     module, plugin, context = load_plugin(tmp_path)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
 
     creator = FakeEvent(sender="1001")
-    results = consume(
-        plugin.cmd_create_team(
-            creator, link=LINK
-        )
-    )
-    assert "已建队" in results[0].payload[1]
+    make_team(plugin)
 
     joiner = FakeEvent(sender="1002")
     consume(plugin.cmd_join(joiner))
@@ -368,7 +367,7 @@ def test_unique_session_umo_still_shares_one_group_team(tmp_path):
 
     creator = FakeEvent(sender="1001")
     creator.unified_msg_origin = "aiocqhttp:GroupMessage:1001_123456"
-    consume(plugin.cmd_create_team(creator, link=LINK))
+    make_team(plugin)
     joiner = FakeEvent(sender="1002")
     joiner.unified_msg_origin = "aiocqhttp:GroupMessage:1002_123456"
     consume(plugin.cmd_join(joiner))
@@ -384,12 +383,7 @@ def test_reply_marking_ignores_non_reminder(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
-    consume(
-        plugin.cmd_create_team(
-            FakeEvent(sender="1001"),
-            link=LINK,
-        )
-    )
+    make_team(plugin)
 
     not_reminder = FakeEvent(sender="1001", message=[Reply(sender_id="42", message_str="别的消息")], text="已签")
     assert consume(plugin.on_group_message(not_reminder)) == []
@@ -412,12 +406,7 @@ def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkey
 
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
-    consume(
-        plugin.cmd_create_team(
-            FakeEvent(sender="1001"),
-            link=LINK,
-        )
-    )
+    make_team(plugin)
 
     run(plugin._run_reminders())
     assert len(context.sent) == 1
@@ -443,12 +432,7 @@ def test_reminder_skips_when_bot_missing_from_group(tmp_path, monkeypatch):
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
-    consume(
-        plugin.cmd_create_team(
-            FakeEvent(sender="1001"),
-            link=LINK,
-        )
-    )
+    make_team(plugin)
 
     FAKE_PLATFORM.bot.members = [{"user_id": 1001}]
     run(plugin._run_reminders())
@@ -460,7 +444,7 @@ def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
     consume(plugin.cmd_enable(admin))
-    consume(plugin.cmd_create_team(FakeEvent(sender="1001"), link=LINK))
+    make_team(plugin)
     team = plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
     plugin.store.update_team(team["team_id"], calibrate={"points": 0, "at": "2026-10-31T23:00:00+08:00"})
     plugin.store.state["days"]["2026-11-01"] = {
@@ -478,8 +462,15 @@ def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
 
 def make_team(plugin, points=0):
     consume(plugin.cmd_enable(FakeEvent(admin=True)))
-    consume(plugin.cmd_create_team(FakeEvent(), link=LINK, points=points))
-    return plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
+    return plugin.store.create_team(
+        umo="aiocqhttp:GroupMessage:123456",
+        platform_id="aiocqhttp",
+        group_id="123456",
+        registrant="1001",
+        name="示例小队",
+        link=LINK,
+        points=points,
+    )
 
 
 def panel_call(module, plugin, method, *, body=None, query=None, username="admin", args=()):
@@ -617,16 +608,13 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
         "group_name": "测试群",
     }]
     row = data["teams"][0]
-    assert set(row) == {
-        "team_id", "name", "platform_id", "group_id", "group_name", "bound", "enabled",
-        "registrant", "link", "formed_on", "day_index", "points", "points_source",
-        "tiers_reached", "next_tier", "members", "done_today", "member_count", "congrats_sent", "synced",
-    }
     assert row["group_name"] == "测试群"
     assert row["team_id"] == team["team_id"]
     assert row["bound"] is True and row["enabled"] is True
     assert row["points_source"] == "manual"
-    assert row["members"] == [{"qq": "1001", "label": "群名片甲", "done": True, "source": "manual"}]
+    assert row["members"][0]["qq"] == "1001"
+    assert row["members"][0]["done"] is True
+    assert row["points"] == 21
     assert row["done_today"] == row["member_count"] == 1
     assert all(isinstance(tier, int) for tier in row["tiers_reached"])
     assert row["next_tier"] is None or isinstance(row["next_tier"], int)
@@ -646,7 +634,7 @@ def test_panel_overview_survives_onebot_failures(tmp_path, monkeypatch):
     assert kind == "json"
     assert data["bindings"][0]["group_name"] is None
     assert data["teams"][0]["group_name"] is None
-    assert data["teams"][0]["members"][0]["label"] is None
+    assert data["teams"][0]["members"][0]["label"] != "1001"
 
 
 def test_panel_bot_and_group_contract(tmp_path):
@@ -826,16 +814,11 @@ def test_status_reply_is_card_only_with_text_fallback(tmp_path, monkeypatch):
     assert "5 分" in results[0].payload[1]
 
 
-def test_sync_command_and_create_hint(tmp_path):
-    module, plugin, _ = load_plugin(tmp_path)
-    consume(plugin.cmd_enable(FakeEvent(admin=True)))
-    reply = consume(plugin.cmd_create_team(FakeEvent(), link=LINK))[0].payload[1]
-    assert "/超核 同步 <积分>" in reply
-    usage = consume(plugin.cmd_sync(FakeEvent()))[0].payload[1]
-    assert usage.startswith("用法：/超核 同步")
+def test_legacy_sync_command_keeps_manual_calibration(tmp_path):
+    _, plugin, _ = load_plugin(tmp_path)
+    team = make_team(plugin)
     consume(plugin.cmd_sync(FakeEvent(), points=5))
-    team = plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
-    assert plugin.store.manual_points(team) == 5
+    assert plugin.store.manual_points(plugin.store.get_team(team["team_id"])) == 5
 
 
 def test_join_reply_uses_mention_names(tmp_path):

@@ -6,7 +6,7 @@
     <title>超核签到管理</title>
     <link rel="stylesheet" href="./style.css" />
     <script>
-      // AstrBot 通过地址参数提供初始主题；app.js 会继续监听宿主主题变化。
+      // AstrBot 在页面地址上附带 ?theme=dark|light。首帧先按宿主主题着色，app.js 载入后再应用保存的偏好。
       (() => {
         const host = new URLSearchParams(location.search).get("theme");
         const light = host ? host === "light" : matchMedia("(prefers-color-scheme: light)").matches;
@@ -17,6 +17,7 @@
   <body>
     <div class="app">
       <header class="masthead">
+        <svg class="masthead-pattern" aria-hidden="true" focusable="false"></svg>
         <div class="brand">
           <svg class="emblem" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
             <path d="M24 3 42 13.5v21L24 45 6 34.5v-21Z" />
@@ -24,12 +25,11 @@
             <path d="M24 19 28.5 21.6v5L24 29.2l-4.5-2.6v-5Z" class="emblem-core" />
           </svg>
           <div>
-            <p class="eyebrow">插件页面</p>
-            <h1>超核签到</h1>
-            <p class="brand-sub">小队、群绑定与签到提醒 <span class="version" id="version"></span></p>
+            <h1>超核小队签到</h1>
+            <p class="brand-sub">星痕共鸣 · 集结助力 <span class="version" id="version"></span></p>
           </div>
         </div>
-        <dl class="vitals" aria-label="当前状态摘要">
+        <dl class="vitals">
           <div class="vital vital-next">
             <dt>下一次提醒</dt>
             <dd><span class="vital-day" id="next-day">—</span><span class="num vital-time" id="next-time">--:--</span></dd>
@@ -46,14 +46,16 @@
       </header>
 
       <div class="tabbar">
-        <nav class="tabs" role="tablist" aria-label="超核签到管理页面">
-          <button class="tab" role="tab" id="tab-teams" aria-controls="panel-teams" aria-selected="true">概览</button>
+        <nav class="tabs" role="tablist" aria-label="管理页面">
+          <button class="tab" role="tab" id="tab-teams" aria-controls="panel-teams" aria-selected="true">小队</button>
           <button class="tab" role="tab" id="tab-bindings" aria-controls="panel-bindings" aria-selected="false" tabindex="-1">绑定</button>
-          <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">定时提醒</button>
-          <button class="tab" role="tab" id="tab-activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1">活动设置</button>
+          <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
           <button class="tab" role="tab" id="tab-credentials" aria-controls="panel-credentials" aria-selected="false" tabindex="-1">凭证</button>
         </nav>
-        <span class="theme-following">跟随 AstrBot 主题</span>
+        <button class="scheme-toggle" type="button" id="scheme-toggle" aria-label="切换为浅色" title="切换为浅色">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" /></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.5 14.6A7.8 7.8 0 1 1 9.4 4.5a6.2 6.2 0 0 0 10.1 10.1Z" /></svg>
+        </button>
       </div>
 
       <div class="banner" id="banner" role="alert" hidden>
@@ -72,7 +74,6 @@
         </section>
 
         <section class="panel" id="panel-bindings" role="tabpanel" aria-labelledby="tab-bindings" hidden>
-          <div class="page-intro"><div><p class="eyebrow">绑定范围</p><h2>Bot 与群聊</h2><p>只在已绑定的群里响应指令、发送提醒和恭喜卡片。</p></div></div>
           <div class="picker">
             <div class="picker-bots">
               <h2 class="section-title">选择 Bot</h2>
@@ -89,35 +90,116 @@
                 </label>
               </div>
               <div class="group-list" id="group-list" aria-live="polite"></div>
-              <div class="picker-foot"><span id="picker-status" class="picker-status"></span><button class="btn btn-quiet" type="button" id="picker-reset">撤销改动</button><button class="btn btn-primary" type="button" id="picker-save">保存绑定</button></div>
+              <div class="picker-foot">
+                <span id="picker-status" class="picker-status"></span>
+                <button class="btn btn-quiet" type="button" id="picker-reset">撤销改动</button>
+                <button class="btn btn-primary" type="button" id="picker-save">保存绑定</button>
+              </div>
             </div>
           </div>
-          <section class="binding-section"><h2 class="section-title">已绑定的群</h2><p class="section-note">绑定和“超核 开启 / 关闭”是两件事：未绑定群完全静默，已绑定群仍可单独关闭提醒。</p><div id="binding-table"></div></section>
+
+          <h2 class="section-title section-title-gap">已绑定的群</h2>
+          <p class="section-note">未绑定的群里插件完全静默。提醒开关与群里的“超核 开启 / 关闭”是同一个设置。</p>
+          <div id="binding-table"></div>
         </section>
 
         <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-          <div class="page-intro"><div><p class="eyebrow">运行规则</p><h2>定时提醒</h2><p>按北京时间提醒已开启群里当天还没有签到的队员。</p></div></div>
           <form class="settings" id="settings-form" novalidate>
-            <fieldset class="field-group"><legend>提醒时刻</legend><p class="section-note">全员已签后当天不再重复提醒；活动时间外不会发送提醒。</p><ul class="time-list" id="time-list"></ul><div class="time-add"><label class="visually-hidden" for="time-input">新增提醒时刻</label><input type="time" id="time-input" step="60" /><button class="btn btn-quiet" type="button" id="time-add">添加时刻</button></div></fieldset>
-            <fieldset class="field-group field-group-split"><div><legend>执行逻辑</legend><p class="section-note">插件只 @ 当天未签到的人；全员已签后不会继续打扰群聊。</p></div><ul class="rule-list"><li><span class="rule-mark">1</span><span>按设定时刻读取各小队状态</span></li><li><span class="rule-mark">2</span><span>只提醒仍在群内且未签到的队员</span></li><li><span class="rule-mark">3</span><span>发送失败只记录日志，不重复发送</span></li></ul></fieldset>
-            <div class="form-foot"><span class="form-error" id="settings-error" role="alert"></span><button class="btn btn-primary" type="submit" id="settings-save">保存定时配置</button></div>
-          </form>
-        </section>
+            <fieldset class="field-group">
+              <legend>提醒时刻</legend>
+              <p class="section-note">按北京时间在每个已开启的群里提醒当天未签到的队员；全员已签后当天不再提醒。</p>
+              <ul class="time-list" id="time-list"></ul>
+              <div class="time-add">
+                <label class="visually-hidden" for="time-input">新增提醒时刻</label>
+                <input type="time" id="time-input" step="60" />
+                <button class="btn btn-quiet" type="button" id="time-add">添加</button>
+              </div>
+            </fieldset>
 
-        <section class="panel" id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
-          <div class="page-intro"><div><p class="eyebrow">活动周期</p><h2>活动设置</h2><p>每期活动更换时修改；日常使用不需要频繁进入。</p></div></div>
-          <form class="settings" id="activity-form" novalidate>
-            <fieldset class="field-group"><legend>活动窗口</legend><p class="section-note">留空表示不限制时间。结束时刻会触发达标小队的恭喜卡片。</p><div class="field-row"><label class="field"><span>开始</span><input type="datetime-local" id="activity-start" step="60" /></label><label class="field"><span>结束</span><input type="datetime-local" id="activity-end" step="60" /></label></div></fieldset>
-            <fieldset class="field-group"><legend>活动页</legend><label class="field field-wide"><span>活动页地址</span><input type="url" id="activity-url" inputmode="url" spellcheck="false" /><small>队员登记的小队链接去掉参数后必须与此地址相同。</small></label></fieldset>
-            <fieldset class="field-group"><legend>卡片与流程</legend><p class="section-note">流程编号来自活动页接口；群卡片配色独立于 AstrBot 管理页面主题。</p><div class="field-row"><label class="field"><span>群卡片配色</span><select id="card-theme"><option value="light">晴空（浅色）</option><option value="dark">黑曜（深色）</option></select></label></div><details class="advanced"><summary>活动与流程编号</summary><div class="field-row"><label class="field"><span>活动编号</span><input type="number" min="1" id="act-id" /></label><label class="field"><span>小队信息</span><input type="number" min="1" id="flow-team-info" /></label><label class="field"><span>小队积分</span><input type="number" min="1" id="flow-team-points" /></label><label class="field"><span>本人资格</span><input type="number" min="1" id="flow-quota" /></label></div></details></fieldset>
-            <div class="form-foot"><span class="form-error" id="activity-error" role="alert"></span><button class="btn btn-primary" type="submit" id="activity-save">保存活动设置</button></div>
+            <fieldset class="field-group">
+              <legend>活动时间</legend>
+              <p class="section-note">时间外不发提醒；结束时刻给达到 100 分的小队发恭喜卡片。留空表示不限制。</p>
+              <div class="field-row">
+                <label class="field"><span>开始</span><input type="datetime-local" id="activity-start" step="60" /></label>
+                <label class="field"><span>结束</span><input type="datetime-local" id="activity-end" step="60" /></label>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group">
+              <legend>活动页</legend>
+              <label class="field field-wide">
+                <span>活动页地址</span>
+                <input type="url" id="activity-url" inputmode="url" spellcheck="false" />
+                <small>队员登记的小队链接去掉参数后必须与此地址相同。</small>
+              </label>
+              <details class="advanced">
+                <summary>活动与流程编号</summary>
+                <p class="section-note">本版只读请求固定使用活动 31015 与下列流程。换期前需核对协议并更新插件，修改旧编号配置不会切换请求。</p>
+                <div class="field-row">
+                  <label class="field"><span>活动编号</span><input type="number" id="act-id" readonly /></label>
+                  <label class="field"><span>小队信息</span><input type="number" id="flow-team-info" readonly /></label>
+                  <label class="field"><span>小队积分</span><input type="number" id="flow-team-points" readonly /></label>
+                  <label class="field"><span>本人资格</span><input type="number" id="flow-quota" readonly /></label>
+                </div>
+              </details>
+            </fieldset>
+
+            <fieldset class="field-group">
+              <legend>群卡片</legend>
+              <p class="section-note">提醒和“超核 状态”发到群里的卡片配色，与本页面的配色互不影响。</p>
+              <div class="field-row">
+                <label class="field"><span>配色</span>
+                  <select id="card-theme">
+                    <option value="light">晴空（浅色）</option>
+                    <option value="dark">黑曜（深色）</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="form-foot">
+              <span class="form-error" id="settings-error" role="alert"></span>
+              <button class="btn btn-primary" type="submit" id="settings-save">保存设置</button>
+            </div>
           </form>
         </section>
 
         <section class="panel" id="panel-credentials" role="tabpanel" aria-labelledby="tab-credentials" hidden>
-          <div class="credentials-head"><div><h2 class="section-title">队员凭证</h2><p class="section-note">凭证录入与管理已开放；凭证建队、积分同步仍待 #2 接入。每个 QQ 只保留一份，重新录入会替换原凭证。</p></div><button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button><button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button></div>
+          <div class="credentials-head">
+            <div>
+              <h2 class="section-title">队员凭证</h2>
+              <p class="section-note">凭证录入与管理已开放；凭证建队、积分同步仍待 #2 接入。每个 QQ 只保留一份，重新录入会替换原凭证。</p>
+            </div>
+            <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
+            <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>
+          </div>
           <p id="credentials-status" class="section-note" role="status" aria-live="polite"></p>
-          <form class="settings credential-form" id="credential-form" autocomplete="off" novalidate hidden><fieldset class="field-group" id="credential-fields"><legend>备用录入</legend><p class="section-note">扫码不可用时使用。只提取四项活动请求头，其余内容丢弃；不要将凭证发送到群聊或私聊。</p><label class="field field-wide" for="credential-owner"><span>所有者 QQ</span><input id="credential-owner" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" required /></label><label class="field field-wide" for="credential-content"><span>Copy as cURL 或四项请求头</span><textarea id="credential-content" rows="5" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="credential-content-note" required></textarea><small id="credential-content-note">需要 T-OPENID、T-APPID、T-ACCESS-TOKEN、T-ACCOUNT-TYPE。提交、关闭或离开本页签时清空输入，不回显已保存内容。</small></label><h3 class="credential-consent-title">提交前请阅读</h3><div id="credential-consent" class="credential-consent"></div><label class="credential-confirm"><input id="credential-confirmed" type="checkbox" required /><span>我已阅读上述影响范围与信任说明，确认提交并保存此凭证。</span></label></fieldset><div class="form-foot"><span class="form-error" id="credential-error" role="alert"></span><button class="btn btn-quiet" id="credential-close" type="button">关闭并清空</button><button class="btn btn-primary" id="credential-save" type="submit" disabled>核对并保存</button></div></form>
+          <form class="settings credential-form" id="credential-form" autocomplete="off" novalidate hidden>
+            <fieldset class="field-group" id="credential-fields">
+              <legend>备用录入</legend>
+              <p class="section-note">扫码不可用时使用。只提取四项活动请求头，其余内容丢弃；不要将凭证发送到群聊或私聊。</p>
+              <label class="field field-wide" for="credential-owner">
+                <span>所有者 QQ</span>
+                <input id="credential-owner" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" required />
+              </label>
+              <label class="field field-wide" for="credential-content">
+                <span>Copy as cURL 或四项请求头</span>
+                <textarea id="credential-content" rows="5" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="credential-content-note" required></textarea>
+                <small id="credential-content-note">需要 T-OPENID、T-APPID、T-ACCESS-TOKEN、T-ACCOUNT-TYPE。提交、关闭或离开本页签时清空输入，不回显已保存内容。</small>
+              </label>
+              <h3 class="credential-consent-title">提交前请阅读</h3>
+              <div id="credential-consent" class="credential-consent"></div>
+              <label class="credential-confirm">
+                <input id="credential-confirmed" type="checkbox" required />
+                <span>我已阅读上述影响范围与信任说明，确认提交并保存此凭证。</span>
+              </label>
+            </fieldset>
+            <div class="form-foot">
+              <span class="form-error" id="credential-error" role="alert"></span>
+              <button class="btn btn-quiet" id="credential-close" type="button">关闭并清空</button>
+              <button class="btn btn-primary" id="credential-save" type="submit" disabled>核对并保存</button>
+            </div>
+          </form>
           <div id="credentials-list" aria-busy="false"></div>
         </section>
       </main>

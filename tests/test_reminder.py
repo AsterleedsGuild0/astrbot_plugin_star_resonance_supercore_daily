@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 
 from jinja2.sandbox import SandboxedEnvironment
@@ -137,7 +138,7 @@ def test_status_card_member_label_precedence():
         {"qq": "1003", "done": False, "label": "登记名"},
     ]
     _, data = status_card(rows=rows, member_labels={"1003": "群名片"})
-    assert [member["label"] for member in data["members"]] == ["登记名", "1002", "群名片"]
+    assert [member["label"] for member in data["members"]] == ["登记名", "队员", "群名片"]
 
 
 def test_congrats_card_uses_constant_escaped_template():
@@ -161,7 +162,7 @@ def test_congrats_card_lists_current_members_and_counts_everyone():
         member_days={"1001": 20, "1003": 18, "9999": 2}, member_labels={"1001": "群名片"}, settings={},
     )
     assert [(member["label"], member["days"]) for member in data["members"]] == [
-        ("群名片", 20), ("1002", 0), ("登记名", 18),
+        ("群名片", 20), ("队员", 0), ("登记名", 18),
     ]
     # 已退出的 9999 不在名单里，但本月签到人次照算。
     assert data["monthly_checkins"] == 40
@@ -174,3 +175,108 @@ def test_status_card_empty_members_and_constant_template():
     assert template is other_template
     assert data["projection"] == ""
     assert "小队暂无队员" in render(template, data)
+
+
+def server_team():
+    return team(
+        server_team_id="sample-server-team",
+        synced_at="2026-11-08T09:00:00+08:00",
+        members=["1002"],
+        activity_order=["guest", "captain", "opted"],
+        activity_members={
+            "guest": {
+                "member_id": "guest",
+                "uid": "wx-sample",
+                "name": "浮光",
+                "leader": False,
+                "points": 7,
+            },
+            "captain": {
+                "member_id": "captain",
+                "uid": "1002",
+                "name": "青岚",
+                "leader": True,
+                "points": 31,
+                "reminder_qq": "1002",
+                "mapping_source": "auto",
+            },
+            "opted": {
+                "member_id": "opted",
+                "uid": "1003",
+                "name": "晚星",
+                "leader": False,
+                "points": 13,
+                "reminder_qq": "1003",
+                "mapping_source": "manual",
+            },
+        },
+        gift_states={
+            "captain": {"status": "claimed", "rewards": {"10": "claimed"}},
+            "guest": {"status": "unknown", "rewards": {}},
+        },
+    )
+
+
+def test_server_roster_preserves_ids_points_and_all_members():
+    rows = reminder.member_rows(server_team(), {})
+    assert [(row["number"], row["member_id"], row["points"]) for row in rows] == [
+        (1, "captain", 31),
+        (2, "guest", 7),
+        (3, "opted", 13),
+    ]
+    assert rows[0]["leader"] and rows[0]["mapping_source"] == "auto"
+    assert not rows[1]["mapped"] and not rows[1]["reminder_enabled"]
+    assert rows[2]["mapped"] and not rows[2]["reminder_enabled"]
+    assert reminder.pending_members(rows) == ["1002"]
+    assert rows[0]["gift_status"] == "claimed"
+    assert rows[1]["gift_status"] == "unknown"
+
+
+def test_server_card_distinguishes_identity_claims_and_manual_markers():
+    roster = server_team()
+    template, data = status_card(
+        team=roster,
+        rows=reminder.member_rows(roster, {"1002": {"source": "manual"}}),
+        member_labels={"1002": "群中小岚"},
+        points=51,
+    )
+    assert data["projection"] == ""
+    assert data["members"][0]["label"] == "青岚"
+    assert data["members"][0]["group_label"] == "群中小岚"
+    assert data["members"][0]["points"] == 31
+    assert data["members"][0]["claim_note"].startswith("本人已领取 10 分档")
+    assert data["members"][1]["claim_note"] == "本人领取状态未知"
+    html = render(template, data)
+    for text in (
+        "队长",
+        'class="crown"',
+        "群内 · 群中小岚",
+        "未对应",
+        "31 分",
+        "活动服务器",
+        "11月08日 09:00",
+        "今日手动已签",
+        "本人领取状态未知",
+        "成行礼 · 已领取",
+    ):
+        assert text in html
+    visible = re.sub(r"<[^>]*>", "", html)
+    assert "1002" not in visible and "1003" not in visible
+    assert "https://" not in html
+    assert "data:image/jpeg;base64," in html
+
+
+def test_manual_names_never_fall_back_to_qq():
+    roster = team()
+    rows = reminder.member_rows(roster, {})
+    assert all(row["label"] == "队员" for row in rows)
+    template, data = status_card(team=roster, rows=rows)
+    html = render(template, data)
+    visible = re.sub(r"<[^>]*>", "", html)
+    assert all(qq not in visible for qq in roster["members"])
+
+
+def test_server_card_preserves_last_sync_stamp():
+    roster = server_team()
+    assert "11月08日 09:00" in reminder.sync_note(roster)
+    assert "不影响服务器积分" in reminder.sync_note(roster)

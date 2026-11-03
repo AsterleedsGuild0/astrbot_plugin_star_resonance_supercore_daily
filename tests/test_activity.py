@@ -1,0 +1,1016 @@
+"""Synthetic HTTP acceptance cases; no live accounts, requests or credentials."""
+
+import asyncio
+import json
+from datetime import datetime
+
+import pytest
+
+from core.activity import ActivityError, ActivityService
+from core.credentials import CredentialStore
+from core.store import Store, TeamError
+from core.timeutil import TZ
+
+OWNER = "990111001"
+CAPTAIN = "990111002"
+ALT_ACCOUNT = "990111003"
+REMINDER_ALT = "990111004"
+REMINDER_WX = "990111005"
+SPARE = "990111006"
+WX_ACCOUNT = "wxSyntheticMember000000000001"
+SERVER_ID = "71001"
+CONSENT_AT = "2026-11-03T08:00:00+08:00"
+LINK = "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional"
+TOKEN = "SYNTHETIC_ACCESS_TOKEN_NEVER_VALID"
+OPENID = "SYNTHETIC_OPENID_NEVER_VALID"
+HEADERS = {
+    "T-OPENID": OPENID,
+    "T-APPID": "101813972",
+    "T-ACCESS-TOKEN": TOKEN,
+    "T-ACCOUNT-TYPE": "qc",
+}
+GROUP = [
+    {"user_id": int(qq), "card": "虚构群成员"}
+    for qq in (OWNER, CAPTAIN, REMINDER_ALT, REMINDER_WX, SPARE)
+]
+
+
+def mates(owner=OWNER):
+    items = [
+        {
+            "Member_id": 401,
+            "uid": ALT_ACCOUNT,
+            "name": "虚构远星",
+            "leader": 0,
+            "created_at": "2026-11-03T07:00:00+08:00",
+        },
+        {
+            "Member_id": 402,
+            "uid": CAPTAIN,
+            "name": "虚构晨光",
+            "leader": 1,
+            "created_at": "2026-11-01T23:00:00+08:00",
+        },
+        {
+            "Member_id": 403,
+            "uid": OWNER,
+            "name": "虚构霜叶",
+            "leader": 0,
+            "created_at": "2026-11-02T09:00:00+08:00",
+        },
+        {
+            "Member_id": 404,
+            "uid": WX_ACCOUNT,
+            "name": "虚构海风",
+            "leader": 0,
+            "created_at": "2026-11-02T10:00:00+08:00",
+        },
+    ]
+    for item in items:
+        item["self"] = int(item["uid"] == owner)
+        item["avatar"] = (
+            f"https://thirdqq.qlogo.cn/sample/{item['Member_id']}?discard=synthetic#fragment"
+        )
+        item["gameOpenid"] = "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE"
+        item["roleName"] = "SYNTHETIC_ROLE_NOT_FOR_PERSISTENCE"
+    return items
+
+
+def envelope(business, encoded=True):
+    return {"ret": 0, "msg": "", "data": json.dumps(business) if encoded else business}
+
+
+def info(owner=OWNER, *, server_id=SERVER_ID, members=None, encoded=True):
+    return envelope(
+        {
+            "ret": 0,
+            "status": 0,
+            "data": {
+                "exist": 1,
+                "team_id": int(server_id),
+                "team_name": "虚构服务器小队",
+                "team_mates": mates(owner) if members is None else members,
+            },
+        },
+        encoded,
+    )
+
+
+def points(values="2,8,5,3", total=18, *, encoded=True):
+    return envelope(
+        {"ret": 0, "status": 0, "errCode": 0, "points": values, "totalPoint": total},
+        encoded,
+    )
+
+
+def quota(remain=1, *, rewards=None):
+    holds = {"522113": {"remain": remain, "total": 1}}
+    holds.update(rewards or {})
+    return envelope({"ret": 0, "holdList": holds})
+
+
+class Clock:
+    def __init__(self, day=3):
+        self.value = datetime(2026, 11, day, 10, 0, tzinfo=TZ)
+
+    def __call__(self):
+        return self.value
+
+
+class Response:
+    def __init__(self, payload, status=200):
+        self.payload, self.status = payload, status
+
+    async def __aenter__(self):
+        await asyncio.sleep(0)
+        if isinstance(self.payload, OSError):
+            raise self.payload
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self, **kwargs):
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        return self.payload
+
+
+class Client:
+    def __init__(self):
+        self.responses = []
+        self.calls = []
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if not self.responses:
+            raise AssertionError("Unexpected synthetic HTTP request")
+        result = self.responses.pop(0)
+        if isinstance(result, tuple):
+            return Response(*result)
+        return Response(result)
+
+
+class Harness:
+    def __init__(self, path, day=3):
+        self.clock = Clock(day)
+        self.store = Store(path, clock=self.clock)
+        self.credentials = CredentialStore(path)
+        self.client = Client()
+        self.service = ActivityService(
+            self.store, self.credentials, client=self.client, clock=self.clock
+        )
+
+    def save(self, owner=OWNER, *, server_id=SERVER_ID, verified=True, headers=None):
+        self.credentials.save(
+            owner,
+            headers or {**HEADERS, "T-OPENID": OPENID + owner},
+            verified=verified,
+            consent_at=CONSENT_AT,
+            team_id=server_id,
+            team_name="虚构服务器小队",
+        )
+
+    async def create(self, *, owner=OWNER, members=None, group=None):
+        self.save(owner)
+        self.client.responses.extend([info(owner, members=members), points()])
+        return await self.service.create_team(
+            umo="adapter:GroupMessage:991",
+            platform_id="adapter",
+            group_id="991",
+            registrant=owner,
+            name="虚构本地小队",
+            link=LINK,
+            group_members=GROUP if group is None else group,
+        )
+
+    def manual(self, owner=OWNER, group="991"):
+        return self.store.create_team(
+            umo=f"adapter:GroupMessage:{group}",
+            platform_id="adapter",
+            group_id=group,
+            registrant=owner,
+            name="虚构旧小队",
+            link=LINK,
+            points=23,
+        )
+
+
+@pytest.fixture
+def harness(tmp_path):
+    return Harness(tmp_path)
+
+
+def test_create_requires_usable_credentials_without_http_or_partial_team(harness):
+    async def run():
+        for state in ("missing", "unverified", "invalid"):
+            if state != "missing":
+                harness.save(verified=state != "unverified")
+            if state == "invalid":
+                harness.credentials.mark_invalid(OWNER)
+            with pytest.raises(ActivityError) as error:
+                await harness.service.create_team(
+                    umo="adapter:GroupMessage:991",
+                    platform_id="adapter",
+                    group_id="991",
+                    registrant=OWNER,
+                    name="虚构小队",
+                    link=LINK,
+                    group_members=GROUP,
+                )
+            assert error.value.code == "no_credential"
+            assert "登录" in str(error.value)
+            assert harness.store.teams() == []
+            assert harness.client.calls == []
+
+    asyncio.run(run())
+
+
+def test_create_decodes_nested_string_and_maps_points_before_display_sort(harness):
+    team = asyncio.run(harness.create())
+    assert team["server_team_id"] == SERVER_ID
+    assert team["team_id"] != SERVER_ID
+    assert team["name"] == "虚构本地小队"
+    assert team["formed_on"] == "2026-11-01"
+    assert team["captain_qq"] == CAPTAIN
+    assert team["members"] == [CAPTAIN, OWNER]
+    assert team["activity_order"] == ["401", "402", "403", "404"]
+    members = team["activity_members"]
+    assert [members[key]["points"] for key in team["activity_order"]] == [2, 8, 5, 3]
+    displayed = sorted(members.values(), key=lambda member: not member["leader"])
+    assert displayed[0]["member_id"] == "402" and displayed[0]["points"] == 8
+    assert members["401"]["reminder_qq"] is None
+    assert members["404"]["reminder_qq"] is None
+    assert members["403"]["mapping_source"] == "auto"
+    assert harness.store.points(team) == 18
+    assert team["synced_at"] == "2026-11-03T10:00:00+08:00"
+    assert all(
+        "?" not in member["avatar"] and "#" not in member["avatar"]
+        for member in members.values()
+    )
+    persisted = harness.store.state_path.read_text()
+    assert (
+        "SYNTHETIC_GAME_OPENID" not in persisted and "SYNTHETIC_ROLE" not in persisted
+    )
+    assert TOKEN not in persisted and OPENID not in persisted
+    for _, request in harness.client.calls:
+        assert request["allow_redirects"] is False
+        assert request["json"]["role"] == {}
+        assert json.loads(request["json"]["data"])["cExtData"] == {}
+    assert [request["params"]["flowId"] for _, request in harness.client.calls] == [
+        "522109",
+        "522121",
+    ]
+
+
+def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
+    async def run():
+        team = await harness.create()
+        before = harness.store.snapshot()
+        harness.save(CAPTAIN)
+        harness.client.responses.extend([info(CAPTAIN), points()])
+        with pytest.raises(ActivityError) as error:
+            await harness.service.create_team(
+                umo="adapter:GroupMessage:992",
+                platform_id="adapter",
+                group_id="992",
+                registrant=CAPTAIN,
+                name="虚构重复队",
+                link=LINK,
+                group_members=GROUP,
+            )
+        assert error.value.code == "duplicate_team"
+        assert "群管理员" in str(error.value)
+        assert harness.store.snapshot() == before
+        assert harness.store.teams()[0]["team_id"] == team["team_id"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        points("1,2,3"),
+        points("1,2,3,4,5"),
+        points("1,2,no,4"),
+        points([1, 2, 3, 4]),
+        points("1,2,-1,4"),
+        points("1,2,3,4", total=True),
+        {"ret": 0, "data": "broken-json"},
+        OSError("SYNTHETIC_FAILURE_" + TOKEN),
+        (None, 503),
+    ],
+)
+def test_create_is_atomic_when_second_response_fails(harness, failure):
+    async def run():
+        harness.save()
+        harness.client.responses.extend([info(), failure])
+        with pytest.raises(ActivityError):
+            await harness.service.create_team(
+                umo="adapter:GroupMessage:991",
+                platform_id="adapter",
+                group_id="991",
+                registrant=OWNER,
+                name="虚构小队",
+                link=LINK,
+                group_members=GROUP,
+            )
+        assert harness.store.teams() == []
+        assert len(harness.client.calls) == 2
+
+    asyncio.run(run())
+
+
+def test_flat_sdk_team_shape_is_not_mistaken_for_raw_nested_shape(harness):
+    async def run():
+        harness.save()
+        payload = {"ret": 0, "status": 0, **json.loads(info()["data"])["data"]}
+        harness.client.responses.append(envelope(payload))
+        with pytest.raises(ActivityError) as error:
+            await harness.service.create_team(
+                umo="adapter:GroupMessage:991",
+                platform_id="adapter",
+                group_id="991",
+                registrant=OWNER,
+                name="虚构小队",
+                link=LINK,
+                group_members=GROUP,
+            )
+        assert error.value.code == "format"
+        assert len(harness.client.calls) == 1
+        assert harness.store.teams() == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "duplicate_member",
+        "duplicate_uid",
+        "two_captains",
+        "no_captain",
+        "bad_time",
+        "missing_self",
+        "other_self",
+        "secret_name",
+        "secret_avatar",
+    ],
+)
+def test_malformed_identity_never_creates_a_team(harness, change):
+    async def run():
+        members = mates()
+        if change == "duplicate_member":
+            members[0]["Member_id"] = members[1]["Member_id"]
+        elif change == "duplicate_uid":
+            members[0]["uid"] = members[1]["uid"]
+        elif change == "two_captains":
+            members[0]["leader"] = 1
+        elif change == "no_captain":
+            members[1]["leader"] = 0
+        elif change == "bad_time":
+            members[0]["created_at"] = "2026-11-01"
+        elif change == "missing_self":
+            members[2]["self"] = 0
+        elif change == "other_self":
+            members[2]["self"], members[0]["self"] = 0, 1
+        elif change == "secret_name":
+            members[0]["name"] = TOKEN
+        else:
+            members[0]["avatar"] += "&access_token=" + TOKEN
+        with pytest.raises(ActivityError) as error:
+            await harness.create(members=members)
+        assert error.value.code in {"format", "team_mismatch"}
+        assert TOKEN not in str(error.value)
+        assert harness.store.teams() == []
+        assert len(harness.client.calls) == 1
+
+    asyncio.run(run())
+
+
+def test_refresh_preserves_local_identity_and_maps_reordered_points_by_member_id(
+    harness,
+):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+        reordered = [mates()[index] for index in (2, 3, 1, 0)]
+        harness.client.responses.extend(
+            [info(members=reordered), points("6,4,9,3", 22)]
+        )
+        harness.clock.value = datetime(2026, 11, 3, 11, 0, tzinfo=TZ)
+        refreshed = await harness.service.refresh(team_id, GROUP, owner_qq=OWNER)
+        assert refreshed["team_id"] == team_id
+        assert refreshed["registrant"] == OWNER
+        assert refreshed["activity_order"] == ["403", "404", "402", "401"]
+        assert {
+            key: member["points"]
+            for key, member in refreshed["activity_members"].items()
+        } == {"401": 3, "402": 9, "403": 6, "404": 4}
+        assert refreshed["activity_members"]["401"]["reminder_qq"] == REMINDER_ALT
+        assert refreshed["synced_at"] == "2026-11-03T11:00:00+08:00"
+
+    asyncio.run(run())
+
+
+def test_manual_mapping_works_for_alt_account_and_wechat_without_transferring_credentials(
+    harness,
+):
+    team = asyncio.run(harness.create())
+    before = harness.credentials.get(OWNER)
+    team = harness.store.map_member(team["team_id"], "401", REMINDER_ALT, GROUP)
+    team = harness.store.map_member(team["team_id"], "404", REMINDER_WX, GROUP)
+    assert team["activity_members"]["401"]["mapping_source"] == "manual"
+    assert team["activity_members"]["404"]["reminder_qq"] == REMINDER_WX
+    assert REMINDER_ALT in team["members"] and REMINDER_WX in team["members"]
+    assert harness.credentials.get(OWNER) == before
+    assert harness.credentials.get(REMINDER_ALT) is None
+    assert harness.credentials.get(REMINDER_WX) is None
+    restored = Store(harness.store.data_dir, clock=harness.clock).get_team(
+        team["team_id"]
+    )
+    assert restored["activity_members"] == team["activity_members"]
+
+
+def test_mapping_rejects_auto_duplicate_nonmember_and_other_team_occupation(harness):
+    team = asyncio.run(harness.create())
+    team_id = team["team_id"]
+    harness.manual(SPARE, group="992")
+    for member_id, qq, message in (
+        ("402", REMINDER_ALT, "自动对应"),
+        ("401", CAPTAIN, "已经对应"),
+        ("401", "990111099", "本群成员"),
+        ("401", SPARE, "其他小队"),
+        ("missing", REMINDER_ALT, "不存在"),
+    ):
+        before = harness.store.snapshot()
+        with pytest.raises(TeamError, match=message):
+            harness.store.map_member(team_id, member_id, qq, GROUP)
+        assert harness.store.snapshot() == before
+
+
+def test_remapping_removes_old_queue_target_and_explicitly_rejoins_new_target(harness):
+    team = asyncio.run(harness.create())
+    team_id = team["team_id"]
+    harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+    harness.store.leave_team(team_id, REMINDER_ALT)
+    team = harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+    assert REMINDER_ALT in team["members"] and REMINDER_ALT not in team["opted_out"]
+    team = harness.store.map_member(team_id, "401", SPARE, GROUP)
+    assert REMINDER_ALT not in team["members"] and SPARE in team["members"]
+    assert harness.store.team_with_member(REMINDER_ALT) is None
+
+
+def test_manual_and_auto_opt_out_survive_refresh_without_losing_mapping(harness):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+        harness.store.leave_team(team_id, OWNER)
+        harness.store.leave_team(team_id, REMINDER_ALT)
+        harness.client.responses.extend([info(), points()])
+        team = await harness.service.refresh(team_id, GROUP, owner_qq=OWNER)
+        assert team["members"] == [CAPTAIN]
+        assert team["activity_members"]["403"]["reminder_qq"] == OWNER
+        assert team["activity_members"]["401"]["reminder_qq"] == REMINDER_ALT
+        harness.store.leave_team(team_id, CAPTAIN)
+        assert harness.store.get_team(team_id)["members"] == []
+        assert harness.store.team_with_member(OWNER)["team_id"] == team_id
+        harness.store.join_team(team_id, OWNER)
+        assert OWNER not in harness.store.get_team(team_id)["opted_out"]
+
+    asyncio.run(run())
+
+
+def test_auto_mapping_never_steals_qq_from_another_team(harness):
+    occupied = harness.manual(CAPTAIN, group="992")
+    team = asyncio.run(harness.create())
+    assert team["captain_qq"] is None
+    assert team["activity_members"]["402"]["reminder_qq"] is None
+    assert team["members"] == [OWNER]
+    assert harness.store.team_with_member(CAPTAIN)["team_id"] == occupied["team_id"]
+
+
+def test_legacy_join_does_not_imply_server_mapping_and_binding_retains_local_history(
+    harness,
+):
+    async def run():
+        old = harness.manual()
+        team_id = old["team_id"]
+        harness.store.join_team(team_id, REMINDER_ALT)
+        harness.store.mark_done(team_id, OWNER)
+        harness.save()
+        harness.client.responses.extend([info(), points()])
+        team = await harness.service.refresh(team_id, GROUP, owner_qq=OWNER)
+        assert team["team_id"] == team_id and team["created_at"] == old["created_at"]
+        assert team["calibrate"] == old["calibrate"]
+        assert REMINDER_ALT not in team["members"]
+        assert team["activity_members"]["401"]["reminder_qq"] is None
+        assert OWNER in harness.store.day_record(team_id)["done"]
+        with pytest.raises(TeamError, match="对应"):
+            harness.store.join_team(team_id, REMINDER_ALT)
+        harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+        harness.store.join_team(team_id, REMINDER_ALT)
+
+    asyncio.run(run())
+
+
+def test_server_points_do_not_increase_from_manual_checkins_and_cannot_calibrate(
+    harness,
+):
+    team = asyncio.run(harness.create())
+    harness.store.mark_done(team["team_id"], OWNER)
+    harness.store.mark_done(team["team_id"], CAPTAIN)
+    assert harness.store.points(harness.store.get_team(team["team_id"])) == 18
+    with pytest.raises(TeamError, match="服务器"):
+        harness.store.calibrate(team["team_id"], 999)
+    manual = harness.manual(SPARE, group="992")
+    assert harness.store.points(manual) == 23
+    harness.store.mark_done(manual["team_id"], SPARE)
+    assert harness.store.points(harness.store.get_team(manual["team_id"])) == 24
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [points("1,2,3"), points("1,2,3,4,5"), OSError("synthetic timeout"), (None, 500)],
+)
+def test_failed_refresh_preserves_every_snapshot_field_and_timestamp(harness, failure):
+    async def run():
+        team = await harness.create()
+        before = harness.store.get_team(team["team_id"])
+        harness.clock.value = datetime(2026, 11, 4, 10, 0, tzinfo=TZ)
+        harness.client.responses.extend([info(), failure])
+        with pytest.raises(ActivityError):
+            await harness.service.refresh(team["team_id"], GROUP, owner_qq=OWNER)
+        assert harness.store.get_team(team["team_id"]) == before
+
+    asyncio.run(run())
+
+
+def test_captain_credentials_selected_by_activity_identity_not_mapped_captain(harness):
+    async def run():
+        team = await harness.create()
+        harness.save(CAPTAIN)
+        harness.client.responses.extend([info(CAPTAIN), points()])
+        await harness.service.refresh(team["team_id"], GROUP)
+        assert harness.client.calls[-2][1]["headers"]["T-OPENID"] == OPENID + CAPTAIN
+        assert harness.client.calls[-1][1]["headers"]["T-OPENID"] == OPENID + CAPTAIN
+
+    asyncio.run(run())
+
+
+def test_explicit_owner_never_falls_back_to_captain_credential(harness):
+    async def run():
+        team = await harness.create()
+        harness.save(CAPTAIN)
+        harness.credentials.delete(OWNER)
+        before_calls = len(harness.client.calls)
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(team["team_id"], GROUP, owner_qq=OWNER)
+        assert error.value.code == "no_credential"
+        assert len(harness.client.calls) == before_calls
+
+    asyncio.run(run())
+
+
+def test_mapping_does_not_authorize_other_account_to_refresh_or_query_gifts(harness):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        harness.store.map_member(team_id, "401", REMINDER_ALT, GROUP)
+        harness.save(REMINDER_ALT)
+        before_calls = len(harness.client.calls)
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(team_id, GROUP, owner_qq=REMINDER_ALT)
+        assert error.value.code == "team_mismatch"
+        assert len(harness.client.calls) == before_calls
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.append(quota(0))
+        gifts = await harness.service.refresh_gifts(team_id)
+        assert gifts["gift_states"]["401"]["status"] == "unknown"
+        assert gifts["gift_states"]["403"]["status"] == "claimed"
+        assert len(harness.client.calls) == before_calls + 1
+
+    asyncio.run(run())
+
+
+def test_credentials_with_another_server_team_are_not_selected(harness):
+    async def run():
+        team = await harness.create()
+        harness.save(server_id="71002")
+        before = len(harness.client.calls)
+        for owner in (None, OWNER):
+            with pytest.raises(ActivityError) as error:
+                await harness.service.refresh(team["team_id"], GROUP, owner_qq=owner)
+            assert error.value.code == (
+                "no_credential" if owner is None else "team_mismatch"
+            )
+        assert len(harness.client.calls) == before
+
+    asyncio.run(run())
+
+
+def test_two_local_teams_do_not_share_credentials(harness):
+    async def run():
+        first = await harness.create()
+        second = harness.manual(SPARE, group="992")
+        harness.save(SPARE, server_id="71002")
+        other_members = [
+            {**mates()[0], "Member_id": 501, "uid": SPARE, "leader": 1, "self": 1}
+        ]
+        harness.client.responses.extend(
+            [info(SPARE, server_id="71002", members=other_members), points("7", 7)]
+        )
+        second = await harness.service.refresh(second["team_id"], GROUP)
+        assert second["server_team_id"] == "71002"
+        assert harness.client.calls[-2][1]["headers"]["T-OPENID"] == OPENID + SPARE
+        harness.credentials.delete(OWNER)
+        before = len(harness.client.calls)
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(first["team_id"], GROUP)
+        assert error.value.code == "no_credential"
+        assert len(harness.client.calls) == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"ret": 7001, "msg": TOKEN, "data": {}},
+        envelope({"ret": 7001, "msg": TOKEN}),
+        envelope({"ret": 0, "status": 7001}),
+    ],
+)
+def test_invalid_credentials_persist_notice_and_never_retry_another_owner(
+    harness, failure
+):
+    async def run():
+        team = await harness.create()
+        harness.save(CAPTAIN)
+        before = harness.store.get_team(team["team_id"])
+        count = len(harness.client.calls)
+        harness.client.responses.append(failure)
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(team["team_id"], GROUP, slot="10:00")
+        assert error.value.code == "invalid_credential" and TOKEN not in str(
+            error.value
+        )
+        after = harness.store.get_team(team["team_id"])
+        assert after == {**before, "pending_invalid_owners": [CAPTAIN]}
+        assert harness.credentials.get(CAPTAIN)["invalid"] is True
+        assert CredentialStore(harness.store.data_dir).usable(CAPTAIN) is None
+        assert len(harness.client.calls) == count + 1
+        with pytest.raises(ActivityError):
+            await harness.service.refresh(team["team_id"], GROUP, slot="10:00")
+        assert len(harness.client.calls) == count + 1
+        harness.client.responses.extend([info(), points()])
+        await harness.service.refresh(team["team_id"], GROUP, slot="17:00")
+        assert harness.client.calls[-1][1]["headers"]["T-OPENID"] == OPENID + OWNER
+
+    asyncio.run(run())
+
+
+def test_invalid_on_points_response_preserves_snapshot_and_respects_two_call_budget(
+    harness,
+):
+    async def run():
+        team = await harness.create()
+        before = harness.store.get_team(team["team_id"])
+        harness.client.responses.extend([info(), {"ret": 7001, "data": {}}])
+        with pytest.raises(ActivityError):
+            await harness.service.refresh(team["team_id"], GROUP, slot="10:00")
+        assert len(harness.client.calls) == 4
+        assert harness.store.get_team(team["team_id"]) == {
+            **before,
+            "pending_invalid_owners": [OWNER],
+        }
+
+    asyncio.run(run())
+
+
+def test_refresh_slot_deduplicates_concurrent_success_and_failure(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([info(), points()])
+        results = await asyncio.gather(
+            *[
+                harness.service.refresh(team["team_id"], GROUP, slot="10:00")
+                for _ in range(5)
+            ]
+        )
+        assert len(harness.client.calls) == 4
+        assert all(result == results[0] for result in results)
+        harness.client.responses.extend([info(), points("bad")])
+        failures = await asyncio.gather(
+            *[
+                harness.service.refresh(team["team_id"], GROUP, slot="17:00")
+                for _ in range(5)
+            ],
+            return_exceptions=True,
+        )
+        assert all(
+            isinstance(error, ActivityError) and error.code == "format"
+            for error in failures
+        )
+        assert len(harness.client.calls) == 6
+        harness.clock.value = datetime(2026, 11, 4, 10, 0, tzinfo=TZ)
+        harness.client.responses.extend([info(), points()])
+        await harness.service.refresh(team["team_id"], GROUP, slot="10:00")
+        assert len(harness.client.calls) == 8
+
+    asyncio.run(run())
+
+
+def test_gifts_remain_unopened_before_eighth_while_personal_rewards_can_be_claimed(
+    harness,
+):
+    async def run():
+        team = await harness.create()
+        assert {state["status"] for state in team["gift_states"].values()} == {
+            "unopened"
+        }
+        before = len(harness.client.calls)
+        harness.client.responses.append(quota(0, rewards={"522116": {"remain": 0}}))
+        result = await harness.service.refresh_gifts(team["team_id"])
+        assert {state["status"] for state in result["gift_states"].values()} == {
+            "unopened"
+        }
+        assert result["gift_states"]["403"]["rewards"]["10"] == "claimed"
+        assert result["gift_states"]["402"]["rewards"]["10"] == "unknown"
+        assert len(harness.client.calls) == before + 1
+        await harness.service.refresh_gifts(team["team_id"])
+        assert len(harness.client.calls) == before + 1
+
+    asyncio.run(run())
+
+
+def test_gifts_are_personal_daily_cached_and_reward_eligibility_is_not_claim(harness):
+    async def run():
+        team = await harness.create()
+        harness.save(CAPTAIN)
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.extend(
+            [
+                quota(0, rewards={"522116": {"remain": 0}, "522117": {"remain": 1}}),
+                quota(1, rewards={"522116": {"remain": 1}, "522117": {"remain": "0"}}),
+            ]
+        )
+        result = await harness.service.refresh_gifts(team["team_id"])
+        states = result["gift_states"]
+        assert states["402"]["status"] == "claimed"
+        assert states["403"]["status"] == "pending"
+        assert states["401"]["status"] == states["404"]["status"] == "unknown"
+        assert states["402"]["rewards"]["10"] == "claimed"
+        assert states["402"]["rewards"]["50"] == "unclaimed"
+        assert states["403"]["rewards"]["50"] == "claimed"
+        assert states["403"]["rewards"]["300"] == "unknown"
+        assert all(state["month"] == "2026-11" for state in states.values())
+        count = len(harness.client.calls)
+        assert await harness.service.refresh_gifts(team["team_id"]) == result
+        assert len(harness.client.calls) == count
+        assert [
+            request["params"]["flowId"] for _, request in harness.client.calls[2:]
+        ] == ["521971", "521971"]
+        assert [
+            request["headers"]["T-OPENID"] for _, request in harness.client.calls[2:]
+        ] == [OPENID + CAPTAIN, OPENID + OWNER]
+
+    asyncio.run(run())
+
+
+def test_personal_gift_uses_actual_activity_uid_even_without_a_reminder_mapping(
+    harness,
+):
+    async def run():
+        team = await harness.create()
+        harness.save(ALT_ACCOUNT)
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.extend([quota(0), quota(1)])
+        team = await harness.service.refresh_gifts(team["team_id"])
+        assert team["activity_members"]["401"]["reminder_qq"] is None
+        assert team["gift_states"]["401"]["status"] == "claimed"
+        assert harness.client.calls[2][1]["headers"]["T-OPENID"] == OPENID + ALT_ACCOUNT
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        envelope({"ret": 0, "holdList": {}}),
+        envelope({"ret": 0, "holdList": {"522113": {"remain": -1}}}),
+        envelope({"ret": 0, "holdList": {"522113": {"remain": True}}}),
+        envelope({"ret": 0, "holdList": []}),
+        {"ret": 7001, "msg": TOKEN, "data": {}},
+        (None, 503),
+    ],
+)
+def test_failed_or_missing_personal_quota_is_unknown_not_inferred(
+    harness, payload, caplog
+):
+    async def run():
+        team = await harness.create()
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.append(payload)
+        result = await harness.service.refresh_gifts(team["team_id"])
+        assert result["gift_states"]["403"]["status"] == "unknown"
+        assert result["gift_states"]["402"]["status"] == "unknown"
+        assert TOKEN not in harness.store.state_path.read_text()
+        assert TOKEN not in caplog.text
+        before = len(harness.client.calls)
+        await harness.service.refresh_gifts(team["team_id"])
+        assert len(harness.client.calls) == before
+
+    asyncio.run(run())
+
+
+def test_gift_cache_renews_next_day_and_preserves_invalid_notice(harness):
+    async def run():
+        team = await harness.create()
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.append(quota(1))
+        first = await harness.service.refresh_gifts(team["team_id"])
+        assert first["gift_states"]["403"]["status"] == "pending"
+        harness.clock.value = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        harness.client.responses.append({"ret": 7001, "data": {}})
+        result = await harness.service.refresh_gifts(team["team_id"])
+        assert result["gift_states"]["403"]["status"] == "unknown"
+        assert result["pending_invalid_owners"] == [OWNER]
+        assert harness.credentials.get(OWNER)["invalid"] is True
+
+    asyncio.run(run())
+
+
+def test_atomic_disk_failure_keeps_previous_snapshot(harness, monkeypatch):
+    async def run():
+        team = await harness.create()
+        before = harness.store.snapshot()
+        harness.client.responses.extend([info(), points("3,9,6,4", 22)])
+
+        def fail():
+            raise OSError("synthetic storage failure")
+
+        monkeypatch.setattr(harness.store, "_save_state", fail)
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(team["team_id"], GROUP)
+        assert error.value.code == "storage"
+        assert harness.store.snapshot() == before
+
+    asyncio.run(run())
+
+
+def test_manual_team_and_credentials_survive_reopen_without_destructive_schema_upgrade(
+    harness,
+):
+    manual = harness.manual()
+    harness.save()
+    restored = Store(harness.store.data_dir, clock=harness.clock)
+    assert restored.snapshot()["schema_version"] == 1
+    assert restored.get_team(manual["team_id"]) == manual
+    assert CredentialStore(harness.store.data_dir).usable(OWNER)["owner_qq"] == OWNER
+
+
+def test_only_successful_reminder_acknowledges_day_and_explicit_invalid_owners(harness):
+    team = asyncio.run(harness.create())
+    team_id = team["team_id"]
+    harness.store.mark_credential_invalid(team_id, OWNER)
+    harness.store.mark_credential_invalid(team_id, OWNER)
+    harness.store.mark_credential_invalid(team_id, CAPTAIN)
+    assert harness.store.get_team(team_id)["pending_invalid_owners"] == sorted(
+        [OWNER, CAPTAIN]
+    )
+    assert not harness.store.day_record(team_id).get("reminder_sent", False)
+    harness.store.mark_reminder_sent(team_id)
+    harness.store.acknowledge_invalid_owners(team_id, [OWNER])
+    assert harness.store.day_record(team_id)["reminder_sent"] is True
+    assert harness.store.get_team(team_id)["pending_invalid_owners"] == [CAPTAIN]
+    restored = Store(harness.store.data_dir, clock=harness.clock)
+    assert restored.day_record(team_id)["reminder_sent"] is True
+    assert restored.get_team(team_id)["pending_invalid_owners"] == [CAPTAIN]
+
+
+def test_gift_cache_tracks_credential_replacement_deletion_and_explicit_refresh(
+    harness,
+):
+    async def run():
+        team = await harness.create()
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.credentials.delete(OWNER)
+        unknown = await harness.service.refresh_gifts(team["team_id"])
+        assert unknown["gift_states"]["403"]["status"] == "unknown"
+        assert len(harness.client.calls) == 2
+        harness.save()
+        harness.client.responses.append(quota(1))
+        pending = await harness.service.refresh_gifts(team["team_id"])
+        assert pending["gift_states"]["403"]["status"] == "pending"
+        first_revision = pending["gift_states"]["403"]["credential_revision"]
+        harness.save()
+        harness.client.responses.append(quota(0))
+        claimed = await harness.service.refresh_gifts(team["team_id"])
+        assert claimed["gift_states"]["403"]["status"] == "claimed"
+        assert claimed["gift_states"]["403"]["credential_revision"] != first_revision
+        count = len(harness.client.calls)
+        await harness.service.refresh_gifts(team["team_id"])
+        assert len(harness.client.calls) == count
+        harness.client.responses.append(quota(1))
+        refreshed = await harness.service.refresh_gifts(team["team_id"], force=True)
+        assert refreshed["gift_states"]["403"]["status"] == "pending"
+        harness.credentials.delete(OWNER)
+        unknown = await harness.service.refresh_gifts(team["team_id"])
+        assert unknown["gift_states"]["403"]["status"] == "unknown"
+        assert all(
+            value == "unknown"
+            for value in unknown["gift_states"]["403"]["rewards"].values()
+        )
+        assert len(harness.client.calls) == count + 1
+
+    asyncio.run(run())
+
+
+def test_daily_gift_cache_survives_service_and_credential_store_restart(harness):
+    async def run():
+        team = await harness.create()
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        harness.client.responses.append(quota(0))
+        await harness.service.refresh_gifts(team["team_id"])
+        count = len(harness.client.calls)
+        restored = ActivityService(
+            Store(harness.store.data_dir, clock=harness.clock),
+            CredentialStore(harness.store.data_dir),
+            client=harness.client,
+            clock=harness.clock,
+        )
+        result = await restored.refresh_gifts(team["team_id"])
+        assert result["gift_states"]["403"]["status"] == "claimed"
+        assert len(harness.client.calls) == count
+
+    asyncio.run(run())
+
+
+def test_auto_mapping_survives_absence_and_cannot_be_rewritten(harness):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        harness.store.leave_team(team_id, OWNER)
+        absent = [member for member in GROUP if str(member["user_id"]) != OWNER]
+        harness.client.responses.extend([info(), points()])
+        team = await harness.service.refresh(team_id, absent)
+        assert OWNER not in team["members"]
+        assert team["activity_members"]["403"]["reminder_qq"] == OWNER
+        assert team["activity_members"]["403"]["mapping_source"] == "auto"
+        with pytest.raises(TeamError, match="自动对应"):
+            harness.store.map_member(team_id, "403", REMINDER_ALT, GROUP)
+        harness.client.responses.extend([info(), points()])
+        team = await harness.service.refresh(team_id, GROUP)
+        assert OWNER not in team["members"] and OWNER in team["opted_out"]
+        assert team["activity_members"]["403"]["reminder_qq"] == OWNER
+
+    asyncio.run(run())
+
+
+def test_server_create_rejects_registrant_absent_from_group_without_persisting(harness):
+    async def run():
+        absent = [member for member in GROUP if str(member["user_id"]) != OWNER]
+        with pytest.raises(TeamError, match="建队人"):
+            await harness.create(group=absent)
+        assert harness.store.teams() == []
+
+    asyncio.run(run())
+
+
+def test_server_identity_mismatch_rejects_before_points_and_preserves_legacy_team(
+    harness,
+):
+    async def run():
+        team = harness.manual()
+        harness.save()
+        harness.client.responses.append(info(server_id="71002"))
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(team["team_id"], GROUP, owner_qq=OWNER)
+        assert error.value.code == "team_mismatch"
+        assert len(harness.client.calls) == 1
+        assert harness.store.get_team(team["team_id"]) == team
+
+    asyncio.run(run())
+
+
+def test_duplicate_server_binding_preserves_existing_manual_team(harness):
+    async def run():
+        first = await harness.create()
+        old = harness.manual(REMINDER_ALT, group="992")
+        harness.save(REMINDER_ALT)
+        member_list = mates()
+        member_list[0].update(uid=REMINDER_ALT, self=1)
+        member_list[2]["self"] = 0
+        harness.client.responses.extend(
+            [info(REMINDER_ALT, members=member_list), points()]
+        )
+        with pytest.raises(ActivityError) as error:
+            await harness.service.refresh(old["team_id"], GROUP, owner_qq=REMINDER_ALT)
+        assert error.value.code == "duplicate_team"
+        assert harness.store.get_team(old["team_id"]) == old
+        assert harness.store.get_team(first["team_id"]) == first
+
+    asyncio.run(run())

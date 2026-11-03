@@ -46,6 +46,16 @@ class TeamError(ValueError):
     pass
 
 
+def _group_qqs(members: list[dict[str, Any]]) -> set[str]:
+    return {
+        str(item.get("user_id", item.get("qq", "")))
+        for item in members
+        if isinstance(item, dict)
+        and str(item.get("user_id", item.get("qq", ""))).isascii()
+        and str(item.get("user_id", item.get("qq", ""))).isdecimal()
+    }
+
+
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -292,10 +302,14 @@ class Store:
         return None
 
     def team_with_member(self, qq: str) -> dict[str, Any] | None:
-        """跨群查找某个 QQ 所在的小队。"""
+        """跨群查找提醒队列或服务器对应关系；退出提醒不释放对应关系。"""
         with self._locked():
             for team_id, team in self.state["teams"].items():
-                if qq in team.get("members", []):
+                mapped = {
+                    member.get("reminder_qq")
+                    for member in team.get("activity_members", {}).values()
+                }
+                if qq in team.get("members", []) or qq in mapped:
                     return {"team_id": team_id, **copy.deepcopy(team)}
         return None
 
@@ -309,6 +323,8 @@ class Store:
         name: str,
         link: str,
         points: int = 0,
+        activity: dict[str, Any] | None = None,
+        group_members: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         with self._locked():
             if self.team_with_member(registrant):
@@ -331,9 +347,185 @@ class Store:
                 "congrats_sent": False,
                 "created_at": now_dt.isoformat(timespec="seconds"),
             }
-            self.state["teams"][team_id] = team
-            self._save_state()
+            if activity is not None:
+                team = self._activity_team(team_id, team, activity, group_members or [])
+                if registrant not in team["members"]:
+                    raise TeamError("建队人未对应到当前群成员，请稍后重试")
+            self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
+
+    def _replace_team(self, team_id: str, team: dict[str, Any]) -> None:
+        """Publish a complete team only after the atomic state write succeeds."""
+        previous = self.state["teams"].get(team_id)
+        self.state["teams"][team_id] = team
+        try:
+            self._save_state()
+        except BaseException:
+            if previous is None:
+                self.state["teams"].pop(team_id, None)
+            else:
+                self.state["teams"][team_id] = previous
+            raise
+
+    def _activity_team(
+        self,
+        team_id: str,
+        current: dict[str, Any],
+        snapshot: dict[str, Any],
+        group_members: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        server_id = snapshot["server_team_id"]
+        if current.get("server_team_id") not in (None, server_id):
+            raise TeamError("服务器队伍与已绑定的小队不一致")
+        if any(
+            key != team_id and value.get("server_team_id") == server_id
+            for key, value in self.state["teams"].items()
+        ):
+            raise TeamError("这个服务器队伍已登记，请联系群管理员")
+        team = copy.deepcopy(current)
+        previous = team.get("activity_members", {})
+        team.update(copy.deepcopy(snapshot))
+        present = _group_qqs(group_members)
+        used: set[str] = set()
+        members = team["activity_members"]
+
+        def available(qq: str) -> bool:
+            occupied = self.team_with_member(qq)
+            return qq not in used and (
+                occupied is None or occupied["team_id"] == team_id
+            )
+
+        for member in members.values():
+            member["reminder_qq"] = None
+            member["mapping_source"] = None
+        # Exact account identity takes precedence; a conflicting QQ is never stolen.
+        for member_id in team["activity_order"]:
+            member = members[member_id]
+            qq = member["uid"]
+            old = previous.get(member_id, {})
+            already_auto = (
+                old.get("mapping_source") == "auto"
+                and old.get("uid") == qq
+                and old.get("reminder_qq") == qq
+            )
+            if (qq in present or already_auto) and available(qq):
+                member.update(reminder_qq=qq, mapping_source="auto")
+                used.add(qq)
+        for member_id in team["activity_order"]:
+            member = members[member_id]
+            old = previous.get(member_id, {})
+            qq = old.get("reminder_qq")
+            if (
+                member["reminder_qq"] is None
+                and old.get("mapping_source") == "manual"
+                and qq
+                and available(qq)
+            ):
+                member.update(reminder_qq=qq, mapping_source="manual")
+                used.add(qq)
+        opted_out = set(team.get("opted_out", []))
+        team["members"] = [
+            members[member_id]["reminder_qq"]
+            for member_id in team["activity_order"]
+            if members[member_id]["reminder_qq"] in present
+            and members[member_id]["reminder_qq"] not in opted_out
+        ]
+        team["captain_qq"] = next(
+            (member["reminder_qq"] for member in members.values() if member["leader"]),
+            None,
+        )
+        now_dt = self._clock()
+        month = timeutil.month_of(now_dt)
+        previous_gifts = team.get("gift_states", {})
+        team["gift_states"] = {
+            member_id: previous_gifts[member_id]
+            if previous_gifts.get(member_id, {}).get("month") == month
+            else {
+                "status": "unopened" if now_dt.day < 8 else "unknown",
+                "checked_at": None,
+                "month": month,
+                "rewards": {
+                    str(points): "unknown" for points in (10, 50, 100, 200, 300)
+                },
+            }
+            for member_id in team["activity_order"]
+        }
+        team.setdefault("pending_invalid_owners", [])
+        return team
+
+    def bind_activity(
+        self,
+        team_id: str,
+        snapshot: dict[str, Any],
+        group_members: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                raise TeamError("小队不存在")
+            team = self._activity_team(team_id, current, snapshot, group_members)
+            self._replace_team(team_id, team)
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
+    def map_member(
+        self, team_id: str, member_id: str, qq: str, group_members: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                raise TeamError("小队不存在")
+            team = copy.deepcopy(current)
+            members = team.get("activity_members", {})
+            member = members.get(str(member_id))
+            if member is None:
+                raise TeamError("活动队员不存在")
+            if member.get("mapping_source") == "auto":
+                raise TeamError("自动对应的活动队员不能手动改写")
+            if qq not in _group_qqs(group_members):
+                raise TeamError("只能对应本群成员")
+            if any(
+                key != str(member_id) and value.get("reminder_qq") == qq
+                for key, value in members.items()
+            ):
+                raise TeamError("这个群成员已经对应另一位活动队员")
+            existing = self.team_with_member(qq)
+            if existing and existing["team_id"] != team_id:
+                raise TeamError("这个 QQ 已在其他小队中")
+            old_qq = member.get("reminder_qq")
+            member.update(reminder_qq=qq, mapping_source="manual")
+            if old_qq and old_qq != qq and old_qq in team["members"]:
+                team["members"].remove(old_qq)
+            if qq not in team["members"]:
+                team["members"].append(qq)
+            team["opted_out"] = [
+                value for value in team.get("opted_out", []) if value != qq
+            ]
+            if member["leader"]:
+                team["captain_qq"] = qq
+            self._replace_team(team_id, team)
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
+    def mark_credential_invalid(self, team_id: str, owner_qq: str) -> None:
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                return
+            team = copy.deepcopy(current)
+            team["pending_invalid_owners"] = sorted(
+                set(team.get("pending_invalid_owners", [])) | {owner_qq}
+            )
+            self._replace_team(team_id, team)
+
+    def acknowledge_invalid_owners(self, team_id: str, owners: list[str]) -> None:
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                return
+            team = copy.deepcopy(current)
+            team["pending_invalid_owners"] = [
+                qq for qq in team.get("pending_invalid_owners", []) if qq not in owners
+            ]
+            self._replace_team(team_id, team)
 
     def delete_team(self, team_id: str) -> bool:
         with self._locked():
@@ -349,6 +541,11 @@ class Store:
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
+            if team.get("server_team_id") is not None and not any(
+                member.get("reminder_qq") == qq
+                for member in team.get("activity_members", {}).values()
+            ):
+                raise TeamError("请先把活动队员对应到这个群成员")
             if qq in team["members"]:
                 return
             existing = self.team_with_member(qq)
@@ -368,7 +565,7 @@ class Store:
                 raise TeamError("小队不存在")
             if qq not in team["members"]:
                 raise TeamError("你不在这个小队中")
-            if len(team["members"]) <= 1:
+            if len(team["members"]) <= 1 and team.get("server_team_id") is None:
                 raise TeamError("最后一名队员请使用“解散”删除小队")
             team["members"].remove(qq)
             team["opted_out"] = sorted(set(team.get("opted_out", [])) | {qq})
@@ -392,6 +589,9 @@ class Store:
     def calibrate(self, team_id: str, points: int) -> dict[str, Any]:
         """把小队积分同步为活动页上的数字；此后记录到的签到在此基础上累加。"""
         with self._locked():
+            team = self.state["teams"].get(team_id)
+            if team and team.get("server_team_id") is not None:
+                raise TeamError("服务器小队请从活动服务器刷新积分")
             return self.update_team(
                 team_id,
                 calibrate={"points": max(0, int(points)), "at": self._clock().isoformat(timespec="seconds")},
@@ -440,6 +640,13 @@ class Store:
             bucket["all_done_sent"] = True
             self._save_state()
 
+    def mark_reminder_sent(self, team_id: str, day: str | None = None) -> None:
+        with self._locked():
+            if team_id not in self.state["teams"]:
+                return
+            self._day_bucket(team_id, day)["reminder_sent"] = True
+            self._save_state()
+
     def member_checkin_days(self, team_id: str) -> dict[str, int]:
         """本月每个 QQ 在该小队的签到天数，含已退出的队员；不受积分校准影响。"""
         with self._locked():
@@ -455,6 +662,15 @@ class Store:
     def monthly_checkins(self, team_id: str) -> int:
         """本月累计签到人次。"""
         return sum(self.member_checkin_days(team_id).values())
+
+    def points(self, team: dict[str, Any]) -> int:
+        """服务器累计分不随手动“已签”增加；旧小队保持手动口径。"""
+        with self._locked():
+            if team["team_id"] not in self.state["teams"]:
+                return 0
+            if team.get("server_team_id") is not None:
+                return int(team.get("server_points", 0))
+            return self.manual_points(team)
 
     def manual_points(self, team: dict[str, Any]) -> int:
         """手动模式下的小队积分：同步值 + 同步之后记录到的签到人次。

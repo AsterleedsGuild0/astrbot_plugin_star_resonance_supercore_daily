@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -249,9 +250,15 @@ class CredentialStore:
                 records = json.loads(self._fernet.decrypt(self.data_path.read_bytes()))
                 if not isinstance(records, dict):
                     raise ValueError
+                migrated = False
                 for owner, record in records.items():
                     self._validate_record(owner, record)
+                    if "revision" not in record:
+                        record["revision"] = uuid.uuid4().hex
+                        migrated = True
                 self._records = records
+                if migrated:
+                    self._persist(records)
         except Exception as error:
             _debug_log("B", "credentials.store_init.exception", {
                 "error_type": type(error).__name__,
@@ -279,8 +286,13 @@ class CredentialStore:
         if (
             not _qq(owner)
             or not isinstance(record, dict)
-            or set(record) != fields
+            or set(record) not in (fields, fields | {"revision"})
             or record["owner_qq"] != owner
+        ):
+            raise CredentialError("identity")
+        if "revision" in record and (
+            not isinstance(record["revision"], str)
+            or re.fullmatch(r"[0-9a-f]{32}", record["revision"]) is None
         ):
             raise CredentialError("identity")
         _headers(record["headers"])
@@ -347,6 +359,7 @@ class CredentialStore:
             "team_name": team_name,
             "last_used_at": datetime.now(timezone.utc).isoformat(),
             "invalid": False,
+            "revision": uuid.uuid4().hex,
         }
         self._validate_record(owner_qq, record)
         records = dict(self._records)
@@ -368,13 +381,47 @@ class CredentialStore:
             {
                 key: copy.deepcopy(value)
                 for key, value in record.items()
-                if key != "headers"
+                if key not in {"headers", "revision"}
             }
             for record in self._records.values()
         ]
 
     def get(self, owner_qq: str) -> dict | None:
         return copy.deepcopy(self._records.get(owner_qq))
+
+    def usable(self, owner_qq: str) -> dict | None:
+        """Only the verified owner identity can authorize activity reads."""
+        record = self.get(owner_qq)
+        if not record or not record["verified"] or record["invalid"]:
+            return None
+        return record
+
+    def mark_invalid(
+        self, owner_qq: str, *, expected_headers: dict | None = None
+    ) -> bool:
+        record = self._records.get(owner_qq)
+        if (
+            not record
+            or expected_headers is not None
+            and record["headers"] != expected_headers
+        ):
+            return False
+        records = copy.deepcopy(self._records)
+        records[owner_qq]["invalid"] = True
+        self._persist(records)
+        return True
+
+    def mark_used(self, owner_qq: str, *, expected_headers: dict | None = None) -> None:
+        record = self._records.get(owner_qq)
+        if (
+            not record
+            or expected_headers is not None
+            and record["headers"] != expected_headers
+        ):
+            return
+        records = copy.deepcopy(self._records)
+        records[owner_qq]["last_used_at"] = datetime.now(timezone.utc).isoformat()
+        self._persist(records)
 
 
 def _zero(value: object) -> bool:
@@ -460,13 +507,20 @@ async def verify_owner(
         raise CredentialError("identity", "malformed_identity")
     if scanned_qq is not None and scanned_qq != owner_qq:
         raise CredentialError("identity", "mismatch")
+    payload = await request_activity(headers, 522109, client=client)
+    return _verify_payload(payload, owner_qq, scanned_qq, headers)
+
+
+async def request_activity(headers: dict, flow_id: int, *, client=None) -> object:
+    """Use only the three read-only business flows; never forward server errors."""
+    if flow_id not in (522109, 522121, 521971):
+        raise CredentialError("activity")
+    headers = _headers(headers)
     if client is None:
         async with aiohttp.ClientSession(
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
         ) as session:
-            return await verify_owner(
-                headers, owner_qq, scanned_qq=scanned_qq, client=session
-            )
+            return await request_activity(headers, flow_id, client=session)
     request_headers = {
         **headers,
         "T-MODE": "true",
@@ -479,7 +533,7 @@ async def verify_owner(
     body = {
         "biz_id": "supercore",
         "act_id": 31015,
-        "flow_id": 522109,
+        "flow_id": flow_id,
         "role": {},
         "gid": "1488",
         "data": json.dumps(
@@ -496,7 +550,7 @@ async def verify_owner(
     try:
         async with client.post(
             ACTIVITY_URL,
-            params={"flowId": "522109", "actId": "31015"},
+            params={"flowId": str(flow_id), "actId": "31015"},
             headers=request_headers,
             json=body,
             allow_redirects=False,
@@ -512,4 +566,4 @@ async def verify_owner(
         raise
     except Exception:
         raise CredentialError("network") from None
-    return _verify_payload(payload, owner_qq, scanned_qq, headers)
+    return payload

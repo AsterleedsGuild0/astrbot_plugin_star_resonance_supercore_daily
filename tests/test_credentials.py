@@ -470,3 +470,77 @@ def test_store_rejects_symlink_files(tmp_path):
     (directory / "credentials.key").symlink_to(external)
     with pytest.raises(CredentialError):
         CredentialStore(directory)
+
+
+def test_invalid_credentials_are_persistent_unusable_and_relogin_replaces_revision(
+    tmp_path,
+):
+    store = CredentialStore(tmp_path)
+    save(store)
+    original = store.usable(OWNER)
+    revision = original["revision"]
+    assert len(revision) == 32
+    store.mark_used(OWNER)
+    assert store.get(OWNER)["revision"] == revision
+    assert store.mark_invalid(OWNER, expected_headers=HEADERS) is True
+    assert store.usable(OWNER) is None
+    restored = CredentialStore(tmp_path)
+    assert restored.get(OWNER)["invalid"] is True
+    assert restored.usable(OWNER) is None
+    save(restored)
+    assert restored.usable(OWNER)["revision"] != revision
+    assert restored.usable(OWNER)["owner_qq"] == OWNER
+    assert "revision" not in restored.rows()[0]
+
+
+def test_old_inflight_error_cannot_invalidate_newly_saved_credentials(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    replacement = {**HEADERS, "T-ACCESS-TOKEN": "FAKE_NEW_ACCESS_TOKEN"}
+    save(store, headers=replacement)
+    current = store.get(OWNER)
+    assert store.mark_invalid(OWNER, expected_headers=HEADERS) is False
+    store.mark_used(OWNER, expected_headers=HEADERS)
+    assert store.get(OWNER) == current
+    assert store.usable(OWNER)["headers"] == replacement
+
+
+def test_unverified_record_never_becomes_usable_via_mapping_or_mark_used(tmp_path):
+    store = CredentialStore(tmp_path)
+    store.save(
+        OWNER,
+        {**HEADERS, "T-ACCOUNT-TYPE": "wx"},
+        verified=False,
+        consent_at=CONSENT_AT,
+        team_id=123,
+        team_name="虚构微信队",
+    )
+    assert store.usable(OWNER) is None
+    store.mark_used(OWNER)
+    assert store.usable(OWNER) is None
+    assert store.get(OWNER)["owner_qq"] == OWNER
+
+
+def test_legacy_encrypted_record_migrates_only_opaque_revision(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    legacy = store.get(OWNER)
+    legacy.pop("revision")
+    cipher = Fernet(store.key_path.read_bytes())
+    store.data_path.write_bytes(cipher.encrypt(json.dumps({OWNER: legacy}).encode()))
+    restored = CredentialStore(tmp_path)
+    current = restored.get(OWNER)
+    assert {key: value for key, value in current.items() if key != "revision"} == legacy
+    assert CredentialStore(tmp_path).get(OWNER)["revision"] == current["revision"]
+    for secret in (OWNER, TOKEN, OPENID):
+        assert secret.encode() not in restored.data_path.read_bytes()
+
+
+def test_shared_activity_request_rejects_any_mutating_flow_before_http():
+    from core.credentials import request_activity
+
+    for flow in (522113, 522114, 522115, 522116, 522106, 522108, 522112):
+        client = Client({})
+        with pytest.raises(CredentialError):
+            asyncio.run(request_activity(HEADERS, flow, client=client))
+        assert client.calls == []

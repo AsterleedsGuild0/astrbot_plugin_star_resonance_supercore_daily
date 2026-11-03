@@ -1,0 +1,444 @@
+"""Read-only activity snapshots, identity mapping and personal claim states."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import datetime
+from urllib.parse import urlsplit, urlunsplit
+
+from astrbot.api import logger
+
+from . import timeutil
+from .credentials import CredentialError, CredentialStore, request_activity
+from .store import MAX_TEAM_MEMBERS, Store
+
+_MESSAGES = {
+    "no_credential": "请先私聊 Bot 发送「超核 登录」，再刷新或建队。",
+    "invalid_credential": "活动凭证已失效，请重新私聊 Bot 发送「超核 登录」。",
+    "format": "活动接口格式发生变化，已保留最近一次成功数据。",
+    "network": "活动服务器暂时无法读取，已保留最近一次成功数据。",
+    "activity": "活动服务器未返回成功结果，已保留最近一次成功数据。",
+    "team_mismatch": "凭证所属队伍或账号与本小队不一致，未更新数据。",
+    "no_team": "凭证所属账号尚无活动小队，未登记或更新小队。",
+    "duplicate_team": "这个服务器队伍已登记，请联系群管理员。",
+    "missing_team": "小队不存在。",
+    "storage": "活动数据或凭证保存失败，请联系管理员。",
+}
+_REWARD_FLOWS = {
+    str(points): str(flow)
+    for points, flow in zip((10, 50, 100, 200, 300), range(522116, 522121))
+}
+
+
+class ActivityError(Exception):
+    """Only fixed, safe error codes/messages cross the service boundary."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code if code in _MESSAGES else "activity"
+        super().__init__(_MESSAGES[self.code])
+
+
+def _integer(value: object) -> int:
+    if type(value) is int and value >= 0:
+        return value
+    if type(value) is str and re.fullmatch(r"[0-9]{1,40}", value):
+        return int(value)
+    raise ActivityError("format")
+
+
+def _identifier(value: object) -> str:
+    _integer(value)
+    return str(value)
+
+
+def _success(value: object) -> bool:
+    return type(value) in (str, int) and str(value) == "0"
+
+
+def _business(payload: object, flow_id: int) -> dict:
+    if not isinstance(payload, dict):
+        raise ActivityError("format")
+    if type(payload.get("ret")) in (str, int) and str(payload["ret"]) == "7001":
+        raise ActivityError("invalid_credential")
+    if not _success(payload.get("ret")):
+        raise ActivityError("activity")
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (ValueError, TypeError):
+            raise ActivityError("format") from None
+    if not isinstance(business, dict):
+        raise ActivityError("format")
+    for field in ("ret", "status", "errCode"):
+        if type(business.get(field)) in (str, int) and str(business[field]) == "7001":
+            raise ActivityError("invalid_credential")
+    if not _success(business.get("ret")):
+        raise ActivityError("activity")
+    if flow_id in (522109, 522121) and "status" not in business:
+        raise ActivityError("format")
+    for field in ("status", "errCode"):
+        if field in business and not _success(business[field]):
+            raise ActivityError("activity")
+    return business
+
+
+def _display_text(value: object, headers: dict, *, maximum: int = 512) -> str:
+    if not isinstance(value, str) or len(value) > maximum:
+        raise ActivityError("format")
+    if any(
+        secret in value for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
+    ):
+        raise ActivityError("format")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ActivityError("format")
+    return value
+
+
+def _avatar(value: object, headers: dict) -> str:
+    # Signed URLs and arbitrary queries are never written to the state file.
+    text = _display_text(value, headers, maximum=4096)
+    try:
+        parsed = urlsplit(text)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 80, 443)
+        ):
+            return ""
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    except ValueError:
+        return ""
+
+
+def _team_snapshot(business: dict, record: dict) -> dict:
+    team = business.get("data")
+    if not isinstance(team, dict) or type(team.get("exist")) is not int:
+        raise ActivityError("format")
+    if team["exist"] == 0:
+        raise ActivityError("no_team")
+    if team["exist"] != 1:
+        raise ActivityError("format")
+    server_id = _identifier(team.get("team_id"))
+    if str(record.get("team_id")) != server_id:
+        raise ActivityError("team_mismatch")
+    raw_members = team.get("team_mates")
+    if (
+        not isinstance(raw_members, list)
+        or not 1 <= len(raw_members) <= MAX_TEAM_MEMBERS
+    ):
+        raise ActivityError("format")
+    members, order, uids, dates, selves = {}, [], set(), [], []
+    for raw in raw_members:
+        if not isinstance(raw, dict):
+            raise ActivityError("format")
+        member_id = _identifier(raw.get("Member_id"))
+        uid = _display_text(raw.get("uid"), record["headers"], maximum=128)
+        if not uid or member_id in members or uid in uids:
+            raise ActivityError("format")
+        if any(
+            type(raw.get(flag)) is not int or raw[flag] not in (0, 1)
+            for flag in ("leader", "self")
+        ):
+            raise ActivityError("format")
+        created_at = raw.get("created_at")
+        if not isinstance(created_at, str):
+            raise ActivityError("format")
+        try:
+            stamp = datetime.fromisoformat(created_at)
+            if stamp.tzinfo is None:
+                raise ValueError
+            stamp = stamp.astimezone(timeutil.TZ)
+        except (ValueError, OverflowError):
+            raise ActivityError("format") from None
+        member = {
+            "member_id": member_id,
+            "uid": uid,
+            "name": _display_text(raw.get("name"), record["headers"]),
+            "avatar": _avatar(raw.get("avatar"), record["headers"]),
+            "leader": raw["leader"] == 1,
+            "created_at": stamp.isoformat(timespec="seconds"),
+            "reminder_qq": None,
+            "mapping_source": None,
+        }
+        if raw["self"]:
+            selves.append(uid)
+        members[member_id] = member
+        order.append(member_id)
+        uids.add(uid)
+        dates.append(stamp)
+    if selves != [record["owner_qq"]]:
+        raise ActivityError("team_mismatch")
+    if sum(member["leader"] for member in members.values()) != 1:
+        raise ActivityError("format")
+    # Persist only explicitly selected fields, never the server response itself.
+    return {
+        "server_team_id": server_id,
+        "activity_members": members,
+        "activity_order": order,
+        "formed_on": timeutil.today(min(dates)),
+    }
+
+
+def _attach_points(snapshot: dict, business: dict, at: datetime) -> None:
+    points = business.get("points")
+    if not isinstance(points, str):
+        raise ActivityError("format")
+    parts = points.split(",")
+    if len(parts) != len(snapshot["activity_order"]):
+        raise ActivityError("format")
+    values = [_integer(part) for part in parts]
+    total = _integer(business.get("totalPoint"))
+    for member_id, value in zip(snapshot["activity_order"], values):
+        snapshot["activity_members"][member_id]["points"] = value
+    snapshot["server_points"] = total
+    snapshot["synced_at"] = at.astimezone(timeutil.TZ).isoformat(timespec="seconds")
+
+
+class ActivityService:
+    def __init__(
+        self,
+        store: Store,
+        credentials: CredentialStore,
+        *,
+        client=None,
+        clock=timeutil.now,
+    ):
+        self.store = store
+        self.credentials = credentials
+        self.client = client
+        self.clock = clock
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._slots: dict[str, tuple[str, dict[str, str | None]]] = {}
+
+    def _lock(self, team_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(team_id, asyncio.Lock())
+
+    def _team(self, team_id: str) -> dict:
+        team = self.store.get_team(team_id)
+        if team is None:
+            raise ActivityError("missing_team")
+        return team
+
+    def _credential(self, owner_qq: str) -> dict:
+        record = self.credentials.usable(owner_qq)
+        if record is None or record.get("team_id") is None:
+            raise ActivityError("no_credential")
+        return record
+
+    def _select(self, team: dict, owner_qq: str | None) -> dict:
+        members = team.get("activity_members", {})
+        if owner_qq is not None:
+            record = self._credential(owner_qq)
+            if team.get("server_team_id") is not None:
+                if str(record["team_id"]) != team["server_team_id"] or not any(
+                    member["uid"] == owner_qq for member in members.values()
+                ):
+                    raise ActivityError("team_mismatch")
+            elif owner_qq not in team["members"]:
+                raise ActivityError("team_mismatch")
+            return record
+        if team.get("server_team_id") is not None:
+            ordered = sorted(members.values(), key=lambda member: not member["leader"])
+            for member in ordered:
+                record = self.credentials.usable(member["uid"])
+                if record and str(record["team_id"]) == team["server_team_id"]:
+                    return record
+        else:
+            for qq in team["members"]:
+                record = self.credentials.usable(qq)
+                if record and record.get("team_id") is not None:
+                    return record
+        raise ActivityError("no_credential")
+
+    async def _query(
+        self, record: dict, flow_id: int, team_id: str | None = None
+    ) -> dict:
+        try:
+            payload = await request_activity(
+                record["headers"], flow_id, client=self.client
+            )
+            return _business(payload, flow_id)
+        except CredentialError as error:
+            raise ActivityError(
+                "network" if error.category == "network" else "format"
+            ) from None
+        except ActivityError as error:
+            if error.code == "invalid_credential":
+                try:
+                    invalidated = self.credentials.mark_invalid(
+                        record["owner_qq"], expected_headers=record["headers"]
+                    )
+                    if invalidated and team_id is not None:
+                        self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                except (CredentialError, OSError):
+                    raise ActivityError("storage") from None
+            raise
+
+    async def _snapshot(self, record: dict, team_id: str | None = None) -> dict:
+        # The two calls share one chosen owner; errors never retry another owner.
+        business = await self._query(record, 522109, team_id)
+        snapshot = _team_snapshot(business, record)
+        if team_id is not None:
+            current = self._team(team_id)
+            if current.get("server_team_id") not in (None, snapshot["server_team_id"]):
+                raise ActivityError("team_mismatch")
+        business = await self._query(record, 522121, team_id)
+        _attach_points(snapshot, business, self.clock())
+        return snapshot
+
+    def _used(self, record: dict) -> None:
+        try:
+            self.credentials.mark_used(
+                record["owner_qq"], expected_headers=record["headers"]
+            )
+        except CredentialError:
+            raise ActivityError("storage") from None
+
+    def _unique(self, snapshot: dict, team_id: str | None = None) -> None:
+        if any(
+            team["team_id"] != team_id
+            and team.get("server_team_id") == snapshot["server_team_id"]
+            for team in self.store.teams()
+        ):
+            raise ActivityError("duplicate_team")
+
+    async def create_team(
+        self,
+        *,
+        umo: str,
+        platform_id: str,
+        group_id: str,
+        registrant: str,
+        name: str,
+        link: str,
+        group_members: list[dict],
+    ) -> dict:
+        record = self._credential(registrant)
+        snapshot = await self._snapshot(record)
+        self._unique(snapshot)
+        self._used(record)
+        try:
+            return self.store.create_team(
+                umo=umo,
+                platform_id=platform_id,
+                group_id=group_id,
+                registrant=registrant,
+                name=name,
+                link=link,
+                activity=snapshot,
+                group_members=group_members,
+            )
+        except OSError:
+            raise ActivityError("storage") from None
+
+    async def refresh(
+        self, team_id: str, group_members: list[dict], *, owner_qq=None, slot=None
+    ) -> dict:
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            attempts = None
+            key = str(slot)
+            if slot is not None:
+                day = timeutil.today(self.clock())
+                if self._slots.get(team_id, (None,))[0] != day:
+                    self._slots[team_id] = (day, {})
+                attempts = self._slots[team_id][1]
+                if key in attempts:
+                    if attempts[key] is not None:
+                        raise ActivityError(attempts[key])
+                    return team
+                # Interrupted requests also count; a cancelled read must not double the slot budget.
+                attempts[key] = "network"
+            try:
+                record = self._select(team, owner_qq)
+                snapshot = await self._snapshot(record, team_id)
+                self._unique(snapshot, team_id)
+                self._used(record)
+                result = self.store.bind_activity(team_id, snapshot, group_members)
+            except ActivityError as error:
+                if attempts is not None:
+                    attempts[key] = error.code
+                raise
+            except OSError:
+                if attempts is not None:
+                    attempts[key] = "storage"
+                raise ActivityError("storage") from None
+            if attempts is not None:
+                attempts[key] = None
+            return result
+
+    async def refresh_gifts(self, team_id: str, *, force: bool = False) -> dict:
+        """Personal quota reads are separate from the two-call team refresh limit.
+
+        Cache each eligible credential revision for the day; explicit user sync
+        may bypass it with force=True. Before the eighth, quota reads only inform
+        tier reward claims and the formation gift remains unopened. No claim flow
+        is called; reminder mappings never confer account access.
+        """
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            if team.get("server_team_id") is None:
+                return team
+            at = self.clock().astimezone(timeutil.TZ)
+            day, month = timeutil.today(at), timeutil.month_of(at)
+            states = dict(team.get("gift_states", {}))
+            for member_id in team["activity_order"]:
+                member = team["activity_members"][member_id]
+                record = self.credentials.usable(member["uid"])
+                if record and str(record["team_id"]) != team["server_team_id"]:
+                    record = None
+                revision = record["revision"] if record else None
+                cached = states.get(member_id, {})
+                if (
+                    not force
+                    and cached.get("month") == month
+                    and str(cached.get("checked_at", ""))[:10] == day
+                    and cached.get("credential_revision") == revision
+                ):
+                    continue
+                state = {
+                    "status": "unopened" if at.day < 8 else "unknown",
+                    "checked_at": at.isoformat(timespec="seconds"),
+                    "month": month,
+                    "credential_revision": revision,
+                    "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                }
+                if record:
+                    try:
+                        business = await self._query(record, 521971, team_id)
+                        holds = business.get("holdList")
+                        if not isinstance(holds, dict):
+                            raise ActivityError("format")
+                        gift = holds.get("522113")
+                        if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
+                            state["status"] = (
+                                "claimed"
+                                if _integer(gift["remain"]) == 0
+                                else "pending"
+                            )
+                        for points, flow in _REWARD_FLOWS.items():
+                            quota = holds.get(flow)
+                            if isinstance(quota, dict) and "remain" in quota:
+                                try:
+                                    state["rewards"][points] = (
+                                        "claimed"
+                                        if _integer(quota["remain"]) == 0
+                                        else "unclaimed"
+                                    )
+                                except ActivityError:
+                                    pass
+                        self._used(record)
+                    except ActivityError as error:
+                        # Missing/error quota is unknown, never another owner's status.
+                        logger.warning(f"[超核签到] 成行礼读取失败 code={error.code}")
+                        state["status"] = "unopened" if at.day < 8 else "unknown"
+                states[member_id] = state
+            try:
+                return self.store.update_team(team_id, gift_states=states)
+            except OSError:
+                raise ActivityError("storage") from None

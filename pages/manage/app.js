@@ -4,7 +4,7 @@ const TIERS = [10, 50, 100, 200, 300];
 const SCALE_STOPS = [0, ...TIERS];
 const TZ = "Asia/Shanghai";
 const root = document.documentElement;
-// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；运行中继续跟随宿主主题。
+// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；偏好为“跟随”时以宿主为准。
 let hostScheme = root.dataset.scheme === "light" ? "light" : "dark";
 
 const state = {
@@ -15,7 +15,12 @@ const state = {
   draft: null,
   search: "",
   confirming: null,
+  syncing: null,
+  refreshing: new Set(),
+  mapping: null,
   times: [],
+  panelTheme: "auto",
+  schemeSaving: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -28,6 +33,7 @@ const ICONS = {
   dot: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>',
   alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>',
+  crown: '<svg class="captain-crown" viewBox="0 0 28 22" aria-hidden="true"><path d="M3 6 9 10 14 2 19 10 25 6 22 19H6Z"/></svg>',
 };
 
 function esc(value) {
@@ -124,6 +130,7 @@ async function load() {
     const bound = state.overview.bindings[0]?.platform_id;
     state.selectedBot = bound || state.bots[0]?.platform_id || null;
   }
+  state.panelTheme = state.overview.settings.panel_theme || "auto";
   applyScheme();
   resetDraft();
   renderAll();
@@ -143,12 +150,35 @@ function resetDraft() {
 
 /* ------------------------------------------------------------------ 深浅色 */
 
-/** 主题完全由 AstrBot 宿主控制，不在插件内保存或覆盖偏好。 */
+const SCHEME_NAMES = { dark: "深色", light: "浅色" };
+
+/** 应用当前偏好；返回配色是否变化，变化时小队卡片需要重绘（两种配色的积分组件不同）。 */
 function applyScheme() {
-  const scheme = hostScheme;
+  const scheme = state.panelTheme === "auto" ? hostScheme : state.panelTheme;
+  const label = `切换为${SCHEME_NAMES[scheme === "dark" ? "light" : "dark"]}`;
+  const toggle = $("scheme-toggle");
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
   if (root.dataset.scheme === scheme) return false;
   root.dataset.scheme = scheme;
   return true;
+}
+
+async function toggleScheme() {
+  if (state.schemeSaving) return;
+  const previous = state.panelTheme;
+  state.panelTheme = root.dataset.scheme === "dark" ? "light" : "dark";
+  if (applyScheme() && state.overview) renderTeams();
+  state.schemeSaving = true;
+  try {
+    await bridge.apiPost("panel/preferences", { panel_theme: state.panelTheme });
+  } catch (error) {
+    state.panelTheme = previous;
+    if (applyScheme() && state.overview) renderTeams();
+    showToast(error.message || "深浅色设置没有保存", "bad");
+  } finally {
+    state.schemeSaving = false;
+  }
 }
 
 /* ------------------------------------------------------------------ 页头 */
@@ -204,7 +234,7 @@ function progressCaption(team) {
   } else {
     lines.push("已达到全部档位");
   }
-  if (state.overview.activity.active) {
+  if (state.overview.activity.active && !team.server_team_id) {
     lines.push(`全勤到活动结束约 <span class="num">${projection(team)}</span> 分`);
   }
   return `<p class="progress-caption">${lines.join('<span class="sep" aria-hidden="true">·</span>')}</p>`;
@@ -232,7 +262,7 @@ function renderScale(team) {
       <text class="tick-label${reached ? " is-reached" : ""}" x="${x(value)}" y="54" text-anchor="middle">${value}</text>`;
   }).join("");
   const current = x(team.points);
-  const projected = state.overview.activity.active ? x(projection(team)) : current;
+  const projected = state.overview.activity.active && !team.server_team_id ? x(projection(team)) : current;
   const label = `积分标尺：当前 ${team.points} 分，档位 10、50、100、200、300`;
   return `<svg class="scale" viewBox="0 0 ${width} 60" role="img" aria-label="${esc(label)}">
     <line class="track" x1="${pad}" x2="${width - pad}" y1="28" y2="28"/>
@@ -247,85 +277,129 @@ function renderScale(team) {
 }
 
 function renderTiles(team) {
-  let previous = 0;
-  const items = TIERS.map((tier) => {
-    let cls = "is-locked";
-    let note = `差 <span class="num">${tier - team.points}</span>`;
-    let fill = 0;
-    if (team.points >= tier) {
-      cls = "is-reached";
-      note = "已达成";
-      fill = 1;
-    } else if (tier === team.next_tier) {
-      cls = "is-current";
-      fill = (team.points - previous) / (tier - previous);
-      note = `<span class="num">${team.points}</span>/<span class="num">${tier}</span>`;
-    }
-    previous = tier;
-    return `<li class="tier ${cls}" style="--fill:${fill.toFixed(3)}"><span class="tier-value">${tier}</span><span class="tier-note">${note}</span></li>`;
+  const items = (team.rewards || []).map((reward) => {
+    // Plugin Pages signs static asset references only; backend embeds the bundled JPG.
+    const image = typeof reward.image === "string" && reward.image.length <= 262144
+      && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(reward.image) ? reward.image : "";
+    return `<li class="tier is-${esc(reward.state)}" style="--fill:${Number(reward.fill) || 0}">
+      ${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}
+      <span class="reward-name">${esc(reward.name)}</span><span class="reward-quantity">× ${esc(reward.quantity)}</span>
+      <span class="tier-value">${esc(reward.value)}<small> 分</small></span><span class="tier-note">${esc(reward.note)}</span>
+    </li>`;
   }).join("");
-  return `<ol class="tiers" aria-label="档位进度">${items}</ol>`;
+  return `<ol class="tiers reward-tiers" aria-label="官方奖品与积分门槛">${items}</ol><p class="reward-disclaimer">积分达成不等于本人已领取；${team.server_team_id ? "个人领取状态见队员信息" : "手动小队未查询个人领取状态"}。</p>`;
 }
 
 function statusChip(team) {
-  const pending = team.member_count - team.done_today;
+  const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && !member.done).length;
   if (!team.bound) return `<span class="chip chip-muted">${ICONS.bellOff}群已解除绑定</span>`;
   if (!team.enabled) return `<span class="chip chip-muted">${ICONS.bellOff}提醒未开启</span>`;
-  if (pending === 0) return `<span class="chip chip-ok">${ICONS.check}今日全员已签</span>`;
+  if (pending === 0) return `<span class="chip chip-ok">${ICONS.check}${team.server_team_id ? "今日无需签到提醒" : "今日全员已签"}</span>`;
   const next = state.overview.schedule.next_reminder;
   const when = next && state.overview.activity.active ? relativeDay(next, state.overview.now) : null;
   const tail = when ? ` · ${when.day === "今天" ? "" : when.day}${when.time} 提醒` : "";
-  return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人未签${esc(tail)}</span>`;
+  return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人${team.server_team_id ? "待手动标记" : "未签"}${esc(tail)}</span>`;
 }
 
-function memberRow(member) {
-  const name = member.label || member.qq;
-  const status = member.done
-    ? `<span class="member-state">${ICONS.check}已签${member.source === "auto" ? " · 自动" : ""}</span>`
-    : `<span class="member-state">${ICONS.dot}未签</span>`;
-  return `<li class="member ${member.done ? "is-signed" : "is-pending"}">
-    ${avatar(qqAvatar(member.qq), name)}
-    <span class="member-name">${esc(name)}</span>
-    <span class="member-qq num">${esc(member.qq)}</span>
-    ${status}
+function claimNote(member) {
+  const claims = member.reward_claims || {};
+  const claimed = TIERS.filter((tier) => claims[String(tier)] === "claimed");
+  const unknown = TIERS.filter((tier) => !["claimed", "unclaimed"].includes(claims[String(tier)]));
+  const summary = claimed.length ? `本人已领取 ${claimed.join(" / ")} 分档` : unknown.length === TIERS.length ? "本人领取状态未知" : "本人已领取：无";
+  return summary + (unknown.length && unknown.length < TIERS.length ? "；其余状态未知" : "");
+}
+
+function mappingControl(member, team) {
+  if (member.mapping_source === "auto") return '<span class="mapping-auto">自动对应</span>';
+  const editor = state.mapping;
+  const selected = editor?.team === team.team_id && editor.member === member.member_id;
+  if (!selected) return `<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">${member.mapped ? "更改对应" : "对应群成员"}</button>`;
+  if (editor.loading) return '<p class="mapping-status" role="status">正在获取当前群成员…</p>';
+  if (editor.error) return `<div class="mapping-editor"><p class="form-error" role="alert">${esc(editor.error)}</p><button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">重新获取</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>`;
+  if (!editor.items.length) return '<div class="mapping-editor"><p>当前群没有可对应的成员，请刷新群成员后重试。</p><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>';
+  return `<form class="mapping-form" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">
+    <label class="field"><span>序号 ${esc(member.number)} 对应的群成员</span><select name="qq" required ${editor.saving ? "disabled" : ""}><option value="">请选择群成员</option>${editor.items.map((item) => `<option value="${esc(item.qq)}" ${item.qq === member.qq ? "selected" : ""}>${esc(item.label || "群成员")}</option>`).join("")}</select></label>
+    <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
+    <small>只改变提醒对象，不转移凭证。自动对应不可修改。</small></form>`;
+}
+
+function memberRow(member, team) {
+  const name = member.label || "队员";
+  if (!team.server_team_id) {
+    return `<li class="member ${member.done ? "is-signed" : "is-pending"}">${avatar(qqAvatar(member.qq), name)}
+      <span class="member-name">${esc(name)}</span><span class="member-state">${member.done ? ICONS.check + "已签" : ICONS.dot + "未签"}</span></li>`;
+  }
+  const gift = { unopened: "未开放", pending: "待领取", claimed: "已领取", unknown: "未知" }[member.gift_status] || "未知";
+  const groupName = member.group_label || "群成员";
+  return `<li class="member activity-member">
+    <div class="activity-identity"><span class="captain-avatar">${member.leader ? ICONS.crown : ""}${avatar(member.activity_avatar, name)}</span>
+      <span class="member-name">${esc(member.number)}. ${esc(name)}${member.leader ? '<span class="captain-label">队长</span>' : ""}</span><span class="personal-points"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
+    <div class="group-identity">${member.mapped ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName)}<span>群内 · ${esc(groupName)}</span>` : '<span class="mapping-missing">未对应 · 不会被 @</span>'}${mappingControl(member, team)}</div>
+    <div class="member-facts"><span>成行礼 · ${gift}</span><span>${!member.mapped ? "未加入提醒" : member.reminder_enabled === false ? "提醒已退出" : member.done ? "今日手动已签" : "今日待标记"}</span></div>
+    <p class="member-claims">${esc(claimNote(member))}</p>
   </li>`;
+}
+
+function teamActions(team) {
+  if (state.confirming === team.team_id) {
+    return `<div class="confirm" role="group" aria-label="确认删除小队">
+      <span class="confirm-text">删除后小队记录和本月签到记录都会清除。</span>
+      <button class="btn btn-danger" type="button" data-action="confirm-delete" data-team="${esc(team.team_id)}">确认删除</button>
+      <button class="btn btn-quiet" type="button" data-action="cancel-delete">取消</button>
+    </div>`;
+  }
+  return `<button class="btn btn-danger-quiet" type="button" data-action="delete" data-team="${esc(team.team_id)}">删除小队</button>`;
 }
 
 function syncNote(team) {
   const at = team.synced?.at ? zonedParts(new Date(team.synced.at)) : null;
+  if (team.server_team_id) return `活动服务器 · 最近同步 ${at ? `${shortDate(at.date)} ${at.time}（北京时间）` : "尚无成功同步"}`;
   if (!at) return "小队积分（手动记录）";
   return `手动记录：${shortDate(at.date)} ${at.time} 记为 <span class="num">${team.synced.points}</span> 分，此后每次签到 +1`;
+}
+
+function syncForm(team) {
+  if (team.server_team_id || state.syncing !== team.team_id) return "";
+  return `<form class="sync-form" data-team="${esc(team.team_id)}" novalidate>
+    <label class="field"><span>活动页上的小队总积分</span>
+      <input type="number" min="0" max="10000" step="1" required value="${team.points}" id="sync-input" /></label>
+    <button class="btn btn-primary" type="submit">保存</button>
+    <button class="btn btn-quiet" type="button" data-action="cancel-sync">取消</button>
+    <small class="sync-hint">保存后从此刻起重新累加签到；之前标记的已签不再重复计分。</small>
+  </form>`;
 }
 
 function renderTeam(team) {
   const tierNote = team.tiers_reached.length
     ? `<p class="tier-reminder">已达 <span class="num">${Math.max(...team.tiers_reached)}</span> 分档，记得在活动页领取档位礼包</p>`
     : "";
-  const progress = root.dataset.scheme === "light" ? renderTiles(team) : renderScale(team);
-  return `<article class="team${team.bound ? "" : " is-unbound"}" data-team="${esc(team.team_id)}">
+  const progress = (root.dataset.scheme === "dark" ? renderScale(team) : "") + renderTiles(team);
+  return `<article class="team${team.server_team_id ? " server-team" : ""}${team.bound ? "" : " is-unbound"}" data-team="${esc(team.team_id)}">
     <header class="team-head">
       <div class="team-title">
         <h3>${esc(team.name || "未命名小队")}</h3>
-        <p class="team-meta">成行第 <span class="num">${team.day_index}</span> 天 · 登记人 <span class="num">${esc(team.registrant)}</span></p>
+        <p class="team-meta">成行第 <span class="num">${team.day_index}</span> 天 · ${team.server_team_id ? "已绑定活动队伍" : "手动小队"}</p>
       </div>
       ${statusChip(team)}
     </header>
     <div class="team-body">
       <div class="roster-block">
-        <p class="block-label">今日签到 <span class="num">${team.done_today}</span>/<span class="num">${team.member_count}</span></p>
-        <ul class="roster">${team.members.map(memberRow).join("")}</ul>
+        <p class="block-label">${team.server_team_id ? "活动队员 · 今日签到为手动标记，不影响服务器积分" : `今日签到 ${esc(team.done_today)}/${esc(team.member_count)}`}</p>
+        <ul class="roster">${team.members.map((member) => memberRow(member, team)).join("")}</ul>
       </div>
       <div class="progress-block">
         <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>
-          <span class="points-note">${syncNote(team)}</span></div>
+          <span class="points-note">${syncNote(team)}</span>
+          ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}" ${state.refreshing.has(team.team_id) ? "disabled" : ""}>${state.refreshing.has(team.team_id) ? "正在刷新…" : team.server_team_id ? "从活动服务器刷新" : "同步积分"}</button>`}</div>
+        ${syncForm(team)}
         ${progress}
         ${progressCaption(team)}
         ${tierNote}
       </div>
     </div>
     <footer class="team-foot">
-      <span class="team-link" title="${esc(team.link)}">${ICONS.link}<span>${esc(team.link || "未登记小队链接")}</span></span>
-      <span class="team-readonly">概览只读</span>
+      <span class="team-link">${ICONS.link}<span>${team.link ? "已登记活动小队链接" : "未登记小队链接"}</span></span>
+      ${teamActions(team)}
     </footer>
   </article>`;
 }
@@ -364,7 +438,7 @@ function renderTeams() {
       : `<span class="chip chip-muted">${ICONS.bellOff}提醒未开启</span>`;
     const body = own.length
       ? own.map(renderTeam).join("")
-      : `<p class="group-empty">这个群还没有小队。队员在群里发送“超核 建队 &lt;小队链接&gt;”登记，其他队员发送“超核 加入”。</p>`;
+      : `<p class="group-empty">这个群还没有小队。先私聊 Bot 发送“超核 登录”，再在群里发送“超核 建队 &lt;小队链接&gt;”；未对应的活动队员可由管理员对应群成员。</p>`;
     return `<section class="group">${groupHeading(binding.platform_id, binding.group_id, binding.group_name, reminder)}${body}</section>`;
   });
   const orphans = teams.filter((team) => !team.bound);
@@ -760,11 +834,11 @@ function fillSettings() {
   $("flow-quota").value = settings.flow_quota ?? "";
   $("card-theme").value = settings.card_theme || "light";
   $("settings-error").textContent = "";
-  $("activity-error").textContent = "";
 }
 
-function settingsPayload() {
-  return {
+async function saveSettings(event) {
+  event.preventDefault();
+  const payload = {
     reminder_times: state.times,
     activity_start: fromLocal($("activity-start").value),
     activity_end: fromLocal($("activity-end").value),
@@ -775,22 +849,16 @@ function settingsPayload() {
     flow_quota: Number($("flow-quota").value),
     card_theme: $("card-theme").value,
   };
-}
-
-async function saveSettings(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = form.querySelector("button[type=submit]");
-  const errorNode = form.querySelector(".form-error");
+  const button = $("settings-save");
   button.disabled = true;
-  errorNode.textContent = "";
+  $("settings-error").textContent = "";
   try {
-    await bridge.apiPost("panel/settings", settingsPayload());
+    await bridge.apiPost("panel/settings", payload);
     await loadOverview();
     renderAll();
-    showToast(form.id === "activity-form" ? "活动设置已保存" : "定时配置已保存，提醒已按新时刻重新安排");
+    showToast("设置已保存，提醒已按新时刻重新安排");
   } catch (error) {
-    errorNode.textContent = error.message || "保存失败";
+    $("settings-error").textContent = error.message || "保存失败";
   } finally {
     button.disabled = false;
   }
@@ -798,7 +866,7 @@ async function saveSettings(event) {
 
 /* ------------------------------------------------------------------ 标签页 */
 
-const TABS = ["teams", "bindings", "settings", "activity", "credentials"];
+const TABS = ["teams", "bindings", "settings", "credentials"];
 
 function selectTab(name, focus = false) {
   if (name !== "credentials") closeCredentialForm();
@@ -825,6 +893,27 @@ function renderAll() {
   fillSettings();
 }
 
+function drawPattern() {
+  const svg = document.querySelector(".masthead-pattern");
+  const width = 1200;
+  const height = 132;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid slice");
+  const paths = [];
+  for (let line = 0; line < 16; line += 1) {
+    const amplitude = 18 + 7 * Math.sin(line * 0.6);
+    const phase = line * 0.42;
+    let d = "";
+    for (let x = 0; x <= width; x += 6) {
+      const k = (Math.PI * 2 * x) / 300;
+      const y = height / 2 + amplitude * Math.sin(k + phase) + amplitude * 0.38 * Math.sin(k * 2.5 - phase * 1.7);
+      d += `${x === 0 ? "M" : "L"}${x} ${y.toFixed(2)}`;
+    }
+    paths.push(`<path d="${d}"/>`);
+  }
+  svg.innerHTML = paths.join("");
+}
+
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action], [data-goto], [data-bot], .time-remove");
   if (!target) return;
@@ -847,9 +936,70 @@ document.addEventListener("click", async (event) => {
     return;
   }
   const action = target.dataset.action;
-  if (action === "cancel-delete") {
+  if (action === "delete") {
+    state.confirming = target.dataset.team;
+    renderTeams();
+    document.querySelector(`article[data-team="${CSS.escape(state.confirming)}"] [data-action="cancel-delete"]`)?.focus();
+  } else if (action === "cancel-delete") {
     state.confirming = null;
+    renderTeams();
     renderBindingTable();
+  } else if (action === "confirm-delete") {
+    try {
+      await bridge.apiPost(`panel/teams/${target.dataset.team}/delete`, {});
+      state.confirming = null;
+      await loadOverview();
+      renderAll();
+      showToast("小队已删除");
+    } catch (error) {
+      showToast(error.message || "删除失败", "bad");
+    }
+  } else if (action === "map") {
+    if (state.mapping?.saving) return;
+    const editor = { team: target.dataset.team, member: target.dataset.member, loading: true, items: [] };
+    state.mapping = editor;
+    renderTeams();
+    try {
+      const data = await bridge.apiGet(`panel/teams/${encodeURIComponent(editor.team)}/members`);
+      editor.items = data.members || [];
+    } catch (error) {
+      editor.error = error.message || "群成员获取失败，请重试";
+    } finally {
+      editor.loading = false;
+      if (state.mapping === editor) {
+        renderTeams();
+        document.querySelector(".mapping-form select")?.focus();
+      }
+    }
+  } else if (action === "cancel-map") {
+    if (state.mapping?.saving) return;
+    state.mapping = null;
+    renderTeams();
+  } else if (action === "sync") {
+    const id = target.dataset.team;
+    const team = state.overview.teams.find((item) => item.team_id === id);
+    if (team?.server_team_id) {
+      if (state.refreshing.has(id)) return;
+      state.refreshing.add(id);
+      renderTeams();
+      try {
+        await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/points`, {});
+        await loadOverview();
+        showToast("已从活动服务器刷新");
+      } catch (error) {
+        showToast(error.message || "刷新失败，仍显示最近成功同步的数据", "bad");
+      } finally {
+        state.refreshing.delete(id);
+        renderTeams();
+      }
+    } else {
+      state.syncing = id;
+      renderTeams();
+      $("sync-input")?.select();
+    }
+  } else if (action === "cancel-sync") {
+    state.syncing = null;
+    renderTeams();
   } else if (action === "unbind") {
     state.confirming = `unbind:${target.dataset.platform}/${target.dataset.gid}`;
     renderBindingTable();
@@ -923,7 +1073,49 @@ $("time-add").addEventListener("click", () => {
 });
 
 $("settings-form").addEventListener("submit", saveSettings);
-$("activity-form").addEventListener("submit", saveSettings);
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest(".mapping-form");
+  if (!form) return;
+  event.preventDefault();
+  const editor = state.mapping;
+  const qq = new FormData(form).get("qq");
+  if (!qq || !editor || editor.saving) return;
+  editor.saving = true;
+  renderTeams();
+  try {
+    await bridge.apiPost(`panel/teams/${encodeURIComponent(form.dataset.team)}/mapping`, { member_id: form.dataset.member, qq });
+    state.mapping = null;
+    await loadOverview();
+    renderAll();
+    showToast("提醒对象已对应，凭证所有者未改变");
+  } catch (error) {
+    showToast(error.message || "对应失败，请重新选择群成员", "bad");
+  } finally {
+    editor.saving = false;
+    renderTeams();
+  }
+});
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest(".sync-form");
+  if (!form) return;
+  event.preventDefault();
+  const value = Number($("sync-input").value);
+  if (!Number.isInteger(value) || value < 0 || value > 10000) {
+    showToast("积分必须是 0 到 10000 的整数", "bad");
+    return;
+  }
+  try {
+    await bridge.apiPost(`panel/teams/${form.dataset.team}/points`, { points: value });
+    state.syncing = null;
+    await loadOverview();
+    renderAll();
+    showToast(`小队积分已同步为 ${value} 分`);
+  } catch (error) {
+    showToast(error.message || "同步失败", "bad");
+  }
+});
 $("banner-retry").addEventListener("click", load);
 
 document.querySelector(".tabs").addEventListener("click", (event) => {
@@ -948,6 +1140,8 @@ NARROW.addEventListener("change", () => {
   if (state.overview) renderTeams();
 });
 
+$("scheme-toggle").addEventListener("click", toggleScheme);
+
 bridge.onContext((context) => {
   if (typeof context?.isDark !== "boolean") return;
   hostScheme = context.isDark ? "dark" : "light";
@@ -955,9 +1149,6 @@ bridge.onContext((context) => {
 });
 
 applyScheme();
-const initialContext = await bridge.ready();
-if (typeof initialContext?.isDark === "boolean") {
-  hostScheme = initialContext.isDark ? "dark" : "light";
-  applyScheme();
-}
+drawPattern();
+await bridge.ready();
 await load();

@@ -13,7 +13,6 @@ import base64
 import math
 from pathlib import Path
 
-TIER_VALUES = [10, 50, 100, 200, 300]
 CARD_WIDTH = 540
 
 # T2I 只有同时给出宽高才会调整 viewport，否则沿用 1280×720，右侧和底部会留白；
@@ -161,6 +160,26 @@ body {
 .consent-section.is-risk { margin-top: 20px; padding-top: 16px; padding-bottom: 16px; background: var(--warn-soft); }
 .consent-section.is-risk h2 { color: var(--warn); }
 .consent-foot { font-size: 19px; }
+.server-roster { grid-template-columns: 1fr; gap: 12px; }
+.server-roster .member { grid-template-columns: 52px minmax(0, 1fr) auto; grid-template-areas: none; gap: 6px 12px; padding: 18px 14px 12px; }
+.identity-avatar { position: relative; align-self: start; grid-row: span 3; padding-top: 4px; }
+.identity-avatar .avatar { width: 48px; height: 48px; }
+.avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.crown { position: absolute; width: 25px; height: 19px; left: 12px; top: -12px; fill: var(--num); stroke: var(--card); stroke-width: 1.3; }
+.server-roster .member-name, .server-roster .member-state { grid-area: auto; }
+.server-roster .member-name { font-size: 22px; }
+.leader-label { color: var(--gold-ink); font-size: 17px; margin-left: 6px; }
+.personal-points { text-align: right; font-size: 19px; font-weight: 600; }
+.group-identity { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 18px; color: var(--ink-2); }
+.group-identity .avatar { flex: none; width: 23px; height: 23px; font-size: 14px; }
+.group-identity .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-detail { grid-column: 2 / -1; font-size: 17px; line-height: 1.45; color: var(--ink-3); }
+.unmapped { color: var(--warn); }
+.tier { padding: 8px 5px; align-content: start; }
+.reward-art { display: block; width: 100%; height: 62px; object-fit: contain; border-radius: 4px; }
+.reward-name { font-size: 17px; line-height: 1.25; min-height: 43px; overflow-wrap: anywhere; }
+.reward-quantity { font-size: 17px; color: var(--ink-2); }
+.reward-disclaimer { margin-top: 10px; font-size: 17px; line-height: 1.4; color: var(--ink-3); }
 """
 
 _EMBLEM = (
@@ -174,8 +193,15 @@ _RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>'
 
 _TIERS = """
   <ol class="tiers">
-  {% for tier in tiers %}<li class="tier is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}"><span class="tier-value">{{ tier.value|e }}</span><span class="tier-note">{{ tier.note|e }}</span></li>{% endfor %}
-  </ol>"""
+  {% for tier in tiers %}<li class="tier is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}"><img class="reward-art" src="{{ tier.image|e }}" alt=""><span class="reward-name">{{ tier.name|e }}</span><span class="reward-quantity">× {{ tier.quantity|e }}</span><span class="tier-value">{{ tier.value|e }}</span><span class="tier-note">{{ tier.note|e }}</span></li>{% endfor %}
+  </ol><p class="reward-disclaimer">档位数字为积分门槛；积分达成不等于本人已领取。</p>"""
+
+_IDENTITY = """
+      <span class="identity-avatar">{% if member.leader %}<svg class="crown" viewBox="0 0 28 22" aria-hidden="true"><path d="M3 6 9 10 14 2 19 10 25 6 22 19H6Z"/></svg>{% endif %}<span class="avatar">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span></span>
+      <span class="member-name">{{ member.number|e }}. {{ member.label|e }}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}</span>
+      <span class="personal-points">{{ member.points|e }} 分</span>
+      <span class="group-identity">{% if member.mapped %}<span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.group_initial|e }}{% endif %}</span><span class="group-name">群内 · {{ member.group_label|e }}</span>{% else %}<span class="unmapped">未对应</span>{% endif %}</span>
+"""
 
 
 def _head(theme: str) -> str:
@@ -193,18 +219,31 @@ def _head(theme: str) -> str:
     )
 
 
-_STATUS_BODY = """
+_STATUS_BODY = (
+    """
   <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 成行第 {{ day_index|e }} 天</p></div>
-  <div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">今日已签</span></div>
+  <div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">{% if server_mode %}今日手动已签{% else %}今日已签{% endif %}</span></div>
 </header>
 <section class="section">
   <h2 class="section-title">{{ roster_title|e }}</h2>
-  <ul class="roster">
+  <ul class="roster{% if server_mode %} server-roster{% endif %}">
   {% for member in members %}
     <li class="member {% if member.done %}is-signed{% else %}is-pending{% endif %}">
-      <span class="avatar">{{ member.initial|e }}</span>
+      {% if server_mode %}
+"""
+    + _IDENTITY
+    + """
+      <span class="member-state">{% if not member.reminder_enabled %}不提醒{% elif member.done %}已标记{% else %}待标记{% endif %}</span>
+      <span class="member-detail">成行礼 · {{ member.gift_label|e }}<br>{{ member.claim_note|e }}</span>
+      {% else %}
+      <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
-      {% if member.done %}<span class="member-state">""" + _CHECK + """已签{% if member.source_note %} · {{ member.source_note|e }}{% endif %}</span>{% else %}<span class="member-state">""" + _RING + """未签</span>{% endif %}
+      {% if member.done %}<span class="member-state">"""
+    + _CHECK
+    + """已签{% if member.source_note %} · {{ member.source_note|e }}{% endif %}</span>{% else %}<span class="member-state">"""
+    + _RING
+    + """未签</span>{% endif %}
+      {% endif %}
     </li>
   {% else %}
     <li class="member empty">小队暂无队员</li>
@@ -213,37 +252,51 @@ _STATUS_BODY = """
 </section>
 <section class="section">
   <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">小队积分</span></div>
-""" + _TIERS + """
+"""
+    + _TIERS
+    + """
   <p class="caption">{{ caption|e }}</p>
   {% if projection %}<p class="caption">{{ projection|e }}</p>{% endif %}
   {% for note in notes %}<p class="note">{{ note|e }}</p>{% endfor %}
 </section>
 <footer class="foot">星痕共鸣 · 集结助力<br>{{ source_note|e }}</footer>
 </main></body></html>"""
+)
 
-_CONGRATS_BODY = """
+_CONGRATS_BODY = (
+    """
   <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 本月集结助力收官</p></div>
   <div class="today"><span class="today-num">{{ points|e }}</span><span class="today-label">最终积分</span></div>
 </header>
 <section class="section">
   <p class="headline">达到 {{ top_tier|e }} 分档 · 本月签到 {{ monthly_checkins|e }} 人次</p>
-""" + _TIERS + """
+"""
+    + _TIERS
+    + """
 </section>
 <section class="section">
-  <h2 class="section-title">本月每人签到天数</h2>
-  <ul class="roster">
+  <h2 class="section-title">本月每人手动签到天数</h2>
+  <ul class="roster{% if server_mode %} server-roster{% endif %}">
   {% for member in members %}
     <li class="member">
-      <span class="avatar">{{ member.initial|e }}</span>
+      {% if server_mode %}
+"""
+    + _IDENTITY
+    + """
+      {% else %}
+      <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
+      {% endif %}
       <span class="member-state"><span class="member-days">{{ member.days|e }}</span> 天</span>
+      {% if server_mode %}<span class="member-detail">成行礼 · {{ member.gift_label|e }}<br>{{ member.claim_note|e }}</span>{% endif %}
     </li>
   {% endfor %}
   </ul>
   <p class="note">档位礼包需要每名队员在活动页手动领取，领取资格仅限活动期间有效。</p>
 </section>
-<footer class="foot">星痕共鸣 · 集结助力</footer>
+<footer class="foot">星痕共鸣 · 集结助力<br>{{ source_note|e }}</footer>
 </main></body></html>"""
+)
 
 _CONSENT_BODY = """
   <div class="title"><h1>扫码登录前，请确认</h1><p>星痕共鸣 · 超核小队</p></div>

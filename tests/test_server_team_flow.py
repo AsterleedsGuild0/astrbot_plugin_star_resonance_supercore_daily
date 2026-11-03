@@ -1,0 +1,396 @@
+"""Issue #2 command/reminder acceptance, with fictional HTTP and QQ identities."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from test_plugin_smoke import FakeEvent, LINK, load_plugin
+
+OWNER = "990000001"
+CAPTAIN = "990000002"
+CROSS = "990000003"
+WX = "990000004"
+GAME_OTHER = "990000099"
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+class Response:
+    status = 200
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self, **kwargs):
+        return self.payload
+
+
+class ActivityHTTP:
+    def __init__(self):
+        self.calls = []
+        self.fail = None
+        self.scores = "3,7,2,1"
+        self.claimed = set()
+
+    def post(self, url, **kwargs):
+        flow = int(kwargs["json"]["flow_id"])
+        assert flow in {522109, 522121, 521971}
+        owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
+        self.calls.append((flow, owner))
+        if self.fail:
+            return Response({"ret": self.fail, "data": {}})
+        if flow == 522109:
+            mates = [
+                {"Member_id": 11, "uid": OWNER, "name": "示例松果", "leader": 0},
+                {"Member_id": 22, "uid": CAPTAIN, "name": "示例远帆", "leader": 1},
+                {"Member_id": 33, "uid": GAME_OTHER, "name": "示例云雀", "leader": 0},
+                {
+                    "Member_id": 44,
+                    "uid": "wx_synthetic_member_abcdefghi",
+                    "name": "示例苔原",
+                    "leader": 0,
+                },
+            ]
+            for index, mate in enumerate(mates):
+                mate.update(
+                    self=int(mate["uid"] == owner),
+                    avatar="",
+                    created_at=f"2026-11-0{index + 1}T08:00:00+08:00",
+                )
+            business = {
+                "ret": 0,
+                "status": 0,
+                "data": {
+                    "exist": 1,
+                    "confirm": 1,
+                    "team_id": 8123,
+                    "team_name": "虚构观测小队",
+                    "team_mates": mates,
+                },
+            }
+        elif flow == 522121:
+            business = {
+                "ret": 0,
+                "status": 0,
+                "errCode": 0,
+                "points": self.scores,
+                "totalPoint": 13,
+            }
+        else:
+            business = {
+                "ret": 0,
+                "holdList": {
+                    "522113": {"remain": 0 if owner in self.claimed else 1, "total": 1},
+                    "522116": {"remain": 0 if owner in self.claimed else 1, "total": 1},
+                },
+            }
+        return Response({"ret": 0, "data": json.dumps(business)})
+
+
+def setup(tmp_path, monkeypatch, day=8):
+    module, plugin, context = load_plugin(tmp_path)
+    now = datetime(2026, 11, day, 10, tzinfo=TZ)
+    monkeypatch.setattr(module.timeutil, "now", lambda: now)
+    plugin.store._clock = lambda: now
+    http = ActivityHTTP()
+    plugin.activity = module.ActivityService(
+        plugin.store, plugin.credentials, client=http, clock=lambda: now
+    )
+    bot = context.get_platform_inst("aiocqhttp").bot
+    bot.members = [
+        {"user_id": qq, "card": label}
+        for qq, label in [
+            ("42", "示例机器人"),
+            (OWNER, "示例群松果"),
+            (CAPTAIN, "示例群远帆"),
+            (CROSS, "示例群云雀"),
+            (WX, "示例群苔原"),
+        ]
+    ]
+    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    return module, plugin, context, http, now
+
+
+def save(plugin, owner=OWNER):
+    plugin.credentials.save(
+        owner,
+        {
+            "T-OPENID": "fictional-openid-" + owner,
+            "T-ACCESS-TOKEN": "fictional-token-" + owner,
+            "T-APPID": "101813972",
+            "T-ACCOUNT-TYPE": "qc",
+        },
+        verified=True,
+        consent_at="2026-11-01T00:00:00+08:00",
+        team_id=8123,
+        team_name="虚构观测小队",
+    )
+
+
+async def collect(generator):
+    return [item async for item in generator]
+
+
+async def create(plugin):
+    save(plugin)
+    result = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK))
+    assert result[0].payload[0] == "plain"
+    return plugin.store.teams()[0]
+
+
+def texts(module, chain):
+    return "".join(
+        item.text for item in chain.chain if isinstance(item, module.Comp.Plain)
+    )
+
+
+def mentions(module, chain):
+    return [item.qq for item in chain.chain if isinstance(item, module.Comp.At)]
+
+
+def test_creation_requires_credential_and_captures_server_snapshot(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        denied = await collect(
+            plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK)
+        )
+        assert "登录" in denied[0].payload[1]
+        assert not plugin.store.teams() and not http.calls
+        team = await create(plugin)
+        assert team["captain_qq"] == CAPTAIN
+        assert team["formed_on"] == "2026-11-01"
+        assert set(team["members"]) == {OWNER, CAPTAIN}
+        assert plugin.store.points(team) == 13
+        rows = module.reminder.member_rows(team, {})
+        assert [(row["member_id"], row["points"]) for row in rows] == [
+            ("22", 7),
+            ("11", 3),
+            ("33", 2),
+            ("44", 1),
+        ]
+        assert http.calls == [(522109, OWNER), (522121, OWNER)]
+
+    asyncio.run(scenario())
+
+
+def test_manual_correspondence_controls_mentions_not_credentials(tmp_path, monkeypatch):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        before = plugin.credentials.rows()
+        unbound = await collect(
+            plugin.cmd_join(FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]))
+        )
+        assert CROSS not in plugin.store.get_team(team["team_id"])["members"]
+        assert unbound[0].payload[0] == "plain"
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=WX)]), 1
+            )
+        )
+        current = plugin.store.get_team(team["team_id"])
+        assert current["activity_members"]["22"]["reminder_qq"] == CAPTAIN
+        assert current["activity_members"]["33"]["reminder_qq"] == CROSS
+        assert current["activity_members"]["44"]["reminder_qq"] == WX
+        assert plugin.credentials.rows() == before
+        await plugin._run_reminders()
+        assert {CROSS, WX} <= set(mentions(module, context.sent[-1][1]))
+        gift_calls = [owner for flow, owner in http.calls if flow == 521971]
+        assert CROSS not in gift_calls and WX not in gift_calls
+
+    asyncio.run(scenario())
+
+
+def test_refresh_priority_failure_snapshot_and_manual_mark_no_points(
+    tmp_path, monkeypatch
+):
+    _, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        await collect(plugin.cmd_mark(FakeEvent(sender=OWNER)))
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 13
+        await collect(plugin.cmd_status(FakeEvent(sender=OWNER)))
+        assert (522109, CAPTAIN) in http.calls
+        before = plugin.store.get_team(team["team_id"])
+        http.scores = "1,2"
+        reply = await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
+        assert reply[0].payload[0] == "plain"
+        after = plugin.store.get_team(team["team_id"])
+        assert after["synced_at"] == before["synced_at"]
+        assert after["activity_members"] == before["activity_members"]
+        assert after["server_points"] == before["server_points"]
+        plugin.credentials.delete(OWNER)
+        reply = await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
+        assert "登录" in reply[0].payload[1]
+        assert http.calls[-1][1] == OWNER
+
+    asyncio.run(scenario())
+
+
+def test_invalid_credential_notice_deduplicates_owners_and_persists_until_sent(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        for qq in [OWNER, CAPTAIN]:
+            plugin.store.mark_done(team["team_id"], qq)
+        http.fail = 7001
+        await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
+        await plugin._run_reminders()
+        notice = context.sent[-1][1]
+        # No pending-checkin mentions; the renewal notice includes the registrant once.
+        assert mentions(module, notice) == [OWNER, CAPTAIN]
+        assert "登录" in texts(module, notice)
+        assert plugin.credentials.get(OWNER)["invalid"] is True
+        assert plugin.credentials.get(CAPTAIN)["invalid"] is True
+        assert not plugin.store.get_team(team["team_id"]).get("pending_invalid_owners")
+        old = len(http.calls)
+        await plugin._run_reminders()
+        assert len(http.calls) == old
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("day", [7, 8, 9])
+def test_gift_notice_only_first_successful_reminder_on_eighth(
+    tmp_path, monkeypatch, day
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day)
+
+    async def scenario():
+        team = await create(plugin)
+        http.claimed.add(OWNER)
+        await plugin._run_reminders()
+        first = texts(module, context.sent[-1][1])
+        assert ("成行礼已开放领取" in first) is (day == 8)
+        if day == 8:
+            gift_part = first.split("成行礼已开放领取", 1)[1]
+            assert "状态未知" in gift_part
+            assert "待领取" not in gift_part
+            statuses = plugin.store.get_team(team["team_id"])["gift_states"]
+            assert statuses["11"]["status"] == "claimed"
+            assert statuses["22"]["status"] == "unknown"
+        await plugin._run_reminders()
+        assert "成行礼已开放领取" not in texts(module, context.sent[-1][1])
+
+    asyncio.run(scenario())
+
+
+def test_login_success_binds_old_manual_team_without_changing_owner(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    legacy = plugin.store.create_team(
+        umo="aiocqhttp:GroupMessage:123456",
+        platform_id="aiocqhttp",
+        group_id="123456",
+        registrant=OWNER,
+        name="虚构旧小队",
+        link=LINK,
+        points=99,
+    )
+
+    class Login:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def start(self):
+            return b"fictional-qr-bytes"
+
+        async def finish(self, owner):
+            return {
+                "T-OPENID": "fictional-openid-" + owner,
+                "T-ACCESS-TOKEN": "fictional-token-" + owner,
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            }, {"verified": True, "team_id": 8123, "team_name": "虚构观测小队"}
+
+    monkeypatch.setattr(module, "QRLogin", Login)
+
+    async def scenario():
+        event = FakeEvent(sender=OWNER, group_id="")
+        await plugin._complete_login(
+            event,
+            OWNER,
+            {"platform_id": "aiocqhttp", "consent_at": "2026-11-08T10:00:00+08:00"},
+        )
+        team = plugin.store.get_team(legacy["team_id"])
+        assert str(team["server_team_id"]) == "8123"
+        assert plugin.store.points(team) == 13
+        assert plugin.credentials.rows()[0]["owner_qq"] == OWNER
+        assert [flow for flow, _ in http.calls] == [522109, 522121]
+
+    asyncio.run(scenario())
+
+
+def test_panel_mapping_validates_current_group_and_authentication(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, _, _ = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        module.request.username = None
+        assert (await plugin.panel_team_members(team["team_id"]))[2] == 401
+        module.request.username = "admin"
+        module.request.body = {"member_id": "33", "qq": "990000088"}
+        assert (await plugin.panel_map_member(team["team_id"]))[0] == "error"
+        module.request.body = {"member_id": "33", "qq": CROSS}
+        assert (await plugin.panel_map_member(team["team_id"])) == (
+            "json",
+            {"mapped": True},
+        )
+        module.request.body = {"points": 100}
+        assert (await plugin.panel_sync_points(team["team_id"]))[2] == 400
+        _, view = await plugin.panel_overview()
+        row = next(m for m in view["teams"][0]["members"] if m["member_id"] == "33")
+        assert row["qq"] == CROSS and row["points"] == 2
+        assert view["teams"][0]["points_source"] == "server"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "&access_token=fictional-sensitive-value",
+        "&team_inv_code=second",
+        "#fictional-sensitive-value",
+    ],
+)
+def test_invite_link_rejects_unrelated_query_material(tmp_path, monkeypatch, suffix):
+    _, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    save(plugin)
+    replies = asyncio.run(
+        collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK + suffix))
+    )
+    assert not plugin.store.teams() and not http.calls
+    assert "fictional-sensitive-value" not in replies[0].payload[1]
