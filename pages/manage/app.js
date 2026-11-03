@@ -272,14 +272,28 @@ function mappingControl(member, team) {
   if (member.mapping_source === "auto") return '<span class="mapping-auto">自动对应</span>';
   const editor = state.mapping;
   const selected = editor?.team === team.team_id && editor.member === member.member_id;
-  if (!selected) return `<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">${member.mapped ? "更改对应" : "对应群成员"}</button>`;
-  if (editor.loading) return '<p class="mapping-status" role="status">正在获取当前群成员…</p>';
-  if (editor.error) return `<div class="mapping-editor"><p class="form-error" role="alert">${esc(editor.error)}</p><button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">重新获取</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>`;
-  if (!editor.items.length) return '<div class="mapping-editor"><p>当前群没有可对应的成员，请刷新群成员后重试。</p><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>';
-  return `<form class="mapping-form" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">
-    <label class="field"><span>序号 ${esc(member.number)} 对应的群成员</span><select name="qq" required ${editor.saving ? "disabled" : ""}><option value="">请选择群成员</option>${editor.items.map((item) => `<option value="${esc(item.qq)}" ${item.qq === member.qq ? "selected" : ""}>${esc(item.label || "群成员")}</option>`).join("")}</select></label>
-    <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
-    <small>只改变提醒对象，不转移凭证。自动对应不可修改。</small></form>`;
+  return `<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>`;
+}
+
+function mappingEditor(team) {
+  const editor = state.mapping;
+  if (editor?.team !== team.team_id) return "";
+  const member = team.members.find((item) => item.member_id === editor.member);
+  if (!member) return "";
+  let content;
+  if (editor.loading) {
+    content = '<p class="mapping-status" role="status">正在获取当前群成员…</p>';
+  } else if (editor.error) {
+    content = `<div class="mapping-editor"><p class="form-error" role="alert">${esc(editor.error)}</p><button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">重新获取</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>`;
+  } else if (!editor.items.length) {
+    content = '<div class="mapping-editor"><p>当前群没有可对应的成员，请刷新群成员后重试。</p><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>';
+  } else {
+    content = `<form class="mapping-form" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">
+      <label class="field"><span>序号 ${esc(member.number)} 对应的群成员</span><select name="qq" required ${editor.saving ? "disabled" : ""}><option value="">请选择群成员</option>${editor.items.map((item) => `<option value="${esc(item.qq)}" ${item.qq === member.qq ? "selected" : ""}>${esc(item.label || "群成员")}</option>`).join("")}</select></label>
+      <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
+      <small>只改变提醒对象，不转移凭证。自动对应不可修改。</small></form>`;
+  }
+  return `<div class="mapping-surface" id="mapping-${esc(team.team_id)}" aria-label="队员对应">${content}</div>`;
 }
 
 function memberRow(member, team) {
@@ -352,7 +366,8 @@ function renderTeam(team) {
     <div class="team-body">
       <div class="roster-block">
         <p class="block-label">今日签到 ${esc(team.done_today)}/${esc(team.member_count)}</p>
-        <ul class="roster">${team.members.map((member) => memberRow(member, team)).join("")}</ul>
+        <ul class="roster" style="--member-count: ${team.members.length || 1}">${team.members.map((member) => memberRow(member, team)).join("")}</ul>
+        ${mappingEditor(team)}
       </div>
       <div class="progress-block">
         <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>

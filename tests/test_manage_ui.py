@@ -42,7 +42,7 @@ this.unknownChip = statusChip({...team, members: [{...member, checkin_status: "u
 this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "pending"}]});
 this.teamHTML = renderTeam(team);
 state.mapping = {team: team.team_id, member: "fictional-other", loading: false, items: [{qq: "2003", label: "晨星"}]};
-this.mappingHTML = mappingControl({...member, member_id: "fictional-other", number: 2, mapping_source: null}, team);
+this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
 this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
 this.rewardHTML = renderTiles({...team, rewards: [
   {value: 10, name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ==", state: "reached", fill: 1, note: "已达成"},
