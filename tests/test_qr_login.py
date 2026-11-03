@@ -123,6 +123,7 @@ class Scenario:
     def __init__(self):
         self.overrides = {}
         self.statuses = ["66", "67", "0"]
+        self.exchange_wrapper = True
         self.requests = []
         self.sessions = []
         self.sleeps = []
@@ -218,9 +219,10 @@ class Scenario:
                 "access_token": FAKE_TOKEN,
                 "expires_in": "5184000",
             }
-            return Response(
-                kwargs["params"]["callback"] + "(" + json.dumps(payload) + ");"
-            )
+            response = kwargs["params"]["callback"] + "(" + json.dumps(payload) + ");"
+            if self.exchange_wrapper:
+                response = "try{" + response + "}catch(e){}"
+            return Response(response)
         if stage == "me":
             return Response(
                 json.dumps({"client_id": qr.ACTIVITY_APP_ID, "openid": FAKE_OPENID})
@@ -274,6 +276,7 @@ def assert_safe(error, caplog):
     visible = (
         str(error)
         + repr(error)
+        + repr(vars(error))
         + "".join(traceback.format_exception(type(error), error, error.__traceback__))
         + caplog.text
     )
@@ -291,8 +294,10 @@ def assert_safe(error, caplog):
         assert secret not in visible
 
 
-def test_complete_protocol_serial_polling_and_exact_requests(monkeypatch):
+@pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "empty-try-catch"])
+def test_complete_protocol_serial_polling_and_exact_requests(monkeypatch, wrapped):
     scenario = Scenario()
+    scenario.exchange_wrapper = wrapped
     headers, metadata = run(scenario, monkeypatch)
     assert headers == {
         "T-APPID": qr.ACTIVITY_APP_ID,
@@ -563,6 +568,7 @@ def test_complete_callback_identity_is_validated(change, monkeypatch):
     [
         {"iRet": 1, "openid": FAKE_OPENID, "access_token": FAKE_TOKEN},
         {"iRet": False, "openid": FAKE_OPENID, "access_token": FAKE_TOKEN},
+        {"iRet": FAKE_QQ, "openid": FAKE_OPENID, "access_token": FAKE_TOKEN},
         {"iRet": "0", "openid": {FAKE_QQ: FAKE_TOKEN}, "access_token": FAKE_TOKEN},
         {"iRet": "0", "openid": FAKE_OPENID, "access_token": "FAKE\r\nTOKEN"},
         {"iRet": "0", "openid": FAKE_OPENID},
@@ -580,7 +586,20 @@ def test_exchange_business_and_schema_failure(payload, monkeypatch, caplog):
     assert_disposed(scenario)
 
 
-@pytest.mark.parametrize("kind", ["callback", "trailing", "duplicate", "malformed"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "callback",
+        "trailing",
+        "duplicate",
+        "malformed",
+        "guarded_callback",
+        "catch_statement",
+        "try_statement",
+        "missing_catch",
+        "guarded_trailing",
+    ],
+)
 def test_jsonp_is_strict_and_secret_safe(kind, monkeypatch, caplog):
     scenario = Scenario()
 
@@ -589,7 +608,7 @@ def test_jsonp_is_strict_and_secret_safe(kind, monkeypatch, caplog):
         body = json.dumps(
             {"iRet": 0, "openid": FAKE_OPENID, "access_token": FAKE_TOKEN}
         )
-        if kind == "callback":
+        if kind in {"callback", "guarded_callback"}:
             name = "FAKE_WRONG_CALLBACK"
         if kind == "duplicate":
             body = '{"iRet": 0,"iRet": 0,"access_token":"' + FAKE_TOKEN + '"}'
@@ -598,6 +617,16 @@ def test_jsonp_is_strict_and_secret_safe(kind, monkeypatch, caplog):
         result = name + "(" + body + ");"
         if kind == "trailing":
             result += "alert('" + FAKE_QQ + "');"
+        if kind in {"guarded_callback", "guarded_trailing"}:
+            result = "try{" + result + "}catch(e){}"
+        elif kind == "catch_statement":
+            result = "try{" + result + "}catch(e){window.FAKE();}"
+        elif kind == "try_statement":
+            result = "try{window.FAKE();" + result + "}catch(e){}"
+        elif kind == "missing_catch":
+            result = "try{" + result + "}"
+        if kind == "guarded_trailing":
+            result += "window.FAKE();"
         return Response(result)
 
     scenario.overrides["exchange"] = response

@@ -291,6 +291,8 @@ GET https://ams.game.qq.com/ams/userLoginSvr
 
 `Referer` 使用活动页。响应为 JSONP，字段包括 `iRet`、`sSerialNum`、`sMsg`、`openid`、`access_token`、`expires_in`；本次 `iRet` 是字符串 `"0"`，不能只接受整数 0。
 
+接口还会将 JSONP 包在 `try { <callback>(<JSON>); } catch (<标识符>) {}` 中。该外层已用明确无效的虚构授权码对真实接口验证，HTTP 200 不代表兑换成功。解析器必须完整匹配本次回调名，只接受裸 JSONP 或这个空 `catch` 包装；`try` 中的额外语句、非空 `catch`、尾随脚本和重复 JSON 键均拒绝，不执行 JavaScript。去除语法包装后仍须校验 `iRet` 和凭证字段，不能将“包装可解析”当作业务成功。
+
 `userLoginSvr` 同时承载其他登录动作，页面的 `checkLogin` 调用本身并不证明正在兑换凭证。本活动实际需要先取得 OAuth 授权码，再执行 `qcCodeToOpenId`。
 
 取得结果后立即清空 QQ CookieJar，丢弃中间授权材料；四个活动请求头分别取 `openid`、配置的 `101813972`、`access_token`、配置的 `qc`。本次响应没有 `refresh_token`，未验证自动续期。

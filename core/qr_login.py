@@ -416,6 +416,25 @@ def _json(text: str) -> dict:
     return value
 
 
+def _exchange_json(text: str, callback: str) -> dict:
+    """Read JSONP or its empty try/catch wrapper; never execute either form."""
+    call = re.escape(callback) + r"\(\s*(.*?)\s*\)\s*;?"
+    patterns = (
+        r"\s*" + call + r"\s*",
+        r"\s*try\s*\{\s*"
+        + call
+        + r"\s*\}\s*catch\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\{\s*\}\s*;?\s*",
+    )
+    for pattern in patterns:
+        match = re.fullmatch(pattern, text, re.DOTALL)
+        if match:
+            try:
+                return _json(match.group(1))
+            except (ValueError, TypeError):
+                break
+    raise CredentialError("exchange", stage="exchange_callback")
+
+
 def _secret(value) -> str:
     if not isinstance(value, str) or not re.fullmatch(
         r"[A-Za-z0-9._~-]{1,2048}", value
@@ -744,20 +763,15 @@ class QRLogin:
             callback_query.clear()
             success = callback = code = identity = ""
             if status != 200:
-                raise CredentialError("exchange")
-            match = re.fullmatch(
-                r"\s*" + re.escape(jsonp_name) + r"\(\s*(.*?)\s*\)\s*;?\s*",
-                body.decode("utf-8"),
-                re.DOTALL,
-            )
-            if not match:
-                raise CredentialError("exchange")
-            result = _json(match.group(1))
+                raise CredentialError("exchange", stage="exchange_http", status=status)
+            result = _exchange_json(body.decode("utf-8"), jsonp_name)
             if type(result.get("iRet")) not in (str, int) or result["iRet"] not in (
                 "0",
                 0,
             ):
-                raise CredentialError("exchange")
+                raise CredentialError(
+                    "exchange", stage="exchange_business", status=result.get("iRet")
+                )
             return {
                 "T-OPENID": _secret(result.get("openid")),
                 "T-ACCESS-TOKEN": _secret(result.get("access_token")),

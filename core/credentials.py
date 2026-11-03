@@ -80,12 +80,19 @@ class CredentialError(Exception):
                 "poll_callback",
                 "poll_state",
                 "poll_redirect",
+                "exchange_http",
+                "exchange_callback",
+                "exchange_business",
             )
             else self.category
         )
         # Only protocol codes may reach logs; never echo an arbitrary response field.
         self.status = "unknown"
-        if self.stage == "poll_http" and type(status) is int and 100 <= status <= 599:
+        if (
+            self.stage in ("poll_http", "exchange_http")
+            and type(status) is int
+            and 100 <= status <= 599
+        ):
             self.status = str(status)
         elif self.stage in ("poll_state", "poll_redirect") and type(status) is str:
             if status in {
@@ -101,6 +108,9 @@ class CredentialError(Exception):
                 "22005",
             }:
                 self.status = status
+        elif self.stage == "exchange_business" and type(status) in (str, int):
+            if str(status) in {"-1", "0", "1"}:
+                self.status = str(status)
         super().__init__(_REASONS.get(self.reason, _MESSAGES[self.category]))
 
 

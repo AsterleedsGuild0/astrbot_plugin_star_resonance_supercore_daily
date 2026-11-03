@@ -24,7 +24,7 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.4.4"
+PLUGIN_VERSION = "v0.4.5"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -315,8 +315,15 @@ class SupercoreCheckin(Star):
     @supercore.command("登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent):
         """仅在已绑定 Bot 的群成员主动私聊时开始登录。"""
+        membership_started = time.monotonic()
         if not await self._login_allowed(event):
             return
+        membership_elapsed = time.monotonic() - membership_started
+        logger.info(
+            "[超核签到] stage=consent_membership success=true over_2s=%s over_10s=%s",
+            str(membership_elapsed > 2).lower(),
+            str(membership_elapsed > 10).lower(),
+        )
         event.stop_event()
         owner = str(event.get_sender_id())
         if owner in self._login_sessions:
@@ -335,7 +342,15 @@ class SupercoreCheckin(Star):
         session["expiry"] = asyncio.get_running_loop().call_later(600, expire_consent)
         theme = self.store.settings_snapshot().get("card_theme", "light")
         template = cards.CONSENT_TEMPLATES.get(theme, cards.CONSENT_TEMPLATES["light"])
+        render_started = time.monotonic()
         card = await self._render_card((template, {"sections": CONSENT_SECTIONS}))
+        render_elapsed = time.monotonic() - render_started
+        logger.info(
+            "[超核签到] stage=consent_render success=%s over_2s=%s over_10s=%s",
+            str(bool(card)).lower(),
+            str(render_elapsed > 2).lower(),
+            str(render_elapsed > 10).lower(),
+        )
         if self._login_sessions.get(owner) is not session:
             return
         instruction = "愿意提交的话，请在 10 分钟内回复「同意」，再用当前 QQ 扫码。"
