@@ -70,39 +70,20 @@ def tier_hint(points: int) -> str | None:
     return f"已达到 {max(reached)} 分档，记得在活动页领取档位礼包"
 
 
-SCALE_STOPS = [0, *cards.TIER_VALUES]
-
-
-def scale_position(value: float) -> float:
-    """积分在刻度尺上的位置：0、10、50、100、200、300 之间各占等宽一段。"""
-    segments = len(SCALE_STOPS) - 1
-    for index in range(segments):
-        low, high = SCALE_STOPS[index], SCALE_STOPS[index + 1]
-        if value <= high:
-            return (index + (max(0, value) - low) / (high - low)) / segments
-    return 1.0
-
-
-def scale_geometry(points: int, projected: int | None, width: int = 670, pad: int = 16) -> dict[str, Any]:
-    """刻度尺的 SVG 坐标；模板只负责绘制。"""
-    span = width - pad * 2
-    segments = len(SCALE_STOPS) - 1
-
-    def x(value: float) -> float:
-        return round(pad + scale_position(value) * span, 1)
-
-    current = x(points)
-    target = x(projected) if projected is not None else None
-    return {
-        "width": width,
-        "start": pad,
-        "end": width - pad,
-        "current": current,
-        # 预计段太短会和当前位置重叠，不画。
-        "projected": target if target is not None and target - current > 12 else None,
-        "minor": [round(pad + (index + step / 5) / segments * span, 1) for index in range(segments) for step in range(1, 5)],
-        "ticks": [{"x": x(value), "label": value, "reached": value > 0 and points >= value} for value in SCALE_STOPS],
-    }
+def tier_tiles(points: int) -> list[dict[str, Any]]:
+    """五个档位格：已达成、正在冲的下一档（带进度）、未达成。与管理页面口径一致。"""
+    tiles = []
+    previous = 0
+    for value in cards.TIER_VALUES:
+        if points >= value:
+            tiles.append({"value": value, "state": "reached", "fill": 1, "note": "已达成"})
+        elif points >= previous:
+            fill = round(max(0, points - previous) / (value - previous), 3)
+            tiles.append({"value": value, "state": "current", "fill": fill, "note": f"{points}/{value}"})
+        else:
+            tiles.append({"value": value, "state": "locked", "fill": 0, "note": f"差 {value - points}"})
+        previous = value
+    return tiles
 
 
 def date_label(today: str) -> str:
@@ -113,6 +94,22 @@ def date_label(today: str) -> str:
     return f"{current.month}月{current.day}日"
 
 
+def sync_note(team: dict[str, Any]) -> str:
+    """手动模式的积分口径，写在卡片页脚。"""
+    calibrate = team.get("calibrate") or {}
+    points = int(calibrate.get("points") or 0)
+    try:
+        at = datetime.fromisoformat(str(calibrate.get("at") or ""))
+    except ValueError:
+        return "积分为手动记录，不含消费积分"
+    return f"手动记录：{at.month}月{at.day}日 {at:%H:%M} 记为 {points} 分，此后每次签到 +1"
+
+
+def card_theme(settings: dict[str, Any]) -> str:
+    theme = settings.get("card_theme")
+    return theme if theme in cards.STATUS_TEMPLATES else "light"
+
+
 def compose_status_card(
     *,
     team: dict[str, Any],
@@ -121,7 +118,6 @@ def compose_status_card(
     member_labels: dict[str, str],
     points: int,
     settings: dict[str, Any],
-    source_label: str,
     notes: list[str],
 ) -> tuple[str, dict[str, Any]]:
     today = timeutil.today(now)
@@ -137,23 +133,39 @@ def compose_status_card(
     members = []
     for row in rows:
         label = str(member_labels.get(row["qq"]) or row.get("label") or row["qq"])
-        members.append({**row, "label": label, "initial": label[:1]})
+        source = row.get("source")
+        members.append({
+            **row, "label": label, "initial": label[:1],
+            # 手动标记是常态，页脚已说明；只有其他来源才在名字下注明。
+            "source_note": row.get("source_label") if source and source != "manual" else "",
+        })
     next_tier = next((tier for tier in cards.TIER_VALUES if points < tier), None)
     caption = f"下一档 {next_tier} 分，还差 {next_tier - points} 分" if next_tier else "已达到全部档位"
+    projection = ""
     if projected is not None:
-        caption += f" · 全勤到活动结束约 {projected} 分"
-    return cards.STATUS_TEMPLATE, {
+        projection = f"全勤到活动结束约 {projected} 分"
+        reachable = max(tiers_reached(projected), default=0)
+        if reachable > max(tiers_reached(points), default=0):
+            projection += f"，可达 {reachable} 分档"
+    if not rows:
+        roster_title = "今日签到"
+    elif pending:
+        roster_title = f"今天还差 {pending} 人"
+    else:
+        roster_title = "今天全员已签"
+    return cards.STATUS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
         "day_index": day_index(team.get("formed_on", ""), today),
         "members": members,
+        "roster_title": roster_title,
         "done": len(rows) - pending,
         "total": len(rows),
         "points": points,
-        "projected": projected,
-        "scale": scale_geometry(points, projected),
+        "tiers": tier_tiles(points),
         "caption": caption,
-        "source_label": source_label,
+        "projection": projection,
+        "source_note": sync_note(team),
         "notes": notes,
     }
 
@@ -165,6 +177,7 @@ def compose_congrats_card(
     points: int,
     member_days: dict[str, int],
     member_labels: dict[str, str],
+    settings: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
     """member_days 来自 Store.member_checkin_days：合计含已退出的队员，名单只列当前队员。"""
     labels = team.get("member_labels") or {}
@@ -172,12 +185,12 @@ def compose_congrats_card(
     for qq in team.get("members", []):
         label = str(member_labels.get(qq) or labels.get(qq) or qq)
         members.append({"label": label, "initial": label[:1], "days": member_days.get(qq, 0)})
-    return cards.CONGRATS_TEMPLATE, {
+    return cards.CONGRATS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
         "points": points,
         "top_tier": max(tiers_reached(points), default=0),
-        "scale": scale_geometry(points, None),
+        "tiers": tier_tiles(points),
         "monthly_checkins": sum(member_days.values()),
         "members": members,
     }

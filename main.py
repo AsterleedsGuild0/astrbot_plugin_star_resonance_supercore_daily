@@ -21,8 +21,12 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.2.1"
+PLUGIN_VERSION = "v0.3.0"
 COMMAND_GROUP = "超核"
+# 本插件的指令与“回复已签”只读写自己的小队数据，耗时可以忽略。默认优先级 0 且插件最后加载时，
+# 它们排在所有其他插件的消息处理器之后；按群串行处理消息的插件一旦卡住，回复会被拖到几十秒后。
+# 提前执行不改变事件传播：这里从不停止事件，其他插件照常收到同一条消息。
+HANDLER_PRIORITY = 100_000
 
 
 def _base_url(url: str) -> str:
@@ -55,6 +59,7 @@ class SupercoreCheckin(Star):
             ("settings", self.panel_save_settings, "POST"),
             ("preferences", self.panel_save_preferences, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
+            ("teams/<team_id>/points", self.panel_sync_points, "POST"),
         ):
             context.register_web_api(
                 f"/{PLUGIN_NAME}/panel/{route}", handler, [method], "超核签到管理"
@@ -100,6 +105,15 @@ class SupercoreCheckin(Star):
                 if qq and qq != self_id and qq != "all" and qq not in targets:
                     targets.append(qq)
         return targets
+
+    @staticmethod
+    def _at_names(event: AstrMessageEvent) -> dict[str, str]:
+        """被 @ 者的群名片或昵称（AstrBot 转换消息时已填好）。"""
+        return {
+            str(component.qq): str(component.name)
+            for component in getattr(event.message_obj, "message", []) or []
+            if isinstance(component, Comp.At) and getattr(component, "name", "")
+        }
 
     def _wake_prefix(self, umo: str) -> str:
         try:
@@ -172,7 +186,7 @@ class SupercoreCheckin(Star):
     def supercore(self):
         """超核小队签到"""
 
-    @supercore.command("开启")
+    @supercore.command("开启", priority=HANDLER_PRIORITY)
     async def cmd_enable(self, event: AstrMessageEvent):
         umo, platform_id, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
@@ -185,7 +199,7 @@ class SupercoreCheckin(Star):
             f"已开启超核签到提醒。队员先发送 {self._cmd(umo, '建队 <小队链接>')} 登记小队"
         )
 
-    @supercore.command("关闭")
+    @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
         umo, _, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
@@ -199,7 +213,7 @@ class SupercoreCheckin(Star):
         self.store.set_group(umo, "", group_id, False)
         yield event.plain_result("已关闭本群超核签到提醒，小队记录保留")
 
-    @supercore.command("删除小队")
+    @supercore.command("删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -226,7 +240,7 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 指令：小队
 
-    @supercore.command("建队")
+    @supercore.command("建队", priority=HANDLER_PRIORITY)
     async def cmd_create_team(self, event: AstrMessageEvent, link: str = "", points: int = 0):
         umo, platform_id, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -257,12 +271,15 @@ class SupercoreCheckin(Star):
         except TeamError as exc:
             yield event.plain_result(str(exc))
             return
-        yield event.plain_result(
-            f"已建队。其他队员发送 {self._cmd(umo, '加入')}，"
-            f"或由队员 {self._cmd(umo, '加入 @某人')} 代加"
+        lines = [f"已建队，小队积分从 {points} 分开始记录。"]
+        if points == 0:
+            lines.append(f"活动页上已有积分的话，发送 {self._cmd(umo, '同步 <积分>')} 对齐。")
+        lines.append(
+            f"其他队员发送 {self._cmd(umo, '加入')}，或由队员 {self._cmd(umo, '加入 @某人')} 代加。"
         )
+        yield event.plain_result("\n".join(lines))
 
-    @supercore.command("链接")
+    @supercore.command("链接", priority=HANDLER_PRIORITY)
     async def cmd_set_link(self, event: AstrMessageEvent, link: str = ""):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -281,8 +298,8 @@ class SupercoreCheckin(Star):
         self.store.update_team(team["team_id"], link=link)
         yield event.plain_result("已更新小队链接")
 
-    @supercore.command("校准")
-    async def cmd_calibrate(self, event: AstrMessageEvent, points: int = -1):
+    @supercore.command("同步", priority=HANDLER_PRIORITY)
+    async def cmd_sync(self, event: AstrMessageEvent, points: int = -1):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -294,12 +311,14 @@ class SupercoreCheckin(Star):
             yield event.plain_result("仅超核小队成员可用")
             return
         if points < 0:
-            yield event.plain_result(f"用法：{self._cmd(umo, '校准 <积分>')}")
+            yield event.plain_result(
+                f"用法：{self._cmd(umo, '同步 <活动页上的小队总积分>')}，例如 {self._cmd(umo, '同步 12')}"
+            )
             return
         self.store.calibrate(team["team_id"], points)
-        yield event.plain_result(f"已把小队积分校准为 {points} 分")
+        yield event.plain_result(f"已把小队积分同步为 {points} 分，此后每次签到 +1")
 
-    @supercore.command("加入")
+    @supercore.command("加入", priority=HANDLER_PRIORITY)
     async def cmd_join(self, event: AstrMessageEvent, text: str = ""):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -329,11 +348,12 @@ class SupercoreCheckin(Star):
                 except TeamError as exc:
                     yield event.plain_result(str(exc))
                     return
+            names = self._at_names(event)
             lines = []
             if added:
-                lines.append("已加入：" + "、".join(added))
+                lines.append("已加入：" + "、".join(names.get(qq, qq) for qq in added))
             if skipped:
-                lines.append("已在其他小队，跳过：" + "、".join(skipped))
+                lines.append("已在其他小队，跳过：" + "、".join(names.get(qq, qq) for qq in skipped))
             yield event.plain_result("\n".join(lines) or "没有可加入的队员")
             return
         if len(teams) > 1:
@@ -349,7 +369,7 @@ class SupercoreCheckin(Star):
         yield event.plain_result(f"已加入 {teams[0].get('name') or '小队'}")
 
 
-    @supercore.command("退出提醒队列")
+    @supercore.command("退出提醒队列", priority=HANDLER_PRIORITY)
     async def cmd_leave(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -368,7 +388,7 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result("已退出提醒队列，不再被 @ 提醒")
 
-    @supercore.command("解散")
+    @supercore.command("解散", priority=HANDLER_PRIORITY)
     async def cmd_dissolve(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -385,7 +405,7 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 指令：签到
 
-    @supercore.command("已签")
+    @supercore.command("已签", priority=HANDLER_PRIORITY)
     async def cmd_mark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -400,7 +420,7 @@ class SupercoreCheckin(Star):
         self.store.mark_done(team["team_id"], sender, "manual")
         yield event.plain_result("已记录：今天已签到")
 
-    @supercore.command("撤销")
+    @supercore.command("撤销", priority=HANDLER_PRIORITY)
     async def cmd_unmark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -417,7 +437,7 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result("已撤销今天的手动标记")
 
-    @supercore.command("状态")
+    @supercore.command("状态", priority=HANDLER_PRIORITY)
     async def cmd_status(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
@@ -443,21 +463,24 @@ class SupercoreCheckin(Star):
             rows=rows,
             points=points,
             settings=settings,
-            source_label="手动记录",
             notes=[hint] if hint else [],
             member_labels=self._member_labels(members),
         )
         card = await self._render_card(html)
-        chain: list[Any] = [Comp.Plain(f"{team.get('name') or '小队'} 今日状态")]
         if card:
-            chain.append(Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card))
-        chain.append(Comp.Plain(f"已签到 {len(rows) - len(reminder.pending_members(rows))}/{len(rows)} 人 · 小队 {points} 分"))
-        yield event.chain_result(chain)
+            yield event.chain_result(
+                [Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card)]
+            )
+            return
+        done = len(rows) - len(reminder.pending_members(rows))
+        yield event.plain_result(
+            f"{team.get('name') or '小队'} 今日已签 {done}/{len(rows)} 人 · 小队 {points} 分"
+        )
 
 
     # ---------------------------------------------------------------- 回复提醒录入
 
-    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=HANDLER_PRIORITY)
     async def on_group_message(self, event: AstrMessageEvent):
         if not self._bound_event(event):
             return
@@ -472,7 +495,6 @@ class SupercoreCheckin(Star):
         if team is None:
             return
         self.store.mark_done(team["team_id"], sender, "manual")
-        event.stop_event()
         yield event.plain_result("已记录：今天已签到")
 
     @staticmethod
@@ -534,7 +556,6 @@ class SupercoreCheckin(Star):
                 rows=rows,
                 points=points,
                 settings=settings,
-                source_label="手动记录",
                 notes=[hint] if hint else [],
                 member_labels=self._member_labels(members),
             )
@@ -586,6 +607,7 @@ class SupercoreCheckin(Star):
                 team=team, today=timeutil.today(), points=points,
                 member_days=self.store.member_checkin_days(team["team_id"]),
                 member_labels=self._member_labels(members),
+                settings=self.store.settings_snapshot(),
             ))
             chain = [Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 本月集结助力达到 {points} 分")]
             if card:
@@ -680,6 +702,7 @@ class SupercoreCheckin(Star):
                 "enabled": self._enabled(team["umo"]),
                 "day_index": reminder.day_index(team.get("formed_on", ""), today),
                 "points": points, "points_source": "manual",
+                "synced": {key: (team.get("calibrate") or {}).get(key) for key in ("points", "at")},
                 "tiers_reached": reminder.tiers_reached(points),
                 "next_tier": next((tier for tier in cards.TIER_VALUES if points < tier), None),
                 "members": members, "done_today": sum(member["done"] for member in members),
@@ -817,3 +840,17 @@ class SupercoreCheckin(Star):
         if not self.store.delete_team(team_id):
             return error_response("小队不存在", status_code=404)
         return json_response({"deleted": team_id})
+
+    async def panel_sync_points(self, team_id: str):
+        """管理员按活动页数字同步小队积分，与群指令“同步”写同一份数据。"""
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        points = payload.get("points") if isinstance(payload, dict) else None
+        if not isinstance(points, int) or isinstance(points, bool) or not 0 <= points <= 10000:
+            return error_response("积分必须是 0 到 10000 的整数", status_code=400)
+        if self.store.get_team(team_id) is None:
+            return error_response("小队不存在", status_code=404)
+        team = self.store.calibrate(team_id, points)
+        return json_response({"points": self.store.manual_points(team), "synced": team["calibrate"]})

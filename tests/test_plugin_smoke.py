@@ -55,7 +55,7 @@ class Image:
 
 
 class _Group:
-    def command(self, name):
+    def command(self, name, **kwargs):
         def decorator(func):
             return func
 
@@ -87,7 +87,7 @@ class _Filter:
         return decorator
 
     @staticmethod
-    def event_message_type(kind):
+    def event_message_type(kind, **kwargs):
         def decorator(func):
             return func
 
@@ -316,7 +316,7 @@ def test_routes_registered(tmp_path):
     expected = {
         "overview": ["GET"], "bots": ["GET"], "groups": ["GET"],
         "bindings": ["POST"], "groups/toggle": ["POST"], "settings": ["POST"],
-        "preferences": ["POST"], "teams/<team_id>/delete": ["POST"],
+        "preferences": ["POST"], "teams/<team_id>/delete": ["POST"], "teams/<team_id>/points": ["POST"],
     }
     assert {route.rsplit("/panel/", 1)[1]: methods
             for route, (_, methods) in context.routes.items()} == expected
@@ -403,7 +403,8 @@ def test_reply_marking_ignores_non_reminder(tmp_path):
     )
     results = consume(plugin.on_group_message(reminder))
     assert results
-    assert reminder.stopped is True
+    # 提前执行后不能截断事件，其他插件仍要收到这条消息。
+    assert reminder.stopped is False
 
 
 def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkeypatch):
@@ -462,7 +463,7 @@ def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
     consume(plugin.cmd_enable(admin))
     consume(plugin.cmd_create_team(FakeEvent(sender="1001"), link=LINK))
     team = plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
-    plugin.store.update_team(team["team_id"], calibrate={"points": 0, "date": "2026-11-01"})
+    plugin.store.update_team(team["team_id"], calibrate={"points": 0, "at": "2026-10-31T23:00:00+08:00"})
     plugin.store.state["days"]["2026-11-01"] = {
         team["team_id"]: {
             "done": {"1001": {"source": "manual"}},
@@ -618,7 +619,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert set(row) == {
         "team_id", "name", "platform_id", "group_id", "group_name", "bound", "enabled",
         "registrant", "link", "formed_on", "day_index", "points", "points_source",
-        "tiers_reached", "next_tier", "members", "done_today", "member_count", "congrats_sent",
+        "tiers_reached", "next_tier", "members", "done_today", "member_count", "congrats_sent", "synced",
     }
     assert row["group_name"] == "测试群"
     assert row["team_id"] == team["team_id"]
@@ -731,7 +732,7 @@ def test_panel_theme_preference_is_separate_from_settings(tmp_path):
 @pytest.mark.parametrize("method,args", [
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
     ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
-    ("panel_save_preferences", ()), ("panel_delete_team", ("missing",)),
+    ("panel_save_preferences", ()), ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
 ])
 @pytest.mark.parametrize("username", [None, ""])
 def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):
@@ -805,3 +806,53 @@ def test_panel_bots_login_failure_is_nullable(tmp_path, monkeypatch):
     assert kind == "json"
     assert data["bots"][0]["self_id"] is None
     assert data["bots"][0]["nickname"] is None
+
+
+def test_status_reply_is_card_only_with_text_fallback(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
+    make_team(plugin, 5)
+    results = consume(plugin.cmd_status(FakeEvent()))
+    kind, chain = results[0].payload
+    assert kind == "chain" and [type(item).__name__ for item in chain] == ["Image"]
+
+    async def failing(*args, **kwargs):
+        raise RuntimeError("t2i down")
+
+    plugin.html_render = failing
+    results = consume(plugin.cmd_status(FakeEvent()))
+    assert results[0].payload[0] == "plain"
+    assert "5 分" in results[0].payload[1]
+
+
+def test_sync_command_and_create_hint(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    consume(plugin.cmd_enable(FakeEvent(admin=True)))
+    reply = consume(plugin.cmd_create_team(FakeEvent(), link=LINK))[0].payload[1]
+    assert "/超核 同步 <积分>" in reply
+    usage = consume(plugin.cmd_sync(FakeEvent()))[0].payload[1]
+    assert usage.startswith("用法：/超核 同步")
+    consume(plugin.cmd_sync(FakeEvent(), points=5))
+    team = plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
+    assert plugin.store.manual_points(team) == 5
+
+
+def test_join_reply_uses_mention_names(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    make_team(plugin)
+    event = FakeEvent(message=[At(qq="1002", name="乙"), At(qq="1003")])
+    text = consume(plugin.cmd_join(event))[0].payload[1]
+    assert text == "已加入：乙、1003"
+
+
+def test_panel_sync_points(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    team = make_team(plugin)
+    kind, data = panel_call(module, plugin, "panel_sync_points", body={"points": 12}, args=(team["team_id"],))
+    assert kind == "json" and data["points"] == 12 and data["synced"]["points"] == 12
+    for body in ({"points": -1}, {"points": "12"}, {"points": True}, {"points": 10001}, []):
+        result = panel_call(module, plugin, "panel_sync_points", body=body, args=(team["team_id"],))
+        assert result[0] == "error" and result[2] == 400
+    assert panel_call(module, plugin, "panel_sync_points", body={"points": 1}, args=("missing",)) == (
+        "error", "小队不存在", 404,
+    )

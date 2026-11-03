@@ -37,7 +37,6 @@ def status_card(**overrides):
         "member_labels": {},
         "points": 0,
         "settings": WINDOW,
-        "source_label": "手动记录",
         "notes": [],
     }
     kwargs.update(overrides)
@@ -85,12 +84,11 @@ def test_all_done_text():
 
 
 def test_status_card_keeps_strings_literal_and_escaped():
-    rows = [{"qq": "1001", "label": "原名", "done": True, "source_label": LITERAL}]
+    rows = [{"qq": "1001", "label": "原名", "done": True, "source": "auto", "source_label": LITERAL}]
     template, data = status_card(
         team=team(name=LITERAL),
         rows=rows,
         member_labels={"1001": LITERAL},
-        source_label=LITERAL,
         notes=[LITERAL],
     )
     assert LITERAL not in template
@@ -105,12 +103,31 @@ def test_status_card_projects_full_attendance_only_during_activity():
     rows = [{"qq": "1001", "done": False}, {"qq": "1002", "done": True}]
     _, during = status_card(rows=rows, points=10)
     # 10 分 + 今天还能补签的 1 人 + 剩余 28 天 × 2 人，与管理页面同一口径。
-    assert during["projected"] == 67
-    assert during["scale"]["projected"] is not None
+    assert during["projection"] == "全勤到活动结束约 67 分，可达 50 分档"
     for outside in (at(10, 31), at(12, 1)):
         _, data = status_card(rows=rows, points=10, now=outside)
-        assert data["projected"] is None
-        assert data["scale"]["projected"] is None
+        assert data["projection"] == ""
+
+
+def test_tier_tiles_match_panel_states():
+    assert [(t["state"], t["note"]) for t in reminder.tier_tiles(12)] == [
+        ("reached", "已达成"), ("current", "12/50"), ("locked", "差 88"), ("locked", "差 188"), ("locked", "差 288"),
+    ]
+    assert reminder.tier_tiles(12)[1]["fill"] == 0.05
+    assert all(t["state"] == "reached" for t in reminder.tier_tiles(300))
+
+
+def test_card_theme_selects_template_and_defaults_to_light():
+    light, _ = status_card(settings={**WINDOW})
+    dark, _ = status_card(settings={**WINDOW, "card_theme": "dark"})
+    assert light is not dark
+    assert "#1441a3" in light and "#0a0d16" in dark
+    assert status_card(settings={"card_theme": "bogus"})[0] is light
+
+
+def test_sync_note_states_basis():
+    note = reminder.sync_note({"calibrate": {"points": 5, "at": "2026-11-03T10:05:00+08:00"}})
+    assert note == "手动记录：11月3日 10:05 记为 5 分，此后每次签到 +1"
 
 
 def test_status_card_member_label_precedence():
@@ -126,10 +143,10 @@ def test_status_card_member_label_precedence():
 def test_congrats_card_uses_constant_escaped_template():
     template, data = reminder.compose_congrats_card(
         team=team(name=LITERAL), today=LITERAL, points=300,
-        member_days={"1001": 3}, member_labels={"1001": LITERAL},
+        member_days={"1001": 3}, member_labels={"1001": LITERAL}, settings={},
     )
     other_template, _ = reminder.compose_congrats_card(
-        team=team(), today="2026-11-30", points=500, member_days={}, member_labels={}
+        team=team(), today="2026-11-30", points=500, member_days={}, member_labels={}, settings={},
     )
     assert template is other_template
     assert LITERAL not in template
@@ -141,7 +158,7 @@ def test_congrats_card_uses_constant_escaped_template():
 def test_congrats_card_lists_current_members_and_counts_everyone():
     _, data = reminder.compose_congrats_card(
         team=team(member_labels={"1003": "登记名"}), today="2026-11-30", points=120,
-        member_days={"1001": 20, "1003": 18, "9999": 2}, member_labels={"1001": "群名片"},
+        member_days={"1001": 20, "1003": 18, "9999": 2}, member_labels={"1001": "群名片"}, settings={},
     )
     assert [(member["label"], member["days"]) for member in data["members"]] == [
         ("群名片", 20), ("1002", 0), ("登记名", 18),
@@ -155,5 +172,5 @@ def test_status_card_empty_members_and_constant_template():
     template, data = status_card(settings={})
     other_template, _ = status_card(settings={}, team=team(name="另一小队"))
     assert template is other_template
-    assert data["projected"] is None
+    assert data["projection"] == ""
     assert "小队暂无队员" in render(template, data)

@@ -28,9 +28,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "flow_team_points": 522121,
     "flow_quota": 521971,
     "panel_theme": "auto",
+    "card_theme": "light",
 }
 
 PANEL_THEMES = ("auto", "light", "dark")
+CARD_THEMES = ("light", "dark")
 
 MAX_TEAM_MEMBERS = 5
 MAX_BINDINGS = 50
@@ -151,6 +153,8 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
 
     if merged.get("panel_theme") not in PANEL_THEMES:
         raise SettingsError("管理页面主题只能是 auto、light 或 dark")
+    if merged.get("card_theme") not in CARD_THEMES:
+        raise SettingsError("群卡片配色只能是 light 或 dark")
     return merged
 
 
@@ -174,6 +178,14 @@ class Store:
             for team in self.state["teams"].values():
                 if "congrats_sent" not in team:
                     team["congrats_sent"] = False
+                    changed = True
+                calibrate = team.get("calibrate") or {}
+                if "date" in calibrate and "at" not in calibrate:
+                    # v0.2 只记日期，当天所有标记都计入；换成当天零点保持原口径。
+                    team["calibrate"] = {
+                        "points": int(calibrate.get("points") or 0),
+                        "at": f"{calibrate['date']}T00:00:00+08:00",
+                    }
                     changed = True
             if changed:
                 self._save_state()
@@ -312,7 +324,7 @@ class Store:
                 "members": [registrant],
                 "link": link,
                 "formed_on": timeutil.today(now_dt),
-                "calibrate": {"points": max(0, int(points)), "date": timeutil.today(now_dt)},
+                "calibrate": {"points": max(0, int(points)), "at": now_dt.isoformat(timespec="seconds")},
                 "captain_qq": None,
                 "server_team_id": None,
                 "opted_out": [],
@@ -378,10 +390,11 @@ class Store:
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def calibrate(self, team_id: str, points: int) -> dict[str, Any]:
+        """把小队积分同步为活动页上的数字；此后记录到的签到在此基础上累加。"""
         with self._locked():
             return self.update_team(
                 team_id,
-                calibrate={"points": max(0, int(points)), "date": timeutil.today(self._clock())},
+                calibrate={"points": max(0, int(points)), "at": self._clock().isoformat(timespec="seconds")},
             )
 
     # ---- 每日状态 ----
@@ -444,16 +457,21 @@ class Store:
         return sum(self.member_checkin_days(team_id).values())
 
     def manual_points(self, team: dict[str, Any]) -> int:
-        """手动模式下的小队积分：校准值 + 校准后记录到的签到人次。"""
+        """手动模式下的小队积分：同步值 + 同步之后记录到的签到人次。
+
+        同步时活动页的总分已经包含此前领到的积分，所以只累加同步时刻之后的标记。
+        """
         with self._locked():
             if team["team_id"] not in self.state["teams"]:
                 return 0
             calibrate = team.get("calibrate") or {}
-            base = int(calibrate.get("points") or 0)
-            since = calibrate.get("date") or ""
-            total = base
+            total = int(calibrate.get("points") or 0)
+            since = str(calibrate.get("at") or "")
+            since_day = since[:10]
             for day, teams in self.state["days"].items():
-                if since and day < since:
+                if day < since_day:
                     continue
-                total += len(teams.get(team["team_id"], {}).get("done", {}))
+                for entry in teams.get(team["team_id"], {}).get("done", {}).values():
+                    if day > since_day or str((entry or {}).get("at") or "") >= since:
+                        total += 1
             return total

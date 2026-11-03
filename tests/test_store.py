@@ -85,15 +85,45 @@ def test_last_member_cannot_leave(tmp_path):
 
 
 def test_manual_points_and_calibration(tmp_path):
-    store, _ = make_store(tmp_path)
+    store, clock = make_store(tmp_path)
     team = create(store)
     store.join_team(team["team_id"], "1002")
     store.mark_done(team["team_id"], "1001")
     store.mark_done(team["team_id"], "1002")
     assert store.manual_points(store.get_team(team["team_id"])) == 2
 
+    # 同步值已经包含此前的签到，只累加同步之后的标记。
+    clock.value = datetime(2026, 11, 2, 11, 0, tzinfo=TZ)
     store.calibrate(team["team_id"], 40)
+    assert store.manual_points(store.get_team(team["team_id"])) == 40
+    clock.value = datetime(2026, 11, 2, 12, 0, tzinfo=TZ)
+    store.unmark_done(team["team_id"], "1002")
+    store.mark_done(team["team_id"], "1002")
+    assert store.manual_points(store.get_team(team["team_id"])) == 41
+    clock.value = datetime(2026, 11, 3, 9, 0, tzinfo=TZ)
+    store.mark_done(team["team_id"], "1001")
     assert store.manual_points(store.get_team(team["team_id"])) == 42
+
+
+def test_legacy_date_calibration_is_migrated(tmp_path):
+    store, clock = make_store(tmp_path)
+    team = create(store)
+    store.mark_done(team["team_id"], "1001")
+    state = json.loads(store.state_path.read_text(encoding="utf-8"))
+    state["teams"][team["team_id"]]["calibrate"] = {"points": 3, "date": "2026-11-02"}
+    store.state_path.write_text(json.dumps(state), encoding="utf-8")
+    restored = Store(tmp_path, clock=clock)
+    saved = restored.get_team(team["team_id"])
+    assert saved["calibrate"] == {"points": 3, "at": "2026-11-02T00:00:00+08:00"}
+    assert restored.manual_points(saved) == 4
+
+
+def test_card_theme_setting(tmp_path):
+    store, _ = make_store(tmp_path)
+    assert store.settings_snapshot()["card_theme"] == "light"
+    assert store.update_settings({"card_theme": "dark"})["card_theme"] == "dark"
+    with pytest.raises(SettingsError):
+        store.update_settings({"card_theme": "sky"})
 
 
 def test_unmark_only_removes_manual_marks(tmp_path):
@@ -179,7 +209,7 @@ def test_one_qq_cannot_join_teams_in_different_groups(tmp_path):
 def test_manual_points_include_previous_days(tmp_path):
     store, _ = make_store(tmp_path)
     team = create(store)
-    store.update_team(team["team_id"], calibrate={"points": 0, "date": "2026-11-01"})
+    store.update_team(team["team_id"], calibrate={"points": 0, "at": "2026-10-31T23:00:00+08:00"})
     store.state["days"]["2026-11-01"] = {
         team["team_id"]: {"done": {"1001": {"source": "manual"}}, "all_done_sent": False}
     }
@@ -288,9 +318,10 @@ def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
     store.mark_done(team_id, "1002", "auto")
     clock.value = datetime(2026, 11, 3, 10, 0, tzinfo=TZ)
     store.mark_done(team_id, "1001")
+    clock.value = datetime(2026, 11, 3, 10, 1, tzinfo=TZ)
     store.calibrate(team_id, 100)
     assert store.monthly_checkins(team_id) == 3
-    assert store.manual_points(store.get_team(team_id)) == 101
+    assert store.manual_points(store.get_team(team_id)) == 100
     store.state["days"]["2026-10-31"] = {team_id: {"done": {"1001": {}}}}
     store.state["days"]["2026-12-01"] = {team_id: {"done": {"1001": {}}}}
     store.state["days"]["2026-11-01"] = {"other-team": {"done": {"2001": {}}}}

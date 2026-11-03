@@ -15,6 +15,7 @@ const state = {
   draft: null,
   search: "",
   confirming: null,
+  syncing: null,
   times: [],
   panelTheme: "auto",
   schemeSaving: false,
@@ -328,6 +329,23 @@ function teamActions(team) {
   return `<button class="btn btn-danger-quiet" type="button" data-action="delete" data-team="${esc(team.team_id)}">删除小队</button>`;
 }
 
+function syncNote(team) {
+  const at = team.synced?.at ? zonedParts(new Date(team.synced.at)) : null;
+  if (!at) return "小队积分（手动记录）";
+  return `手动记录：${shortDate(at.date)} ${at.time} 记为 <span class="num">${team.synced.points}</span> 分，此后每次签到 +1`;
+}
+
+function syncForm(team) {
+  if (state.syncing !== team.team_id) return "";
+  return `<form class="sync-form" data-team="${esc(team.team_id)}" novalidate>
+    <label class="field"><span>活动页上的小队总积分</span>
+      <input type="number" min="0" max="10000" step="1" required value="${team.points}" id="sync-input" /></label>
+    <button class="btn btn-primary" type="submit">保存</button>
+    <button class="btn btn-quiet" type="button" data-action="cancel-sync">取消</button>
+    <small class="sync-hint">保存后从此刻起重新累加签到；之前标记的已签不再重复计分。</small>
+  </form>`;
+}
+
 function renderTeam(team) {
   const tierNote = team.tiers_reached.length
     ? `<p class="tier-reminder">已达 <span class="num">${Math.max(...team.tiers_reached)}</span> 分档，记得在活动页领取档位礼包</p>`
@@ -347,7 +365,10 @@ function renderTeam(team) {
         <ul class="roster">${team.members.map(memberRow).join("")}</ul>
       </div>
       <div class="progress-block">
-        <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span><span class="points-note">小队积分（手动记录）</span></div>
+        <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>
+          <span class="points-note">${syncNote(team)}</span>
+          ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}">同步积分</button>`}</div>
+        ${syncForm(team)}
         ${progress}
         ${progressCaption(team)}
         ${tierNote}
@@ -570,6 +591,7 @@ function fillSettings() {
   $("flow-team-info").value = settings.flow_team_info ?? "";
   $("flow-team-points").value = settings.flow_team_points ?? "";
   $("flow-quota").value = settings.flow_quota ?? "";
+  $("card-theme").value = settings.card_theme || "light";
   $("settings-error").textContent = "";
 }
 
@@ -584,6 +606,7 @@ async function saveSettings(event) {
     flow_team_info: Number($("flow-team-info").value),
     flow_team_points: Number($("flow-team-points").value),
     flow_quota: Number($("flow-quota").value),
+    card_theme: $("card-theme").value,
   };
   const button = $("settings-save");
   button.disabled = true;
@@ -688,6 +711,13 @@ document.addEventListener("click", async (event) => {
     } catch (error) {
       showToast(error.message || "删除失败", "bad");
     }
+  } else if (action === "sync") {
+    state.syncing = target.dataset.team;
+    renderTeams();
+    $("sync-input")?.select();
+  } else if (action === "cancel-sync") {
+    state.syncing = null;
+    renderTeams();
   } else if (action === "unbind") {
     state.confirming = `unbind:${target.dataset.platform}/${target.dataset.gid}`;
     renderBindingTable();
@@ -761,6 +791,26 @@ $("time-add").addEventListener("click", () => {
 });
 
 $("settings-form").addEventListener("submit", saveSettings);
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest(".sync-form");
+  if (!form) return;
+  event.preventDefault();
+  const value = Number($("sync-input").value);
+  if (!Number.isInteger(value) || value < 0 || value > 10000) {
+    showToast("积分必须是 0 到 10000 的整数", "bad");
+    return;
+  }
+  try {
+    await bridge.apiPost(`panel/teams/${form.dataset.team}/points`, { points: value });
+    state.syncing = null;
+    await loadOverview();
+    renderAll();
+    showToast(`小队积分已同步为 ${value} 分`);
+  } catch (error) {
+    showToast(error.message || "同步失败", "bad");
+  }
+});
 $("banner-retry").addEventListener("click", load);
 
 document.querySelector(".tabs").addEventListener("click", (event) => {
