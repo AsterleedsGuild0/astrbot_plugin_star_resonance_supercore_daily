@@ -442,6 +442,7 @@ class Store:
             if previous_gifts.get(member_id, {}).get("month") == month
             else {
                 "status": "unopened" if now_dt.day < 8 else "unknown",
+                "checkin": "unknown",
                 "checked_at": None,
                 "month": month,
                 "rewards": {
@@ -505,8 +506,24 @@ class Store:
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
+    def clear_owner_observations(self, team_id: str, owner_qq: str) -> None:
+        """Forget current personal quotas on revocation; retain verified history."""
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                return
+            states = copy.deepcopy(current.get("gift_states", {}))
+            changed = False
+            for member_id, member in current.get("activity_members", {}).items():
+                if member["uid"] == owner_qq and member_id in states:
+                    states.pop(member_id)
+                    changed = True
+            if changed:
+                self.update_team(team_id, gift_states=states)
+
     def mark_credential_invalid(self, team_id: str, owner_qq: str) -> None:
         with self._locked():
+            self.clear_owner_observations(team_id, owner_qq)
             current = self.state["teams"].get(team_id)
             if current is None:
                 return
@@ -612,11 +629,40 @@ class Store:
         with self._locked():
             return copy.deepcopy(self._day_bucket(team_id, day))
 
+    def record_activity_observations(self, team_id: str, states: dict) -> dict:
+        """Persist current quotas and verified daily observations by activity ID."""
+        with self._locked():
+            team = self.state["teams"].get(team_id)
+            if team is None or team.get("server_team_id") is None:
+                raise TeamError("服务器小队不存在")
+            day = timeutil.today(self._clock())
+            previous_days = copy.deepcopy(self.state["days"])
+            verified = self._day_bucket(team_id, day).setdefault("verified", {})
+            for member_id, state in states.items():
+                if (
+                    member_id in team.get("activity_members", {})
+                    and str(state.get("checked_at", ""))[:10] == day
+                    and state.get("checkin") in ("done", "pending")
+                ):
+                    verified[member_id] = {
+                        "status": state["checkin"],
+                        "at": state["checked_at"],
+                    }
+            updated = {**team, "gift_states": copy.deepcopy(states)}
+            try:
+                self._replace_team(team_id, updated)
+            except OSError:
+                self.state["days"] = previous_days
+                raise
+            return {"team_id": team_id, **copy.deepcopy(updated)}
+
     def mark_done(self, team_id: str, qq: str, source: str = "manual") -> None:
         with self._locked():
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
+            if team.get("server_team_id") is not None:
+                raise TeamError("服务器签到状态只能通过活动查询更新")
             bucket = self._day_bucket(team_id)
             bucket["done"][qq] = {
                 "source": source,
@@ -626,6 +672,9 @@ class Store:
 
     def unmark_done(self, team_id: str, qq: str) -> bool:
         with self._locked():
+            team = self.state["teams"].get(team_id)
+            if team and team.get("server_team_id") is not None:
+                return False
             bucket = self._day_bucket(team_id)
             entry = bucket["done"].get(qq)
             if not entry or entry.get("source") != "manual":
@@ -648,15 +697,19 @@ class Store:
             self._save_state()
 
     def member_checkin_days(self, team_id: str) -> dict[str, int]:
-        """本月每个 QQ 在该小队的签到天数，含已退出的队员；不受积分校准影响。"""
+        """Count verified activity IDs for server teams; QQ manual days otherwise."""
         with self._locked():
             month = self.state["month"]
             days: dict[str, int] = {}
+            server = self.state["teams"].get(team_id, {}).get("server_team_id") is not None
             for day, teams in self.state["days"].items():
                 if not day.startswith(f"{month}-"):
                     continue
-                for qq in teams.get(team_id, {}).get("done", {}):
-                    days[qq] = days.get(qq, 0) + 1
+                bucket = teams.get(team_id, {})
+                entries = bucket.get("verified" if server else "done", {})
+                for member_id, entry in entries.items():
+                    if not server or entry.get("status") == "done":
+                        days[member_id] = days.get(member_id, 0) + 1
             return days
 
     def monthly_checkins(self, team_id: str) -> int:

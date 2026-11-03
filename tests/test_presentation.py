@@ -1,13 +1,15 @@
 import asyncio
 import base64
 import io
+import re
 import socket
 from pathlib import Path
 
 import pytest
 from PIL import Image
+from jinja2.sandbox import SandboxedEnvironment
 
-from core import avatars, rewards
+from core import avatars, cards, rewards
 
 
 def image_bytes(fmt="PNG", size=(16, 16)):
@@ -211,22 +213,117 @@ def test_rewards_are_official_static_assets_and_not_claim_states():
     )
 
 
-def test_reward_groups_preserve_thresholds_quantities_and_progress():
-    tiers = rewards.tier_metadata(125, embedded=True)
-    groups = rewards.group_tiers(tiers)
-    assert [group["name"] for group in groups] == [
-        "超元气甜品",
-        "染色材料盒",
-        "绑定蔷薇宝石",
+@pytest.mark.parametrize(
+    ("points", "fills"),
+    [
+        (0, [0, 0, 0, 0, 0]),
+        (5, [0.5, 0, 0, 0, 0]),
+        (30, [1, 0.5, 0, 0, 0]),
+        (75, [1, 1, 0.5, 0, 0]),
+        (125, [1, 1, 1, 0.25, 0]),
+        (250, [1, 1, 1, 1, 0.5]),
+        (300, [1, 1, 1, 1, 1]),
+        (400, [1, 1, 1, 1, 1]),
+    ],
+)
+def test_milestone_progress_uses_current_threshold_interval(points, fills):
+    assert [tier["fill"] for tier in rewards.tier_metadata(points)] == fills
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("congrats", [False, True])
+def test_cards_render_flat_milestones_without_personal_claim_details(theme, congrats):
+    member = {
+        "label": "活动<昵称>",
+        "group_label": "群内<昵称>",
+        "mapped": True,
+        "number": 1,
+        "leader": True,
+        "points": 31,
+        "initial": "活",
+        "group_initial": "群",
+        "group_avatar_data": "data:image/jpeg;base64,YQ==",
+        "activity_avatar_data": "data:image/jpeg;base64,Yg==",
+        "done": True,
+        "checkin_status": "done",
+        "days": 3,
+        "gift_label": "CLAIM_DETAIL_SENTINEL",
+        "claim_note": "CLAIM_NOTE_SENTINEL",
+    }
+    data = {
+        "team_name": "示例小队",
+        "date_label": "11月8日",
+        "day_index": 8,
+        "done": 1,
+        "total": 1,
+        "roster_title": "队员",
+        "members": [member],
+        "server_mode": True,
+        "points": 125,
+        "caption": "积分说明",
+        "projection": "",
+        "source_note": "服务器",
+        "monthly_checkins": 3,
+        "top_tier": 100,
+        "tiers": rewards.tier_metadata(125, embedded=True),
+        "unknown_rewards": [{"label": "未知<队员>", "items": "成行礼"}],
+        "notes": ["GENERIC_CLAIM_ADVICE_SENTINEL"],
+    }
+    templates = cards.CONGRATS_TEMPLATES if congrats else cards.STATUS_TEMPLATES
+    html = SandboxedEnvironment().from_string(templates[theme]).render(**data)
+    body = html.split("<body>", 1)[1]
+    rows = re.findall(r'<li class="milestone is-([^"]+)"[^>]*>(.*?)</li>', body, re.S)
+    assert [state for state, _ in rows] == [
+        "reached",
+        "reached",
+        "reached",
+        "current",
+        "locked",
     ]
-    assert [
-        (tier["value"], tier["quantity"], tier["state"], tier["fill"])
-        for tier in groups[2]["tiers"]
-    ] == [
-        (100, 150, "reached", 1),
-        (200, 200, "current", 0.25),
-        (300, 250, "locked", 0.0),
-    ]
+    for (_, row), tier in zip(rows, data["tiers"]):
+        assert row.count("<img ") == 1
+        assert tier["name"] in row
+        assert f"× {tier['quantity']}" in row
+        assert f"{tier['value']} 分" in row
+    assert (
+        body.index('class="roster')
+        < body.index('class="points"')
+        < body.index('class="milestones"')
+    )
+    assert "CLAIM_DETAIL_SENTINEL" not in body
+    assert "CLAIM_NOTE_SENTINEL" not in body
+    assert "GENERIC_CLAIM_ADVICE_SENTINEL" not in body
+    assert 'class="claim-table"' not in body
+    assert "未知&lt;队员&gt;（成行礼）" in body and "未知<队员>" not in body
+    assert "群内&lt;昵称&gt;" in body and "活动&lt;昵称&gt;" in body
+    assert body.index('class="avatar group-avatar"') < body.index(
+        'class="avatar activity-avatar"'
+    )
+    assert ('class="daily-status is-done"' in body) is not congrats
+    assert ('class="member-days">3</span>' in body) is congrats
+
+
+@pytest.mark.parametrize("status", ["done", "pending", "unknown"])
+def test_status_badge_uses_authoritative_state_even_when_reminders_disabled(status):
+    member = {
+        "label": "活动成员",
+        "mapped": False,
+        "number": 1,
+        "points": 30,
+        "initial": "活",
+        "done": status == "done",
+        "checkin_status": status,
+        "reminder_enabled": False,
+    }
+    body = (
+        SandboxedEnvironment()
+        .from_string(cards.STATUS_TEMPLATES["light"])
+        .render(members=[member], server_mode=True, tiers=[], unknown_rewards=[])
+        .split("<body>", 1)[1]
+    )
+    assert f'class="daily-status is-{status}"' in body
+    assert 'class="personal-points"' in body
+    assert 'class="unmapped"' in body
 
 
 def test_avatar_deadline_cancels_pending_downloads(monkeypatch):

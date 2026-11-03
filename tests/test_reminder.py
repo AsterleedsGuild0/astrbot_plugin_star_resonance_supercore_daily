@@ -67,10 +67,6 @@ def test_member_rows_merge_manual_and_server():
     assert rows[1]["source_label"] == "自动"
 
 
-def test_tier_hint_only_after_crossing():
-    assert reminder.tier_hint(9) is None
-    assert reminder.tier_hint(10) == "已达到 10 分档，记得在活动页领取档位礼包"
-    assert reminder.tier_hint(120).startswith("已达到 100 分档")
 
 
 def test_tiers_reached():
@@ -78,10 +74,6 @@ def test_tiers_reached():
     assert reminder.tiers_reached(60) == [10, 50]
 
 
-def test_all_done_text():
-    text = reminder.all_done_text("测试小队", 3, 5)
-    assert "全员已签到" in text
-    assert "3 人次" in text
 
 
 def test_status_card_keeps_strings_literal_and_escaped():
@@ -111,24 +103,17 @@ def test_status_card_projects_full_attendance_only_during_activity():
 
 
 def test_tier_tiles_match_panel_states():
-    assert [(t["state"], t["note"]) for t in reminder.tier_tiles(12)] == [
-        ("reached", "已达成"), ("current", "12/50"), ("locked", "差 88"), ("locked", "差 188"), ("locked", "差 288"),
+    assert [t["state"] for t in reminder.tier_tiles(12)] == [
+        "reached",
+        "current",
+        "locked",
+        "locked",
+        "locked",
     ]
     assert reminder.tier_tiles(12)[1]["fill"] == 0.05
     assert all(t["state"] == "reached" for t in reminder.tier_tiles(300))
 
 
-def test_card_theme_selects_template_and_defaults_to_light():
-    light, _ = status_card(settings={**WINDOW})
-    dark, _ = status_card(settings={**WINDOW, "card_theme": "dark"})
-    assert light is not dark
-    assert "#1441a3" in light and "#0a0d16" in dark
-    assert status_card(settings={"card_theme": "bogus"})[0] is light
-
-
-def test_sync_note_states_basis():
-    note = reminder.sync_note({"calibrate": {"points": 5, "at": "2026-11-03T10:05:00+08:00"}})
-    assert note == "手动记录：11月3日 10:05 记为 5 分，此后每次签到 +1"
 
 
 def test_status_card_member_label_precedence():
@@ -211,14 +196,19 @@ def server_team():
             },
         },
         gift_states={
-            "captain": {"status": "claimed", "rewards": {"10": "claimed"}},
+            "captain": {
+                "status": "claimed",
+                "rewards": {"10": "claimed"},
+                "checkin": "pending",
+                "checked_at": "2026-11-08T09:00:00+08:00",
+            },
             "guest": {"status": "unknown", "rewards": {}},
         },
     )
 
 
 def test_server_roster_preserves_ids_points_and_all_members():
-    rows = reminder.member_rows(server_team(), {})
+    rows = reminder.member_rows(server_team(), {}, today="2026-11-08")
     assert [(row["number"], row["member_id"], row["points"]) for row in rows] == [
         (1, "captain", 31),
         (2, "guest", 7),
@@ -232,11 +222,13 @@ def test_server_roster_preserves_ids_points_and_all_members():
     assert rows[1]["gift_status"] == "unknown"
 
 
-def test_server_card_distinguishes_identity_claims_and_manual_markers():
+def test_server_card_keeps_identities_without_personal_claim_details():
     roster = server_team()
     template, data = status_card(
         team=roster,
-        rows=reminder.member_rows(roster, {"1002": {"source": "manual"}}),
+        rows=reminder.member_rows(
+            roster, {"1002": {"source": "manual"}}, today="2026-11-08"
+        ),
         member_labels={"1002": "群中小岚"},
         points=51,
     )
@@ -244,26 +236,21 @@ def test_server_card_distinguishes_identity_claims_and_manual_markers():
     assert data["members"][0]["label"] == "青岚"
     assert data["members"][0]["group_label"] == "群中小岚"
     assert data["members"][0]["points"] == 31
-    assert data["members"][0]["claim_note"].startswith("本人已领取 10 分档")
-    assert data["members"][1]["claim_note"] == "本人领取状态未知"
+    assert data["members"][0]["done"] is False
+    assert data["members"][0]["checkin_status"] == "pending"
+    assert re.findall(r"\d+", data["unknown_rewards"][0]["items"]) == [
+        "50",
+        "100",
+        "200",
+        "300",
+    ]
     html = render(template, data)
-    for text in (
-        "队长",
-        'class="crown"',
-        "未对应",
-        "31 分",
-        "活动服务器",
-        "11月08日 09:00",
-        "今日手动已签",
-        "本人领取状态未知",
-        "成行礼 · 已领取",
-    ):
-        assert text in html
     visible = re.sub(
         r"<[^>]*>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)
     )
-    assert "群中小岚" in visible and "青岚" not in visible
-    assert "浮光" in visible and "群成员" in visible
+    assert "群中小岚" in visible and "青岚" in visible
+    assert "浮光" in visible
+    assert "已领取" not in visible
     assert "1002" not in visible and "1003" not in visible
     assert "https://" not in html
     assert "data:image/jpeg;base64," in html
@@ -284,4 +271,52 @@ def test_manual_names_never_fall_back_to_qq():
 def test_server_card_preserves_last_sync_stamp():
     roster = server_team()
     assert "11月08日 09:00" in reminder.sync_note(roster)
-    assert "不影响服务器积分" in reminder.sync_note(roster)
+
+
+def test_server_daily_status_ignores_manual_marks_and_other_members():
+    roster = server_team()
+    roster["gift_states"]["captain"]["checkin"] = "done"
+    roster["gift_states"]["guest"] = {
+        "checkin": "pending",
+        "checked_at": "2026-11-08T09:00:00+08:00",
+    }
+    rows = reminder.member_rows(
+        roster,
+        {"1003": {"source": "manual"}},
+        today="2026-11-08",
+    )
+    assert {row["member_id"]: (row["checkin_status"], row["done"]) for row in rows} == {
+        "captain": ("done", True),
+        "guest": ("pending", False),
+        "opted": ("unknown", False),
+    }
+    assert reminder.pending_members(rows) == []
+
+
+def test_yesterdays_daily_status_never_becomes_today_done_or_pending():
+    roster = server_team()
+    for previous in ("done", "pending", "unknown"):
+        roster["gift_states"]["captain"]["checkin"] = previous
+        rows = reminder.member_rows(
+            roster, {"1002": {"source": "manual"}}, today="2026-11-09"
+        )
+        assert rows[0]["checkin_status"] == "unknown"
+        assert rows[0]["done"] is False
+        assert reminder.pending_members(rows) == []
+
+
+def test_server_congrats_history_uses_activity_identity_not_reminder_qq():
+    _, data = reminder.compose_congrats_card(
+        team=server_team(),
+        today="2026-11-30",
+        points=100,
+        member_days={"captain": 12, "guest": 4, "former-member": 2},
+        member_labels={"1002": "示例群名"},
+        settings=WINDOW,
+    )
+    assert {member["member_id"]: member["days"] for member in data["members"]} == {
+        "captain": 12,
+        "guest": 4,
+        "opted": 0,
+    }
+    assert data["monthly_checkins"] == 18

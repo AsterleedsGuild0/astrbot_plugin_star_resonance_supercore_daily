@@ -135,21 +135,22 @@ body {
 .points-unit { font-size: 22px; color: var(--ink-2); }
 .points-note { margin-left: auto; font-size: 19px; color: var(--ink-3); }
 .headline { font-size: 23px; font-weight: 600; line-height: 1.45; color: var(--ink); }
-.reward-groups { list-style: none; margin-top: 20px; }
-.reward-group { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 20px; align-items: center; padding: 20px 0; border-top: 1px solid var(--line); }
-.reward-well { display: flex; align-items: center; justify-content: center; min-height: 112px; padding: 8px; background: #f6efe2; border-radius: var(--radius); }
-.reward-art { display: block; width: 96px; height: auto; mix-blend-mode: multiply; }
-.reward-name { font-size: 22px; font-weight: 600; line-height: 1.4; }
-.tiers { list-style: none; margin-top: 8px; }
-.tier { position: relative; display: grid; grid-template-columns: 76px 72px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 8px 0 12px; font-variant-numeric: tabular-nums; }
-.tier-value { font-size: 19px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
-.tier-note { font-size: 18px; color: var(--ink-3); text-align: right; white-space: nowrap; }
-.reward-quantity { font-size: 19px; color: var(--ink-2); white-space: nowrap; }
-.tier-progress { position: absolute; bottom: 2px; left: 0; right: 0; height: 3px; background: var(--surface-2); }
-.tier-progress span { display: block; height: 100%; width: calc(var(--fill) * 100%); background: var(--accent); }
-.tier.is-reached .tier-note { color: var(--signed); }
-.tier.is-reached .tier-progress span { background: var(--num); }
-.tier.is-current .tier-note { color: var(--accent); }
+.milestones { list-style: none; margin-top: 12px; padding-left: 20px; }
+.milestone { position: relative; display: grid; grid-template-columns: 88px minmax(0, 1fr) 84px; gap: 16px; align-items: center; height: 112px; padding-left: 24px; }
+.milestone-axis { position: absolute; left: 0; top: -50%; width: 3px; height: 100%; background: var(--line); }
+.milestone:first-child .milestone-axis { top: 0; height: 50%; }
+.milestone-axis::before { content: ""; display: block; width: 100%; height: calc(var(--fill) * 100%); background: var(--accent); }
+.milestone-axis::after { content: ""; position: absolute; left: -4px; bottom: -5px; width: 11px; height: 11px; border: 2px solid var(--ink-3); border-radius: 50%; background: var(--card); }
+.milestone.is-reached .milestone-axis::after { background: var(--accent); border-color: var(--accent); }
+.reward-well { display: flex; align-items: center; justify-content: center; height: 80px; padding: 4px; background: #f6efe2; border-radius: var(--radius); }
+.reward-art { display: block; width: 80px; height: auto; mix-blend-mode: multiply; }
+.reward-name { font-size: 21px; font-weight: 600; line-height: 1.4; }
+.tier-value { font-size: 21px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.tier-note { display: block; margin-top: 4px; font-size: 17px; color: var(--ink-3); white-space: nowrap; }
+.tier-summary { text-align: right; }
+.reward-quantity { display: block; margin-top: 4px; font-size: 19px; color: var(--ink-2); white-space: nowrap; }
+.milestone.is-reached .tier-note { color: var(--signed); }
+.milestone.is-current .tier-note { color: var(--accent); }
 .caption { margin-top: 12px; font-size: 21px; line-height: 1.45; color: var(--ink-2); }
 .caption + .caption { margin-top: 2px; }
 .note { margin-top: 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--gold-soft); font-size: 20px; line-height: 1.45; color: var(--gold-ink); }
@@ -174,10 +175,11 @@ body {
 .personal-points { grid-column: 3; grid-row: 1 / 3; align-self: start; text-align: right; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .personal-points small { display: block; margin-top: 4px; font-size: 16px; font-weight: 400; color: var(--ink-3); }
 .server-roster .member-state { grid-column: 2; font-size: 18px; }
-.member-detail { grid-column: 2 / -1; margin-top: 8px; font-size: 17px; line-height: 1.6; color: var(--ink-2); overflow-wrap: anywhere; }
-.member-detail span { display: block; }
+.daily-status { display: inline-block; margin-left: 8px; font-size: 18px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
+.daily-status.is-done { color: var(--signed); }
+.daily-status.is-pending { color: var(--warn); }
+.unknown-rewards { margin-top: 16px; font-size: 17px; line-height: 1.5; color: var(--ink-3); overflow-wrap: anywhere; }
 .unmapped { margin-left: 8px; font-size: 17px; font-weight: 400; color: var(--warn); white-space: nowrap; }
-.reward-disclaimer { margin-top: 12px; font-size: 17px; line-height: 1.5; color: var(--ink-3); }
 """
 
 _EMBLEM = (
@@ -190,18 +192,20 @@ _CHECK = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'
 _RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>'
 
 _TIERS = """
-  <ol class="reward-groups">
-  {% for group in reward_groups %}
-    <li class="reward-group">
-      <div class="reward-well"><img class="reward-art" src="{{ group.image|e }}" alt=""></div>
-      <div><h3 class="reward-name">{{ group.name|e }}</h3>
-        <ol class="tiers">
-        {% for tier in group.tiers %}<li class="tier is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}"><span class="tier-value">{{ tier.value|e }} 分</span><span class="reward-quantity">× {{ tier.quantity|e }}</span><span class="tier-note">{{ tier.note|e }}</span><span class="tier-progress" aria-hidden="true"><span></span></span></li>{% endfor %}
-        </ol>
-      </div>
+  <ol class="milestones">
+  {% for tier in tiers %}
+    <li class="milestone is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}">
+      <span class="milestone-axis" aria-hidden="true"></span>
+      <div class="reward-well"><img class="reward-art" src="{{ tier.image|e }}" alt=""></div>
+      <div><h3 class="reward-name">{{ tier.name|e }}</h3><span class="reward-quantity">× {{ tier.quantity|e }}</span></div>
+      <div class="tier-summary"><span class="tier-value">{{ tier.value|e }} 分</span><span class="tier-note">{{ tier.note|e }}</span></div>
     </li>
   {% endfor %}
-  </ol><p class="reward-disclaimer">积分达成不等于本人已领取，礼包需在活动页领取。</p>"""
+  </ol>
+  {% if server_mode and unknown_rewards %}
+  <p class="unknown-rewards">状态未知：{% for reward in unknown_rewards %}{{ reward.label|e }}（{{ reward["items"]|e }}）{% if not loop.last %}；{% endif %}{% endfor %}</p>
+  {% endif %}
+"""
 
 _IDENTITY = """
       <span class="identity-avatar">
@@ -213,7 +217,7 @@ _IDENTITY = """
         <span class="avatar">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
         {% endif %}
       </span>
-      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}</span>
+      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}{% if show_daily|default(false) %}<span class="daily-status is-{{ member.checkin_status|default('unknown')|e }}">{% if member.checkin_status == 'done' %}已签{% elif member.checkin_status == 'pending' %}未签{% else %}未知{% endif %}</span>{% endif %}</span>
       <span class="personal-points">{% if member.points is not none %}{{ member.points|e }} 分{% else %}未知{% endif %}<small>累计积分</small></span>
 """
 
@@ -236,19 +240,19 @@ def _head(theme: str) -> str:
 _STATUS_BODY = (
     """
   <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 成行第 {{ day_index|e }} 天</p></div>
-  <div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">{% if server_mode %}今日手动已签{% else %}今日已签{% endif %}</span></div>
+  <div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">今日已签</span></div>
 </header>
 <section class="section">
   <h2 class="section-title">{{ roster_title|e }}</h2>
   <ul class="roster{% if server_mode %} server-roster{% endif %}">
+  {% set show_daily = true %}
   {% for member in members %}
-    <li class="member {% if member.done %}is-signed{% else %}is-pending{% endif %}">
+    <li class="member {% if member.done %}is-signed{% elif not server_mode or member.checkin_status == 'pending' %}is-pending{% endif %}">
       {% if server_mode %}
 """
     + _IDENTITY
     + """
-      <span class="member-state">{% if not member.reminder_enabled %}不提醒{% elif member.done %}已标记{% else %}待标记{% endif %}</span>
-      <div class="member-detail"><span>成行礼 · {{ member.gift_label|e }}</span><span>{{ member.claim_note|e }}</span></div>
+      <span class="member-state">{% if member.mapped %}活动昵称：{{ member.label|e }}{% endif %}</span>
       {% else %}
       <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
@@ -266,12 +270,14 @@ _STATUS_BODY = (
 </section>
 <section class="section">
   <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">小队积分</span></div>
+  <p class="caption">{{ caption|e }}</p>
+  {% if projection %}<p class="caption">{{ projection|e }}</p>{% endif %}
+</section>
+<section class="section">
+  <h2 class="section-title">活动奖品</h2>
 """
     + _TIERS
     + """
-  <p class="caption">{{ caption|e }}</p>
-  {% if projection %}<p class="caption">{{ projection|e }}</p>{% endif %}
-  {% for note in notes %}<p class="note">{{ note|e }}</p>{% endfor %}
 </section>
 <footer class="foot">星痕共鸣 · 集结助力<br>{{ source_note|e }}</footer>
 </main></body></html>"""
@@ -280,16 +286,10 @@ _STATUS_BODY = (
 _CONGRATS_BODY = (
     """
   <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 本月集结助力收官</p></div>
-  <div class="today"><span class="today-num">{{ points|e }}</span><span class="today-label">最终积分</span></div>
+  <div class="today"><span class="today-num">{{ monthly_checkins|e }}</span><span class="today-label">{% if server_mode %}本月已核实签到{% else %}本月签到人次{% endif %}</span></div>
 </header>
 <section class="section">
-  <p class="headline">达到 {{ top_tier|e }} 分档 · 本月签到 {{ monthly_checkins|e }} 人次</p>
-"""
-    + _TIERS
-    + """
-</section>
-<section class="section">
-  <h2 class="section-title">本月每人手动签到天数</h2>
+  <h2 class="section-title">{% if server_mode %}本月已核实签到{% else %}本月签到天数{% endif %}</h2>
   <ul class="roster{% if server_mode %} server-roster{% endif %}">
   {% for member in members %}
     <li class="member">
@@ -301,12 +301,20 @@ _CONGRATS_BODY = (
       <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
       {% endif %}
-      <span class="member-state"><span class="member-days">{{ member.days|e }}</span> 天</span>
-      {% if server_mode %}<div class="member-detail"><span>成行礼 · {{ member.gift_label|e }}</span><span>{{ member.claim_note|e }}</span></div>{% endif %}
+      <span class="member-state">{% if server_mode %}{% if member.mapped %}{{ member.label|e }} · {% endif %}已核实 {% endif %}<span class="member-days">{{ member.days|e }}</span> 天</span>
     </li>
   {% endfor %}
   </ul>
-  <p class="note">档位礼包需要每名队员在活动页手动领取，领取资格仅限活动期间有效。</p>
+</section>
+<section class="section">
+  <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">最终小队积分</span></div>
+  <p class="caption">达到 {{ top_tier|e }} 分档 · {% if server_mode %}本月已核实签到{% else %}本月签到{% endif %} {{ monthly_checkins|e }} 人次</p>
+</section>
+<section class="section">
+  <h2 class="section-title">活动奖品</h2>
+"""
+    + _TIERS
+    + """
 </section>
 <footer class="foot">星痕共鸣 · 集结助力<br>{{ source_note|e }}</footer>
 </main></body></html>"""

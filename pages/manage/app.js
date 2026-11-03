@@ -1,7 +1,6 @@
 const bridge = window.AstrBotPluginPage;
 
 const TIERS = [10, 50, 100, 200, 300];
-const SCALE_STOPS = [0, ...TIERS];
 const TZ = "Asia/Shanghai";
 const root = document.documentElement;
 // index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；偏好为“跟随”时以宿主为准。
@@ -212,15 +211,6 @@ function renderHeader() {
 
 /* ------------------------------------------------------------------ 小队 */
 
-function scalePosition(value) {
-  if (value >= SCALE_STOPS[SCALE_STOPS.length - 1]) return 1;
-  for (let i = 0; i < SCALE_STOPS.length - 1; i += 1) {
-    const low = SCALE_STOPS[i];
-    const high = SCALE_STOPS[i + 1];
-    if (value <= high) return (i + (Math.max(0, value) - low) / (high - low)) / (SCALE_STOPS.length - 1);
-  }
-  return 1;
-}
 
 function projection(team) {
   const pending = team.member_count - team.done_today;
@@ -240,73 +230,34 @@ function progressCaption(team) {
   return `<p class="progress-caption">${lines.join('<span class="sep" aria-hidden="true">·</span>')}</p>`;
 }
 
-const NARROW = window.matchMedia("(max-width: 560px)");
-
-function renderScale(team) {
-  // 窄屏用更窄的 viewBox，让刻度文字保持可读。
-  const width = NARROW.matches ? 340 : 600;
-  const divisions = NARROW.matches ? 2 : 5;
-  const pad = 14;
-  const span = width - pad * 2;
-  const x = (value) => pad + scalePosition(value) * span;
-  const minor = [];
-  for (let i = 0; i < SCALE_STOPS.length - 1; i += 1) {
-    for (let k = 1; k < divisions; k += 1) {
-      const pos = pad + ((i + k / divisions) / (SCALE_STOPS.length - 1)) * span;
-      minor.push(`<line class="tick-minor" x1="${pos}" x2="${pos}" y1="25" y2="31"/>`);
-    }
-  }
-  const major = SCALE_STOPS.map((value) => {
-    const reached = team.points >= value && value > 0;
-    return `<line class="tick-major${reached ? " is-reached" : ""}" x1="${x(value)}" x2="${x(value)}" y1="20" y2="36"/>
-      <text class="tick-label${reached ? " is-reached" : ""}" x="${x(value)}" y="54" text-anchor="middle">${value}</text>`;
-  }).join("");
-  const current = x(team.points);
-  const projected = state.overview.activity.active && !team.server_team_id ? x(projection(team)) : current;
-  const label = `积分标尺：当前 ${team.points} 分，档位 10、50、100、200、300`;
-  return `<svg class="scale" viewBox="0 0 ${width} 60" role="img" aria-label="${esc(label)}">
-    <line class="track" x1="${pad}" x2="${width - pad}" y1="28" y2="28"/>
-    ${minor.join("")}
-    ${projected - current > 12 ? `<line class="track-projection" x1="${current + 4}" x2="${projected}" y1="28" y2="28"/>
-      <line class="projection-end" x1="${projected}" x2="${projected}" y1="22" y2="34"/>
-      <text class="projection-label" x="${projected}" y="14" text-anchor="middle">预计</text>` : ""}
-    <line class="track-fill" x1="${pad}" x2="${current}" y1="28" y2="28"/>
-    ${major}
-    <path class="marker" d="M${current - 5} 10 L${current + 5} 10 L${current} 17 Z"/>
-  </svg>`;
-}
 
 function renderTiles(team) {
-  const groups = new Map();
-  for (const reward of team.rewards || []) {
-    if (!groups.has(reward.name)) groups.set(reward.name, []);
-    groups.get(reward.name).push(reward);
-  }
-  const items = Array.from(groups.values(), (rewards) => {
-    const reward = rewards[0];
+  const items = (team.rewards || []).map((tier) => {
     // Plugin Pages signs static asset references only; backend embeds the bundled JPG.
-    const image = typeof reward.image === "string" && reward.image.length <= 262144
-      && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(reward.image) ? reward.image : "";
-    return `<li class="reward-group">
-      <div class="reward-heading">${image ? `<span class="reward-art-well"><img class="reward-art" src="${esc(image)}" alt="" loading="lazy"></span>` : ""}
-        <h4 class="reward-name">${esc(reward.name)}</h4></div>
-      <ol class="reward-levels">${rewards.map((tier) => `<li class="reward-level is-${esc(tier.state)}" style="--fill:${Math.min(1, Math.max(0, Number(tier.fill) || 0))}">
-        <span class="tier-value">${esc(tier.value)}<small> 分</small></span><span class="reward-quantity">× ${esc(tier.quantity)}</span><span class="tier-note">${esc(tier.note)}</span>
-      </li>`).join("")}</ol>
+    const image = typeof tier.image === "string" && tier.image.length <= 262144
+      && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(tier.image) ? tier.image : "";
+    return `<li class="milestone is-${esc(tier.state)}" style="--fill:${Math.min(1, Math.max(0, Number(tier.fill) || 0))}">
+      <span class="milestone-axis" aria-hidden="true"></span>
+      <span class="reward-art-well">${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}</span>
+      <div class="reward-description"><h4 class="reward-name">${esc(tier.name)}</h4><span class="reward-quantity">× ${esc(tier.quantity)}</span></div>
+      <div class="tier-summary"><span class="tier-value">${esc(tier.value)}<small> 分</small></span><span class="tier-note">${esc(tier.note)}</span></div>
     </li>`;
   }).join("");
-  return `<ol class="reward-groups" aria-label="官方奖品与积分门槛">${items}</ol><p class="reward-disclaimer">积分达成不等于本人已领取；${team.server_team_id ? "个人领取状态见队员信息" : "手动小队未查询个人领取状态"}。</p>`;
+  return `<ol class="milestones" aria-label="官方奖品与积分门槛">${items}</ol>`;
 }
 
 function statusChip(team) {
-  const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && !member.done).length;
+  const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && (team.server_team_id ? member.checkin_status === "pending" : !member.done)).length;
   if (!team.bound) return `<span class="chip chip-muted">${ICONS.bellOff}群已解除绑定</span>`;
   if (!team.enabled) return `<span class="chip chip-muted">${ICONS.bellOff}提醒未开启</span>`;
-  if (pending === 0) return `<span class="chip chip-ok">${ICONS.check}${team.server_team_id ? "今日无需签到提醒" : "今日全员已签"}</span>`;
+  if (pending === 0) {
+    const unknown = team.server_team_id && team.members.some((member) => !["done", "pending"].includes(member.checkin_status));
+    return `<span class="chip ${unknown ? "chip-muted" : "chip-ok"}">${unknown ? ICONS.dot : ICONS.check}${unknown ? "签到状态待核实" : team.server_team_id ? "今日无需签到提醒" : "今日全员已签"}</span>`;
+  }
   const next = state.overview.schedule.next_reminder;
   const when = next && state.overview.activity.active ? relativeDay(next, state.overview.now) : null;
   const tail = when ? ` · ${when.day === "今天" ? "" : when.day}${when.time} 提醒` : "";
-  return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人${team.server_team_id ? "待手动标记" : "未签"}${esc(tail)}</span>`;
+  return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人未签${esc(tail)}</span>`;
 }
 
 function claimNote(member) {
@@ -337,19 +288,27 @@ function memberRow(member, team) {
     return `<li class="member ${member.done ? "is-signed" : "is-pending"}">${avatar(qqAvatar(member.qq), name)}
       <span class="member-name">${esc(name)}</span><span class="member-state">${member.done ? ICONS.check + "已签" : ICONS.dot + "未签"}</span></li>`;
   }
-  const gift = { unopened: "未开放", pending: "待领取", claimed: "已领取", unknown: "未知" }[member.gift_status] || "未知";
   const groupName = member.group_label || "群成员";
   const primaryName = member.mapped ? groupName : name;
   const portraits = member.mapped
     ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName, "identity-front")}${avatar(member.activity_avatar, name, "identity-back")}`
     : avatar(member.activity_avatar, name, "identity-front");
+  const daily = ["done", "pending"].includes(member.checkin_status) ? member.checkin_status : "unknown";
+  const dailyLabels = {done: "已签", pending: "未签", unknown: "未知"};
   return `<li class="member activity-member">
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>
-      <span class="member-name" title="${esc(member.mapped ? `${primaryName} · 活动昵称：${name}` : primaryName)}"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
-    <div class="member-facts"><span class="member-daily">${!member.mapped ? "未对应 · 不提醒" : member.reminder_enabled === false ? "提醒已退出" : member.done ? "今日手动已签" : "今日待标记"}</span><span>成行礼 · ${gift}</span></div>
-    <p class="member-claims">${esc(claimNote(member))}</p>
-    <div class="member-mapping">${mappingControl(member, team)}</div>
+      <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${dailyLabels[daily]}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
+    <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
   </li>`;
+}
+
+function personalRewards(team) {
+  if (!team.server_team_id) return "";
+  const giftLabels = { unopened: "未开放", pending: "待领取", claimed: "已领取", unknown: "未知" };
+  return `<div class="personal-rewards"><h4>个人领取情况</h4><table class="claim-table">
+    <thead><tr><th scope="col">队员</th><th scope="col">成行礼</th><th scope="col">档位领取</th></tr></thead>
+    <tbody>${team.members.map((member) => `<tr><td>${esc(member.mapped ? member.group_label || "群成员" : member.label || "队员")}</td><td>${giftLabels[member.gift_status] || "未知"}</td><td>${esc(claimNote(member))}</td></tr>`).join("")}</tbody>
+    </table></div>`;
 }
 
 function teamActions(team) {
@@ -382,10 +341,6 @@ function syncForm(team) {
 }
 
 function renderTeam(team) {
-  const tierNote = team.tiers_reached.length
-    ? `<p class="tier-reminder">已达 <span class="num">${Math.max(...team.tiers_reached)}</span> 分档，记得在活动页领取档位礼包</p>`
-    : "";
-  const progress = (root.dataset.scheme === "dark" && !team.server_team_id ? renderScale(team) : "") + renderTiles(team);
   return `<article class="team${team.server_team_id ? " server-team" : ""}${team.bound ? "" : " is-unbound"}" data-team="${esc(team.team_id)}">
     <header class="team-head">
       <div class="team-title">
@@ -396,7 +351,7 @@ function renderTeam(team) {
     </header>
     <div class="team-body">
       <div class="roster-block">
-        <p class="block-label">${team.server_team_id ? "活动队员 · 今日签到为手动标记，不影响服务器积分" : `今日签到 ${esc(team.done_today)}/${esc(team.member_count)}`}</p>
+        <p class="block-label">今日签到 ${esc(team.done_today)}/${esc(team.member_count)}</p>
         <ul class="roster">${team.members.map((member) => memberRow(member, team)).join("")}</ul>
       </div>
       <div class="progress-block">
@@ -404,10 +359,13 @@ function renderTeam(team) {
           <span class="points-note">${syncNote(team)}</span>
           ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}" ${state.refreshing.has(team.team_id) ? "disabled" : ""}>${state.refreshing.has(team.team_id) ? "正在刷新…" : team.server_team_id ? "从活动服务器刷新" : "同步积分"}</button>`}</div>
         ${syncForm(team)}
-        ${progress}
         ${progressCaption(team)}
-        ${tierNote}
       </div>
+      <section class="reward-block">
+        <h4>活动奖品</h4>
+        ${renderTiles(team)}
+        ${personalRewards(team)}
+      </section>
     </div>
     <footer class="team-foot">
       <span class="team-link">${ICONS.link}<span>${team.link ? "已登记活动小队链接" : "未登记小队链接"}</span></span>
@@ -1148,9 +1106,6 @@ document.querySelector(".tabs").addEventListener("keydown", (event) => {
   }
 });
 
-NARROW.addEventListener("change", () => {
-  if (state.overview) renderTeams();
-});
 
 $("scheme-toggle").addEventListener("click", toggleScheme);
 

@@ -41,6 +41,10 @@ class ActivityHTTP:
         self.fail = None
         self.scores = "3,7,2,1"
         self.claimed = set()
+        self.daily_done = set()
+        self.daily_unknown = set()
+        self.only_owner = False
+        self.reward_remains = {"522116": 1}
 
     def post(self, url, **kwargs):
         flow = int(kwargs["json"]["flow_id"])
@@ -61,6 +65,9 @@ class ActivityHTTP:
                     "leader": 0,
                 },
             ]
+            if self.only_owner:
+                mates = [mate for mate in mates if mate["uid"] == OWNER]
+                mates[0]["leader"] = 1
             for index, mate in enumerate(mates):
                 mate.update(
                     self=int(mate["uid"] == owner),
@@ -84,16 +91,23 @@ class ActivityHTTP:
                 "status": 0,
                 "errCode": 0,
                 "points": self.scores,
-                "totalPoint": 13,
+                "totalPoint": sum(int(value) for value in self.scores.split(",")),
             }
         else:
             business = {
                 "ret": 0,
                 "holdList": {
                     "522113": {"remain": 0 if owner in self.claimed else 1, "total": 1},
-                    "522116": {"remain": 0 if owner in self.claimed else 1, "total": 1},
+                    **{
+                        flow: {"remain": 0 if owner in self.claimed else remain}
+                        for flow, remain in self.reward_remains.items()
+                    },
                 },
             }
+            if owner not in self.daily_unknown:
+                business["holdList"]["522114"] = {
+                    "remain": 0 if owner in self.daily_done else 1
+                }
         return Response({"ret": 0, "data": json.dumps(business)})
 
 
@@ -214,7 +228,7 @@ def test_manual_correspondence_controls_mentions_not_credentials(tmp_path, monke
         assert current["activity_members"]["44"]["reminder_qq"] == WX
         assert plugin.credentials.rows() == before
         await plugin._run_reminders()
-        assert {CROSS, WX} <= set(mentions(module, context.sent[-1][1]))
+        assert not {CROSS, WX} & set(mentions(module, context.sent[-1][1]))
         gift_calls = [owner for flow, owner in http.calls if flow == 521971]
         assert CROSS not in gift_calls and WX not in gift_calls
 
@@ -257,8 +271,6 @@ def test_invalid_credential_notice_deduplicates_owners_and_persists_until_sent(
     async def scenario():
         team = await create(plugin)
         save(plugin, CAPTAIN)
-        for qq in [OWNER, CAPTAIN]:
-            plugin.store.mark_done(team["team_id"], qq)
         http.fail = 7001
         await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
         await plugin._run_reminders()
@@ -277,7 +289,7 @@ def test_invalid_credential_notice_deduplicates_owners_and_persists_until_sent(
 
 
 @pytest.mark.parametrize("day", [7, 8, 9])
-def test_gift_notice_only_first_successful_reminder_on_eighth(
+def test_gift_notices_follow_current_owner_quota_on_every_normal_reminder(
     tmp_path, monkeypatch, day
 ):
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day)
@@ -286,17 +298,18 @@ def test_gift_notice_only_first_successful_reminder_on_eighth(
         team = await create(plugin)
         http.claimed.add(OWNER)
         await plugin._run_reminders()
-        first = texts(module, context.sent[-1][1])
-        assert ("成行礼已开放领取" in first) is (day == 8)
-        if day == 8:
-            gift_part = first.split("成行礼已开放领取", 1)[1]
-            assert "状态未知" in gift_part
-            assert "待领取" not in gift_part
-            statuses = plugin.store.get_team(team["team_id"])["gift_states"]
-            assert statuses["11"]["status"] == "claimed"
-            assert statuses["22"]["status"] == "unknown"
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
+        http.claimed.clear()
         await plugin._run_reminders()
-        assert "成行礼已开放领取" not in texts(module, context.sent[-1][1])
+        current = plugin.store.get_team(team["team_id"])
+        assert current["gift_states"]["11"]["rewards"]["10"] == "unclaimed"
+        assert mentions(module, context.sent[-1][1]) == [OWNER, OWNER]
+        notice = texts(module, context.sent[-1][1])
+        assert ("成行礼" in notice) is (day >= 8)
+        assert "10 分档" in notice and "50 分档" not in notice
+        http.claimed.add(OWNER)
+        await plugin._run_reminders()
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
 
     asyncio.run(scenario())
 
@@ -346,7 +359,7 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
         assert str(team["server_team_id"]) == "8123"
         assert plugin.store.points(team) == 13
         assert plugin.credentials.rows()[0]["owner_qq"] == OWNER
-        assert [flow for flow, _ in http.calls] == [522109, 522121]
+        assert [flow for flow, _ in http.calls] == [522109, 522121, 521971]
 
     asyncio.run(scenario())
 
@@ -394,3 +407,163 @@ def test_invite_link_rejects_unrelated_query_material(tmp_path, monkeypatch, suf
     )
     assert not plugin.store.teams() and not http.calls
     assert "fictional-sensitive-value" not in replies[0].payload[1]
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_explicit_confirmation_refreshes_without_forcing_done(
+    tmp_path, monkeypatch, unknown
+):
+    module, plugin, _, http, now = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        if unknown:
+            http.daily_unknown.add(OWNER)
+        await collect(plugin.cmd_mark(FakeEvent(sender=OWNER)))
+        current = plugin.store.get_team(team["team_id"])
+        assert current["gift_states"]["11"]["checkin"] == (
+            "unknown" if unknown else "pending"
+        )
+        assert not plugin.store.day_record(team["team_id"])["done"]
+        http.daily_unknown.clear()
+        http.daily_done.add(OWNER)
+        await collect(plugin.cmd_mark(FakeEvent(sender=OWNER)))
+        assert plugin.store.member_checkin_days(team["team_id"]) == {"11": 1}
+        assert (
+            plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"]
+            == "done"
+        )
+        assert not plugin.store.day_record(team["team_id"])["done"]
+
+    asyncio.run(scenario())
+
+
+def test_all_done_does_not_suppress_still_eligible_rewards(tmp_path, monkeypatch):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+    http.daily_done.add(OWNER)
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_reminders()
+        assert plugin.store.day_record(team["team_id"])["all_done_sent"]
+        sent = len(context.sent)
+        await plugin._run_reminders()
+        assert len(context.sent) == sent + 1
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
+        http.claimed.add(OWNER)
+        await plugin._run_reminders()
+        assert len(context.sent) == sent + 1
+        assert (
+            plugin.store.get_team(team["team_id"])["gift_states"]["11"]["status"]
+            == "claimed"
+        )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("gate", ["optout", "unmapped", "absent", "credential"])
+def test_personal_rewards_respect_mapping_membership_and_owner_gates(
+    tmp_path, monkeypatch, gate
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        http.daily_done.add(OWNER)
+        if gate == "optout":
+            plugin.store.leave_team(team["team_id"], OWNER)
+        elif gate == "unmapped":
+            team["activity_members"]["11"]["reminder_qq"] = None
+            plugin.store.update_team(
+                team["team_id"], activity_members=team["activity_members"]
+            )
+        elif gate == "absent":
+            bot = context.get_platform_inst("aiocqhttp").bot
+            bot.members = [
+                mate for mate in bot.members if str(mate["user_id"]) != OWNER
+            ]
+        else:
+            plugin.credentials.delete(OWNER)
+
+        async def unchanged(team, members, **kwargs):
+            return team, None
+
+        monkeypatch.setattr(plugin, "_refresh_team", unchanged)
+        await plugin._run_reminders()
+        assert all(OWNER not in mentions(module, chain) for _, chain in context.sent)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("points", [9, 10, 49, 50, 99, 100, 199, 200, 299, 300])
+@pytest.mark.parametrize("claim", ["unclaimed", "claimed", "unknown"])
+def test_reward_thresholds_require_known_personal_unclaimed_quota(
+    tmp_path, monkeypatch, points, claim
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=7)
+    http.only_owner = True
+    http.scores = str(points)
+    http.daily_done.add(OWNER)
+    http.reward_remains = {
+        str(flow): {"unclaimed": 1, "claimed": 0, "unknown": None}[claim]
+        for flow in range(522116, 522121)
+    }
+
+    async def scenario():
+        await create(plugin)
+        await plugin._run_reminders()
+        message = context.sent[-1][1]
+        expected = [
+            tier
+            for tier in (10, 50, 100, 200, 300)
+            if points >= tier and claim == "unclaimed"
+        ]
+        assert mentions(module, message) == ([OWNER] if expected else [])
+        text = texts(module, message)
+        for tier in (10, 50, 100, 200, 300):
+            assert (f"{tier} 分档礼包" in text) is (tier in expected)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", ["private", "panel"])
+def test_quoted_confirmation_and_revocation_use_authoritative_status(
+    tmp_path, monkeypatch, surface
+):
+    module, plugin, _, http, now = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        event = FakeEvent(
+            sender=OWNER,
+            text="已签",
+            message=[
+                module.Comp.Reply(
+                    sender_id="42", message_str=module.reminder.REMINDER_MARKER
+                )
+            ],
+        )
+        await collect(plugin.on_group_message(event))
+        assert (
+            plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"]
+            == "pending"
+        )
+        http.daily_done.add(OWNER)
+        await collect(plugin.on_group_message(event))
+        assert plugin.store.member_checkin_days(team["team_id"]) == {"11": 1}
+        if surface == "private":
+            await collect(
+                plugin.cmd_delete_credential(FakeEvent(sender=OWNER, group_id=""))
+            )
+        else:
+            module.request.username = "admin"
+            module.request.body = {"owner_qq": OWNER}
+            await plugin.panel_delete_credential()
+        current = plugin.store.get_team(team["team_id"])
+        assert "11" not in current["gift_states"]
+        assert plugin.store.member_checkin_days(team["team_id"]) == {"11": 1}
+        assert not plugin.store.day_record(team["team_id"])["done"]
+
+    asyncio.run(scenario())

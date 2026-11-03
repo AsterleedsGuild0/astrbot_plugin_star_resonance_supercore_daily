@@ -697,18 +697,16 @@ h1 {
 
 .team-body {
   display: grid;
-  grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.15fr);
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
   padding: 18px 24px 20px;
 }
 
 .roster-block {
-  padding-right: 28px;
+  min-width: 0;
 }
 
 .progress-block {
-  padding-left: 28px;
-  border-left: 1px solid var(--line-neutral);
   min-width: 0;
 }
 
@@ -797,11 +795,6 @@ h1 {
   color: var(--ink-3);
 }
 
-.tier-reminder {
-  margin-top: 6px;
-  color: var(--accent-strong);
-  font-size: 13px;
-}
 
 .team-foot {
   display: flex;
@@ -860,77 +853,6 @@ h1 {
 .empty p {
   margin: 10px 0 22px;
   color: var(--ink-2);
-}
-
-/* 积分标尺（黑曜的签名元素） */
-
-.scale {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin-top: 14px;
-  overflow: visible;
-}
-
-.scale .track {
-  stroke: var(--line-strong);
-  stroke-width: 1;
-}
-
-.scale .tick-minor {
-  stroke: var(--line-strong);
-  stroke-width: 1;
-}
-
-.scale .tick-major {
-  stroke: var(--ink-3);
-  stroke-width: 1;
-}
-
-.scale .tick-major.is-reached {
-  stroke: var(--accent);
-}
-
-.scale .track-fill {
-  stroke: var(--accent);
-  stroke-width: 3;
-  stroke-linecap: square;
-}
-
-.scale .track-projection {
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-dasharray: 0.1 6;
-  opacity: 0.85;
-}
-
-.scale .projection-end {
-  stroke: var(--accent);
-  stroke-width: 1;
-  stroke-dasharray: 2 2;
-}
-
-.scale .projection-label {
-  fill: var(--ink-3);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-}
-
-.scale .marker {
-  fill: var(--accent-strong);
-}
-
-.scale .tick-label {
-  fill: var(--ink-3);
-  font-family: var(--font-num), sans-serif;
-  font-weight: var(--num-weight);
-  font-size: 15px;
-  letter-spacing: 0.02em;
-}
-
-.scale .tick-label.is-reached {
-  fill: var(--accent-strong);
 }
 
 /* ------------------------------------------------------------------ 绑定 */
@@ -1502,10 +1424,6 @@ h1 {
   color: var(--gold);
 }
 
-[data-scheme="light"] .tier-reminder {
-  color: var(--gold-ink);
-}
-
 [data-scheme="light"] .team-body {
   grid-template-columns: minmax(0, 1fr);
   gap: 20px;
@@ -1557,15 +1475,15 @@ h1 {
 }
 
 
-/* 奖品按类型分组，每个积分门槛保留独立状态。 */
-.reward-groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 24px;
-  margin-top: 24px;
-}
-.reward-group { min-width: 0; }
-.reward-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+/* 五个等距里程碑；每段填充来自相邻积分门槛之间的进度。 */
+.milestones { list-style: none; margin-top: 16px; padding-left: 8px; }
+.milestone { position: relative; display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; gap: 16px; align-items: center; height: 96px; padding-left: 28px; }
+.milestone-axis { position: absolute; left: 0; top: -50%; width: 3px; height: 100%; background: var(--line-strong); }
+.milestone:first-child .milestone-axis { top: 0; height: 50%; }
+.milestone-axis::before { content: ""; display: block; width: 100%; height: calc(var(--fill) * 100%); background: var(--accent); }
+.milestone-axis::after { content: ""; position: absolute; left: -4px; bottom: -5px; width: 11px; height: 11px; border: 2px solid var(--ink-3); border-radius: 50%; background: var(--surface); }
+.milestone.is-reached .milestone-axis::after { background: var(--accent); border-color: var(--accent); }
+.reward-description { min-width: 0; }
 .reward-art-well {
   display: flex;
   align-items: center;
@@ -1577,24 +1495,14 @@ h1 {
   border-radius: 12px;
 }
 .reward-art { width: 64px; height: 56px; object-fit: contain; mix-blend-mode: multiply; }
-.reward-name { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.5; word-break: keep-all; overflow-wrap: normal; }
-.reward-level {
-  display: grid;
-  grid-template-columns: 64px 56px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line-neutral);
-  background: linear-gradient(var(--accent), var(--accent)) bottom left / calc(var(--fill) * 100%) 2px no-repeat;
-}
+.reward-name { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.tier-summary { text-align: right; }
 .tier-value { color: var(--ink-2); font-family: var(--font-num), sans-serif; font-weight: var(--num-weight); font-size: 20px; white-space: nowrap; }
 .tier-value small { font-size: 12px; font-weight: 400; }
-.reward-quantity { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
-.tier-note { color: var(--ink-3); font-size: 12px; text-align: right; white-space: nowrap; }
-.reward-level.is-reached .tier-note { color: var(--signed); }
-.reward-level.is-current .tier-note { color: var(--accent-strong); }
-.reward-disclaimer { color: var(--ink-3); font-size: 12px; line-height: 1.6; margin-top: 16px; }
+.reward-quantity { display: block; margin-top: 4px; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.tier-note { display: block; margin-top: 4px; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+.milestone.is-reached .tier-note { color: var(--signed); }
+.milestone.is-current .tier-note { color: var(--accent-strong); }
 
 /* ------------------------------------------------------------------ 窄屏 */
 
@@ -1889,7 +1797,7 @@ h1 {
   }
 }
 
-/* 群内身份在前，活动头像在后；积分和今日手动状态各自呈现。 */
+/* 群内身份在前，活动头像在后；今日状态紧邻昵称。 */
 .server-team .team-body {
   grid-template-columns: minmax(0, 1fr);
   gap: 32px;
@@ -1933,10 +1841,22 @@ h1 {
 .personal-points { font-size: 12px; white-space: nowrap; color: var(--ink-2); }
 .personal-points .num { color: var(--ink); font-size: 22px; }
 .member-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
-.member-daily { color: var(--ink); }
-.member-claims { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--ink-3); overflow-wrap: anywhere; }
-.member-mapping { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.member-daily { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
+.member-daily.is-done { color: var(--signed); }
+.member-daily.is-pending { color: var(--warn); }
+.activity-nickname { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
+.member-facts > .btn, .mapping-auto { margin-left: auto; }
 .mapping-auto { color: var(--ink-3); font-size: 12px; }
+.reward-block { padding-top: 24px; border-top: 1px solid var(--line); }
+.reward-block > h4 { color: var(--ink-2); font-size: 16px; font-weight: 600; }
+.personal-rewards { margin-top: 28px; }
+.personal-rewards > h4 { color: var(--ink-2); font-size: 14px; font-weight: 500; }
+.claim-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 10px; color: var(--ink-2); font-size: 13px; line-height: 1.6; }
+.claim-table th, .claim-table td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line-neutral); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.claim-table th { color: var(--ink-3); font-weight: 400; }
+.claim-table th:first-child { width: 25%; }
+.claim-table th:nth-child(2) { width: 21%; }
+.claim-table td:last-child { color: var(--ink-3); padding-right: 0; }
 .mapping-form, .mapping-editor { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .mapping-form .field { width: 100%; min-width: 0; }
 .mapping-form select { width: 100%; min-height: 44px; }
@@ -1948,5 +1868,8 @@ h1 {
 @media (max-width: 560px) {
   [data-scheme="light"] .roster { grid-template-columns: minmax(0, 1fr); }
   .server-team .team-body { padding: 20px 16px 24px; }
-  .mapping-form .btn, .member-mapping .btn { min-height: 44px; }
+  .mapping-form .btn, .member-facts > .btn { min-height: 44px; }
+  .milestone { grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; padding-left: 20px; }
+  .reward-art-well { width: 52px; height: 48px; }
+  .reward-art { width: 48px; height: 44px; }
 }

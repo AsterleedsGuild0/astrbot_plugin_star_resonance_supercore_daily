@@ -66,13 +66,3 @@ def tier_metadata(points: int, *, embedded: bool = False) -> list[dict[str, Any]
         )
         previous = value
     return result
-
-
-def group_tiers(tiers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group the flat reward view by official item, preserving every tier and its order."""
-    groups: list[dict[str, Any]] = []
-    for tier in tiers:
-        if not groups or groups[-1]["name"] != tier["name"]:
-            groups.append({"name": tier["name"], "image": tier["image"], "tiers": []})
-        groups[-1]["tiers"].append(tier)
-    return groups

@@ -39,10 +39,13 @@ def member_rows(
     team: dict[str, Any],
     done_map: dict[str, dict[str, Any]],
     server_done: dict[str, dict[str, Any]] | None = None,
+    *,
+    today: str | None = None,
 ) -> list[dict[str, Any]]:
     labels = team.get("member_labels") or {}
     rows: list[dict[str, Any]] = []
     activity = team.get("activity_members") or {}
+    today = today or timeutil.today()
     if team.get("server_team_id"):
         order = [key for key in team.get("activity_order", []) if key in activity]
         order.extend(key for key in activity if key not in order)
@@ -57,11 +60,23 @@ def member_rows(
         ]
     for number, member in enumerate(ordered, 1):
         qq = member.get("reminder_qq")
-        manual = done_map.get(qq)
-        server = (server_done or {}).get(qq)
-        done = bool(manual or server)
-        source = (server or {}).get("source") or (manual or {}).get("source") or ""
         gift = (team.get("gift_states") or {}).get(member.get("member_id"), {})
+        if team.get("server_team_id"):
+            checkin = (
+                gift.get("checkin")
+                if str(gift.get("checked_at") or "")[:10] == today
+                else "unknown"
+            )
+            if checkin not in {"done", "pending"}:
+                checkin = "unknown"
+            done = checkin == "done"
+            source = "server" if checkin != "unknown" else ""
+        else:
+            manual = done_map.get(qq)
+            server = (server_done or {}).get(qq)
+            done = bool(manual or server)
+            source = (server or {}).get("source") or (manual or {}).get("source") or ""
+            checkin = "done" if done else "pending"
         rows.append(
             {
                 "qq": qq,
@@ -79,24 +94,26 @@ def member_rows(
                 "gift_status": gift.get("status", "unknown"),
                 "reward_claims": gift.get("rewards") or {},
                 "done": done,
+                "checkin_status": checkin,
                 "source": source,
                 "source_label": "自动"
                 if source == "auto"
-                else ("服务器" if source == "server" else "手动"),
+                else ("服务器" if source == "server" else "未知" if checkin == "unknown" else "手动"),
             }
         )
     return rows
 
 
 def pending_members(rows: list[dict[str, Any]]) -> list[str]:
-    return [row["qq"] for row in rows if row.get("qq") and row.get("reminder_enabled", True) and not row["done"]]
+    return [
+        row["qq"]
+        for row in rows
+        if row.get("qq")
+        and row.get("reminder_enabled", True)
+        and row.get("checkin_status", "done" if row["done"] else "pending") == "pending"
+    ]
 
 
-def tier_hint(points: int) -> str | None:
-    reached = tiers_reached(points)
-    if not reached:
-        return None
-    return f"已达到 {max(reached)} 分档，记得在活动页领取档位礼包"
 
 
 def tier_tiles(points: int) -> list[dict[str, Any]]:
@@ -120,7 +137,7 @@ def sync_note(team: dict[str, Any]) -> str:
         except ValueError:
             at = None
         stamp = f"{at.astimezone(timeutil.TZ):%m月%d日 %H:%M}" if at else "尚无成功同步"
-        return f"活动服务器 · 最近同步 {stamp}（北京时间）；今日已签为手动标记，不影响服务器积分"
+        return f"活动服务器 · 最近同步 {stamp}（北京时间）"
     calibrate = team.get("calibrate") or {}
     points = int(calibrate.get("points") or 0)
     try:
@@ -156,6 +173,7 @@ def compose_status_card(
         else None
     )
     members = []
+    unknown_rewards = []
     for row in rows:
         qq = row.get("qq")
         group_label = (
@@ -165,24 +183,26 @@ def compose_status_card(
         )
         label = str(row.get("label") or "队员") if team.get("server_team_id") else str(member_labels.get(qq) or row.get("label") or "队员")
         source = row.get("source")
-        claims = row.get("reward_claims") or {}
-        claimed = [
-            str(tier)
-            for tier in rewards.TIER_VALUES
-            if claims.get(str(tier)) == "claimed"
-        ]
-        known = [
-            str(tier)
-            for tier in rewards.TIER_VALUES
-            if claims.get(str(tier)) in {"claimed", "unclaimed"}
-        ]
-        claim_note = (
-            f"本人已领取 {' / '.join(claimed)} 分档"
-            if claimed
-            else ("本人已领取：无" if known else "本人领取状态未知")
-        )
-        if 0 < len(known) < len(rewards.TIER_VALUES):
-            claim_note += "；其余状态未知"
+        if team.get("server_team_id"):
+            unknown = []
+            if row.get("gift_status", "unknown") == "unknown":
+                unknown.append("成行礼")
+            claims = row.get("reward_claims") or {}
+            missing = [
+                str(tier)
+                for tier in rewards.TIER_VALUES
+                if claims.get(str(tier)) not in {"claimed", "unclaimed"}
+            ]
+            if missing:
+                unknown.append(
+                    "档位礼包"
+                    if len(missing) == len(rewards.TIER_VALUES)
+                    else f"{' / '.join(missing)} 分档"
+                )
+            if unknown:
+                unknown_rewards.append(
+                    {"label": group_label or label, "items": "、".join(unknown)}
+                )
         members.append(
             {
                 **row,
@@ -192,12 +212,6 @@ def compose_status_card(
                 "group_initial": group_label[:1],
                 "group_avatar": row.get("group_avatar")
                 or (f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100" if qq else ""),
-                "gift_label": {
-                    "unopened": "未开放",
-                    "pending": "待领取",
-                    "claimed": "已领取",
-                }.get(row.get("gift_status"), "未知"),
-                "claim_note": claim_note,
                 "source_note": row.get("source_label")
                 if source and source != "manual"
                 else "",
@@ -212,7 +226,7 @@ def compose_status_card(
         if reachable > max(tiers_reached(points), default=0):
             projection += f"，可达 {reachable} 分档"
     if team.get("server_team_id"):
-        roster_title = "活动队员 · 今日手动标记"
+        roster_title = "今日签到"
     elif not rows:
         roster_title = "今日签到"
     elif pending:
@@ -230,7 +244,8 @@ def compose_status_card(
         "total": len(rows),
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
-        "reward_groups": rewards.group_tiers(tiers),
+        "tiers": tiers,
+        "unknown_rewards": unknown_rewards,
         "caption": caption,
         "projection": projection,
         "source_note": sync_note(team),
@@ -247,8 +262,8 @@ def compose_congrats_card(
     member_labels: dict[str, str],
     settings: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
-    """member_days 来自 Store.member_checkin_days：合计含已退出的队员，名单只列当前队员。"""
-    rows = member_rows(team, {})
+    """服务器小队统计已核实的成员 ID 记录；旧小队沿用 QQ 手动记录。"""
+    rows = member_rows(team, {}, today=today)
     _, status = compose_status_card(
         team=team,
         now=timeutil.now(),
@@ -258,13 +273,23 @@ def compose_congrats_card(
         settings=settings,
         notes=[],
     )
-    members = [{**row, "days": member_days.get(row.get("qq"), 0)} for row in status["members"]]
+    members = [
+        {
+            **row,
+            "days": member_days.get(
+                row.get("member_id") if team.get("server_team_id") else row.get("qq"),
+                0,
+            ),
+        }
+        for row in status["members"]
+    ]
     return cards.CONGRATS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
         "points": points,
         "top_tier": max(tiers_reached(points), default=0),
-        "reward_groups": status["reward_groups"],
+        "tiers": status["tiers"],
+        "unknown_rewards": status["unknown_rewards"],
         "monthly_checkins": sum(member_days.values()),
         "members": members,
         "server_mode": bool(team.get("server_team_id")),
@@ -272,5 +297,8 @@ def compose_congrats_card(
     }
 
 
-def all_done_text(team_name: str, total: int, member_count: int) -> str:
-    return f"{REMINDER_MARKER}{team_name} 今天全员已签到，本月已签到 {total} 人次（共 {member_count} 人）"
+def all_done_text(
+    team_name: str, total: int, member_count: int, *, verified: bool = False
+) -> str:
+    basis = "已核实签到" if verified else "已签到"
+    return f"{REMINDER_MARKER}{team_name} 今天全员已签到，本月{basis} {total} 人次（共 {member_count} 人）"

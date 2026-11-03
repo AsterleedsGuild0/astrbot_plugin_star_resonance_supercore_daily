@@ -218,13 +218,14 @@ class SupercoreCheckin(Star):
             logger.info("[超核签到] stage=team_refresh code=%s success=false", code)
             return self.store.get_team(team["team_id"]) or team, str(exc)
 
-    async def _refresh_gifts(self, team, *, force=False):
+    async def _refresh_gifts(self, team):
         try:
-            return await self.activity.refresh_gifts(team["team_id"], force=force)
+            return await self.activity.refresh_gifts(team["team_id"])
         except (ActivityError, TeamError) as exc:
             code = exc.code if isinstance(exc, ActivityError) else "team_conflict"
             logger.info("[超核签到] stage=gift_refresh code=%s success=false", code)
-            return self.store.get_team(team["team_id"]) or team
+            current = self.store.get_team(team["team_id"]) or team
+            return {**current, "gift_states": {}}
 
     async def _refresh_after_login(
         self, owner: str, platform_id: str | None = None
@@ -256,7 +257,8 @@ class SupercoreCheckin(Star):
             str(item.get("user_id")) for item in members
         }:
             return
-        await self._refresh_team(team, members, owner_qq=owner)
+        team, _ = await self._refresh_team(team, members, owner_qq=owner)
+        await self._refresh_gifts(team)
 
     # ---------------------------------------------------------------- 指令：群管理
 
@@ -429,6 +431,13 @@ class SupercoreCheckin(Star):
         else:
             yield event.plain_result(CONSENT_TEXT + "\n\n" + instruction)
 
+    async def _delete_credential(self, owner: str) -> bool:
+        await self._cancel_login(owner)
+        deleted = self.credentials.delete(owner)
+        for team in self.store.teams():
+            self.store.clear_owner_observations(team["team_id"], owner)
+        return deleted
+
     @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):
         if event.get_group_id() or str(event.get_platform_id()) not in self._platforms():
@@ -436,9 +445,8 @@ class SupercoreCheckin(Star):
         # 删除是所有者的撤回权，不因离群或解绑而剥夺。
         event.stop_event()
         owner = str(event.get_sender_id())
-        await self._cancel_login(owner)
         try:
-            self.credentials.delete(owner)
+            await self._delete_credential(owner)
         except CredentialError:
             yield event.plain_result("凭证删除失败，请联系管理员。")
             return
@@ -591,7 +599,7 @@ class SupercoreCheckin(Star):
         if error:
             yield event.plain_result(error)
             return
-        team = await self._refresh_gifts(team, force=True)
+        team = await self._refresh_gifts(team)
         yield event.plain_result(
             f"已从活动服务器刷新，小队积分 {self.store.points(team)} 分。"
         )
@@ -729,6 +737,23 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 指令：签到
 
+    async def _confirm_checkin(self, team, sender):
+        if team.get("server_team_id") is None:
+            self.store.mark_done(team["team_id"], sender, "manual")
+            return "已记录：今天已签到"
+        members = await group_members(
+            self.context, team["platform_id"], team["group_id"]
+        )
+        team, _ = await self._refresh_team(team, members)
+        team = await self._refresh_gifts(team)
+        rows = reminder.member_rows(team, {}, today=timeutil.today())
+        row = next((row for row in rows if row.get("qq") == sender), {})
+        return {
+            "done": "活动服务器已确认：今天已签到。",
+            "pending": "活动服务器显示今天尚未签到，请先在活动页完成签到。",
+            "unknown": "今天的活动签到状态未知，请本人登录后重试刷新。",
+        }[row.get("checkin_status", "unknown")]
+
     @supercore.command("已签", priority=HANDLER_PRIORITY)
     async def cmd_mark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -741,8 +766,7 @@ class SupercoreCheckin(Star):
         if team is None:
             yield event.plain_result("仅超核小队成员可用")
             return
-        self.store.mark_done(team["team_id"], sender, "manual")
-        yield event.plain_result("已记录：今天已签到")
+        yield event.plain_result(await self._confirm_checkin(team, sender))
 
     @supercore.command("撤销", priority=HANDLER_PRIORITY)
     async def cmd_unmark(self, event: AstrMessageEvent):
@@ -755,6 +779,9 @@ class SupercoreCheckin(Star):
         team = self._team_for(umo, sender)
         if team is None:
             yield event.plain_result("仅超核小队成员可用")
+            return
+        if team.get("server_team_id") is not None:
+            yield event.plain_result("服务器签到状态不能手动撤销，请刷新活动状态。")
             return
         if not self.store.unmark_done(team["team_id"], sender):
             yield event.plain_result("今天没有可撤销的手动标记")
@@ -785,16 +812,15 @@ class SupercoreCheckin(Star):
         now_dt = timeutil.now()
         today = timeutil.today(now_dt)
         day = self.store.day_record(team["team_id"], today)
-        rows = reminder.member_rows(team, day["done"])
+        rows = reminder.member_rows(team, day["done"], today=today)
         points = self.store.points(team)
-        hint = reminder.tier_hint(points)
         html = reminder.compose_status_card(
             team=team,
             now=now_dt,
             rows=rows,
             points=points,
             settings=settings,
-            notes=[hint] if hint else [],
+            notes=[],
             member_labels=self._member_labels(members),
         )
         card = await self._render_card(html)
@@ -803,7 +829,7 @@ class SupercoreCheckin(Star):
                 [Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card)]
             )
             return
-        done = len(rows) - len(reminder.pending_members(rows))
+        done = sum(row["done"] for row in rows)
         yield event.plain_result(
             f"{team.get('name') or '小队'} 今日已签 {done}/{len(rows)} 人 · 小队 {points} 分"
         )
@@ -825,8 +851,7 @@ class SupercoreCheckin(Star):
         team = self._team_for(umo, sender)
         if team is None:
             return
-        self.store.mark_done(team["team_id"], sender, "manual")
-        yield event.plain_result("已记录：今天已签到")
+        yield event.plain_result(await self._confirm_checkin(team, sender))
 
     @staticmethod
     def _is_reply_to_reminder(event: AstrMessageEvent) -> bool:
@@ -883,36 +908,51 @@ class SupercoreCheckin(Star):
             team, _ = await self._refresh_team(
                 team, members, slot=now_dt.isoformat(timespec="minutes")
             )
-        day = self.store.day_record(team["team_id"], today)
-        gift_first = now_dt.day == 8 and not day.get("reminder_sent")
-        if gift_first and team.get("server_team_id") is not None:
             team = await self._refresh_gifts(team)
+        day = self.store.day_record(team["team_id"], today)
         invalid_owners = list(team.get("pending_invalid_owners") or [])
-        if day["all_done_sent"] and not invalid_owners and not gift_first:
-            return
         present_ids = {str(item.get("user_id")) for item in members or []}
-        rows = reminder.member_rows(team, day["done"])
-        # 未对应队员仍展示在卡片中；仅当前群内、开启提醒的对应 QQ 可被 @。
+        rows = reminder.member_rows(team, day["done"], today=today)
         pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
         points = self.store.points(team)
-        hint = reminder.tier_hint(points)
-        gift_pending, gift_unknown = [], []
-        if gift_first and team.get("server_team_id") is not None:
+        reward_notices = []
+        if team.get("server_team_id") is not None:
             for member_id, mate in team.get("activity_members", {}).items():
                 qq = mate.get("reminder_qq")
-                if qq not in present_ids or qq not in team["members"]:
+                if (
+                    qq not in present_ids
+                    or qq not in team["members"]
+                    or qq in team.get("opted_out", [])
+                ):
                     continue
-                status = (team.get("gift_states", {}).get(member_id) or {}).get(
-                    "status", "unknown"
-                )
-                if status == "pending":
-                    gift_pending.append(qq)
-                elif status == "unknown":
-                    gift_unknown.append(qq)
-        gift_note = "成行礼已开放领取，请前往活动页查看。"
-        notes = [hint] if hint else []
-        if gift_pending or gift_unknown:
-            notes.append(gift_note)
+                record = self.credentials.usable(mate["uid"])
+                state = team.get("gift_states", {}).get(member_id, {})
+                if (
+                    not record
+                    or str(record.get("team_id")) != team["server_team_id"]
+                    or record["revision"] != state.get("credential_revision")
+                    or str(state.get("checked_at", ""))[:10] != today
+                ):
+                    continue
+                eligible = []
+                if now_dt.day >= 8 and state.get("status") == "pending":
+                    eligible.append("成行礼")
+                for tier in rewards.TIER_VALUES:
+                    if (
+                        points >= tier
+                        and state.get("rewards", {}).get(str(tier)) == "unclaimed"
+                    ):
+                        eligible.append(f"{tier} 分档礼包")
+                if eligible:
+                    reward_notices.append((qq, eligible))
+        all_done = bool(rows) and all(row["done"] for row in rows)
+        if (
+            day["all_done_sent"]
+            and all_done
+            and not invalid_owners
+            and not reward_notices
+        ):
+            return
         card_url = await self._render_card(
             reminder.compose_status_card(
                 team=team,
@@ -920,47 +960,44 @@ class SupercoreCheckin(Star):
                 rows=rows,
                 points=points,
                 settings=settings,
-                notes=notes,
+                notes=[],
                 member_labels=self._member_labels(members),
             )
         )
         chain: list[Any] = []
-        all_done = bool(rows) and all(row["done"] for row in rows)
-        if all_done:
+        if all_done and not day["all_done_sent"]:
             chain.append(
                 Comp.Plain(
                     reminder.all_done_text(
                         team.get("name") or "小队",
                         self.store.monthly_checkins(team["team_id"]),
-                        len(team.get("members", [])),
+                        len(rows),
+                        verified=team.get("server_team_id") is not None,
                     )
                 )
             )
         elif pending:
             chain.append(
                 Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 今天还没标记签到："
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 今天尚未签到："
                 )
             )
             chain.extend(Comp.At(qq=qq) for qq in pending)
-            tail = "\n领完发送 " + self._cmd(team["umo"], "已签")
-            if hint:
-                tail += "\n" + hint
-            chain.append(Comp.Plain(tail))
-        else:
+            chain.append(
+                Comp.Plain(
+                    "\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"
+                )
+            )
+        elif not all_done:
             chain.append(
                 Comp.Plain(
                     f"{reminder.REMINDER_MARKER}小队签到状态：未对应或退出提醒的队员不会被 @。"
                 )
             )
-        if gift_pending or gift_unknown:
-            chain.append(Comp.Plain("\n" + gift_note))
-            if gift_pending:
-                chain.extend(Comp.At(qq=qq) for qq in gift_pending)
-                chain.append(Comp.Plain(" 本人成行礼待领取。"))
-            if gift_unknown:
-                chain.extend(Comp.At(qq=qq) for qq in gift_unknown)
-                chain.append(Comp.Plain(" 本人成行礼状态未知，请自行确认是否已领取。"))
+        for qq, eligible in reward_notices:
+            chain.append(Comp.Plain("\n"))
+            chain.append(Comp.At(qq=qq))
+            chain.append(Comp.Plain(" " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"))
         if invalid_owners:
             targets = dict.fromkeys(
                 [
@@ -1001,6 +1038,8 @@ class SupercoreCheckin(Star):
             self_id = await bot_self_id(self.context, team["platform_id"])
             if not membership_check(members, self_id, team)[0]:
                 continue
+            if team.get("server_team_id") is not None:
+                team = await self._refresh_gifts(team)
             card = await self._render_card(reminder.compose_congrats_card(
                 team=team, today=timeutil.today(), points=points,
                 member_days=self.store.member_checkin_days(team["team_id"]),
@@ -1090,7 +1129,7 @@ class SupercoreCheckin(Star):
             pair = (team["platform_id"], team["group_id"])
             day = self.store.day_record(team["team_id"], today)
             points = self.store.points(team)
-            members = reminder.member_rows(team, day["done"])
+            members = reminder.member_rows(team, day["done"], today=today)
             for member in members:
                 qq = member.get("qq")
                 group_label = labels.get(pair, {}).get(qq) or "群成员"
@@ -1309,7 +1348,7 @@ class SupercoreCheckin(Star):
         team, error = await self._refresh_team(team, members)
         if error:
             return error_response(error, status_code=502)
-        team = await self._refresh_gifts(team, force=True)
+        team = await self._refresh_gifts(team)
         return json_response(
             {
                 "points": self.store.points(team),
@@ -1407,7 +1446,6 @@ class SupercoreCheckin(Star):
             owner = payload.get("owner_qq") if isinstance(payload, dict) else None
             if not isinstance(owner, str):
                 return error_response("请填写所有者 QQ", status_code=400)
-            await self._cancel_login(owner)
-            return json_response({"deleted": self.credentials.delete(owner)})
+            return json_response({"deleted": await self._delete_credential(owner)})
         except CredentialError:
             return error_response("凭证删除失败", status_code=503)

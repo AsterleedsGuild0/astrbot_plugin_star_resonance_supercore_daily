@@ -372,20 +372,14 @@ class ActivityService:
                 attempts[key] = None
             return result
 
-    async def refresh_gifts(self, team_id: str, *, force: bool = False) -> dict:
-        """Personal quota reads are separate from the two-call team refresh limit.
-
-        Cache each eligible credential revision for the day; explicit user sync
-        may bypass it with force=True. Before the eighth, quota reads only inform
-        tier reward claims and the formation gift remains unopened. No claim flow
-        is called; reminder mappings never confer account access.
-        """
+    async def refresh_gifts(self, team_id: str) -> dict:
+        """Read each member's own daily status and reward quotas afresh."""
         async with self._lock(team_id):
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return team
             at = self.clock().astimezone(timeutil.TZ)
-            day, month = timeutil.today(at), timeutil.month_of(at)
+            month = timeutil.month_of(at)
             states = dict(team.get("gift_states", {}))
             for member_id in team["activity_order"]:
                 member = team["activity_members"][member_id]
@@ -393,20 +387,13 @@ class ActivityService:
                 if record and str(record["team_id"]) != team["server_team_id"]:
                     record = None
                 revision = record["revision"] if record else None
-                cached = states.get(member_id, {})
-                if (
-                    not force
-                    and cached.get("month") == month
-                    and str(cached.get("checked_at", ""))[:10] == day
-                    and cached.get("credential_revision") == revision
-                ):
-                    continue
                 state = {
                     "status": "unopened" if at.day < 8 else "unknown",
                     "checked_at": at.isoformat(timespec="seconds"),
                     "month": month,
                     "credential_revision": revision,
                     "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                    "checkin": "unknown",
                 }
                 if record:
                     try:
@@ -415,12 +402,25 @@ class ActivityService:
                         if not isinstance(holds, dict):
                             raise ActivityError("format")
                         gift = holds.get("522113")
+                        daily = holds.get("522114")
+                        if isinstance(daily, dict) and "remain" in daily:
+                            try:
+                                state["checkin"] = (
+                                    "done"
+                                    if _integer(daily["remain"]) == 0
+                                    else "pending"
+                                )
+                            except ActivityError:
+                                pass
                         if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
-                            state["status"] = (
-                                "claimed"
-                                if _integer(gift["remain"]) == 0
-                                else "pending"
-                            )
+                            try:
+                                state["status"] = (
+                                    "claimed"
+                                    if _integer(gift["remain"]) == 0
+                                    else "pending"
+                                )
+                            except ActivityError:
+                                pass
                         for points, flow in _REWARD_FLOWS.items():
                             quota = holds.get(flow)
                             if isinstance(quota, dict) and "remain" in quota:
@@ -437,8 +437,10 @@ class ActivityService:
                         # Missing/error quota is unknown, never another owner's status.
                         logger.warning(f"[超核签到] 成行礼读取失败 code={error.code}")
                         state["status"] = "unopened" if at.day < 8 else "unknown"
+                        state["checkin"] = "unknown"
+                        state["rewards"] = {points: "unknown" for points in _REWARD_FLOWS}
                 states[member_id] = state
             try:
-                return self.store.update_team(team_id, gift_states=states)
+                return self.store.record_activity_observations(team_id, states)
             except OSError:
                 raise ActivityError("storage") from None

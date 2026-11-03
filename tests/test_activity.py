@@ -520,8 +520,9 @@ def test_server_points_do_not_increase_from_manual_checkins_and_cannot_calibrate
     harness,
 ):
     team = asyncio.run(harness.create())
-    harness.store.mark_done(team["team_id"], OWNER)
-    harness.store.mark_done(team["team_id"], CAPTAIN)
+    with pytest.raises(TeamError):
+        harness.store.mark_done(team["team_id"], OWNER)
+    assert harness.store.member_checkin_days(team["team_id"]) == {}
     assert harness.store.points(harness.store.get_team(team["team_id"])) == 18
     with pytest.raises(TeamError, match="服务器"):
         harness.store.calibrate(team["team_id"], 999)
@@ -658,7 +659,9 @@ def test_invalid_credentials_persist_notice_and_never_retry_another_owner(
             error.value
         )
         after = harness.store.get_team(team["team_id"])
-        assert after == {**before, "pending_invalid_owners": [CAPTAIN]}
+        assert after["activity_members"] == before["activity_members"]
+        assert after["pending_invalid_owners"] == [CAPTAIN]
+        assert "402" not in after["gift_states"]
         assert harness.credentials.get(CAPTAIN)["invalid"] is True
         assert CredentialStore(harness.store.data_dir).usable(CAPTAIN) is None
         assert len(harness.client.calls) == count + 1
@@ -682,10 +685,10 @@ def test_invalid_on_points_response_preserves_snapshot_and_respects_two_call_bud
         with pytest.raises(ActivityError):
             await harness.service.refresh(team["team_id"], GROUP, slot="10:00")
         assert len(harness.client.calls) == 4
-        assert harness.store.get_team(team["team_id"]) == {
-            **before,
-            "pending_invalid_owners": [OWNER],
-        }
+        after = harness.store.get_team(team["team_id"])
+        assert after["activity_members"] == before["activity_members"]
+        assert after["pending_invalid_owners"] == [OWNER]
+        assert "403" not in after["gift_states"]
 
     asyncio.run(run())
 
@@ -740,13 +743,14 @@ def test_gifts_remain_unopened_before_eighth_while_personal_rewards_can_be_claim
         assert result["gift_states"]["403"]["rewards"]["10"] == "claimed"
         assert result["gift_states"]["402"]["rewards"]["10"] == "unknown"
         assert len(harness.client.calls) == before + 1
+        harness.client.responses.append(quota(1))
         await harness.service.refresh_gifts(team["team_id"])
-        assert len(harness.client.calls) == before + 1
+        assert len(harness.client.calls) == before + 2
 
     asyncio.run(run())
 
 
-def test_gifts_are_personal_daily_cached_and_reward_eligibility_is_not_claim(harness):
+def test_gifts_are_personal_and_reward_eligibility_is_not_claim(harness):
     async def run():
         team = await harness.create()
         harness.save(CAPTAIN)
@@ -767,9 +771,6 @@ def test_gifts_are_personal_daily_cached_and_reward_eligibility_is_not_claim(har
         assert states["403"]["rewards"]["50"] == "claimed"
         assert states["403"]["rewards"]["300"] == "unknown"
         assert all(state["month"] == "2026-11" for state in states.values())
-        count = len(harness.client.calls)
-        assert await harness.service.refresh_gifts(team["team_id"]) == result
-        assert len(harness.client.calls) == count
         assert [
             request["params"]["flowId"] for _, request in harness.client.calls[2:]
         ] == ["521971", "521971"]
@@ -819,14 +820,12 @@ def test_failed_or_missing_personal_quota_is_unknown_not_inferred(
         assert result["gift_states"]["402"]["status"] == "unknown"
         assert TOKEN not in harness.store.state_path.read_text()
         assert TOKEN not in caplog.text
-        before = len(harness.client.calls)
-        await harness.service.refresh_gifts(team["team_id"])
-        assert len(harness.client.calls) == before
+        assert result["gift_states"]["403"]["checkin"] == "unknown"
 
     asyncio.run(run())
 
 
-def test_gift_cache_renews_next_day_and_preserves_invalid_notice(harness):
+def test_gifts_renew_next_day_and_preserve_invalid_notice(harness):
     async def run():
         team = await harness.create()
         harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
@@ -891,7 +890,7 @@ def test_only_successful_reminder_acknowledges_day_and_explicit_invalid_owners(h
     assert restored.get_team(team_id)["pending_invalid_owners"] == [CAPTAIN]
 
 
-def test_gift_cache_tracks_credential_replacement_deletion_and_explicit_refresh(
+def test_gifts_track_credential_replacement_deletion_and_refresh(
     harness,
 ):
     async def run():
@@ -912,10 +911,8 @@ def test_gift_cache_tracks_credential_replacement_deletion_and_explicit_refresh(
         assert claimed["gift_states"]["403"]["status"] == "claimed"
         assert claimed["gift_states"]["403"]["credential_revision"] != first_revision
         count = len(harness.client.calls)
-        await harness.service.refresh_gifts(team["team_id"])
-        assert len(harness.client.calls) == count
         harness.client.responses.append(quota(1))
-        refreshed = await harness.service.refresh_gifts(team["team_id"], force=True)
+        refreshed = await harness.service.refresh_gifts(team["team_id"])
         assert refreshed["gift_states"]["403"]["status"] == "pending"
         harness.credentials.delete(OWNER)
         unknown = await harness.service.refresh_gifts(team["team_id"])
@@ -929,7 +926,7 @@ def test_gift_cache_tracks_credential_replacement_deletion_and_explicit_refresh(
     asyncio.run(run())
 
 
-def test_daily_gift_cache_survives_service_and_credential_store_restart(harness):
+def test_quota_refresh_after_restart_reads_current_state(harness):
     async def run():
         team = await harness.create()
         harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
@@ -942,9 +939,10 @@ def test_daily_gift_cache_survives_service_and_credential_store_restart(harness)
             client=harness.client,
             clock=harness.clock,
         )
+        harness.client.responses.append(quota(1))
         result = await restored.refresh_gifts(team["team_id"])
-        assert result["gift_states"]["403"]["status"] == "claimed"
-        assert len(harness.client.calls) == count
+        assert result["gift_states"]["403"]["status"] == "pending"
+        assert len(harness.client.calls) == count + 1
 
     asyncio.run(run())
 
@@ -1012,5 +1010,59 @@ def test_duplicate_server_binding_preserves_existing_manual_team(harness):
         assert error.value.code == "duplicate_team"
         assert harness.store.get_team(old["team_id"]) == old
         assert harness.store.get_team(first["team_id"]) == first
+
+    asyncio.run(run())
+
+
+def test_daily_status_transitions_ignore_manual_history_and_stale_days(harness):
+    from core.reminder import member_rows
+
+    async def run():
+        old = harness.manual()
+        harness.store.mark_done(old["team_id"], OWNER)
+        harness.save()
+        harness.client.responses.extend([info(), points()])
+        team = await harness.service.refresh(old["team_id"], GROUP)
+        team_id = team["team_id"]
+        assert harness.store.member_checkin_days(team_id) == {}
+        for remain, expected in [(1, "pending"), (0, "done"), (1, "pending")]:
+            harness.client.responses.append(
+                quota(rewards={"522114": {"remain": remain}})
+            )
+            team = await harness.service.refresh_gifts(team_id)
+            rows = member_rows(
+                team, harness.store.day_record(team_id)["done"], today="2026-11-03"
+            )
+            assert (
+                next(row for row in rows if row["member_id"] == "403")["checkin_status"]
+                == expected
+            )
+            assert harness.store.member_checkin_days(team_id) == (
+                {"403": 1} if remain == 0 else {}
+            )
+        harness.client.responses.append(quota(rewards={"522114": {"remain": 0}}))
+        team = await harness.service.refresh_gifts(team_id)
+        harness.clock.value = datetime(2026, 11, 4, 10, tzinfo=TZ)
+        assert all(not row["done"] for row in member_rows(team, {}, today="2026-11-04"))
+        harness.client.responses.append((None, 503))
+        team = await harness.service.refresh_gifts(team_id)
+        assert team["gift_states"]["403"]["checkin"] == "unknown"
+        assert harness.store.member_checkin_days(team_id) == {"403": 1}
+        assert not harness.store.day_record(team_id).get("verified")
+        harness.store.clear_owner_observations(team_id, OWNER)
+        assert "403" not in harness.store.get_team(team_id)["gift_states"]
+        assert harness.store.member_checkin_days(team_id) == {"403": 1}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("remain", [None, -1, True, "invalid"])
+def test_invalid_daily_quota_is_unknown_not_cumulative_points(harness, remain):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.append(quota(rewards={"522114": {"remain": remain}}))
+        team = await harness.service.refresh_gifts(team["team_id"])
+        assert team["gift_states"]["403"]["checkin"] == "unknown"
+        assert harness.store.member_checkin_days(team["team_id"]) == {}
 
     asyncio.run(run())
