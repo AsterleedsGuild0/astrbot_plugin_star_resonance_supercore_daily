@@ -23,6 +23,9 @@ def test_scheduler_fires_at_each_slot():
         done = asyncio.Event()
 
         async def fake_sleep(delay):
+            if done.is_set():
+                # 达到预期回调数后暂停虚拟时间，等待测试取消调度任务。
+                await asyncio.Event().wait()
             clock.value = clock.value + timedelta(seconds=delay)
             await asyncio.sleep(0)
 
