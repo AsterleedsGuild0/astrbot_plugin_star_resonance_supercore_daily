@@ -1,0 +1,40 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "运行插件测试",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "console": "integratedTerminal",
+      "args": ["-q"],
+      "justMyCode": true
+    },
+    {
+      "name": "生成完整 CHANGELOG",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/generate_changelog.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": ["--all", "--output", "${workspaceFolder}/CHANGELOG.md"]
+    },
+    {
+      "name": "打包插件",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/package_plugin.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "打包开发版插件",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/package_plugin.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": ["--dev-version"]
+    }
+  ]
+}
