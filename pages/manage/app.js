@@ -568,6 +568,224 @@ function currentBindings() {
   return state.overview.bindings.map(({ platform_id, group_id }) => ({ platform_id, group_id }));
 }
 
+/* ------------------------------------------------------------------ 凭证 */
+
+const credentials = { rows: null, consent: "", loading: false, saving: false, deleting: false, confirming: null };
+
+function clearCredentialInput() {
+  $("credential-content").value = "";
+  $("credential-owner").value = "";
+  $("credential-confirmed").checked = false;
+  $("credential-save").disabled = true;
+}
+
+function closeCredentialForm() {
+  clearCredentialInput();
+  $("credential-form").hidden = true;
+  $("credentials-open").setAttribute("aria-expanded", "false");
+  $("credential-error").textContent = "";
+}
+
+function credentialTime(value) {
+  if (!value) return "尚无成功使用记录";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "时间不可用";
+  const parts = zonedParts(date);
+  return `${parts.date} ${parts.time}`;
+}
+
+function renderCredentials() {
+  const list = $("credentials-list");
+  list.setAttribute("aria-busy", String(credentials.loading));
+  if (credentials.rows === null) {
+    list.innerHTML = credentials.loading
+      ? '<p class="list-empty">正在加载凭证与提交说明…</p>' : "";
+    return;
+  }
+  if (!credentials.rows.length) {
+    list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可私聊 Bot 发送“超核 登录”；扫码不可用时，管理员可在此录入。</p>';
+    return;
+  }
+  const groups = new Map();
+  for (const row of credentials.rows) {
+    const key = row.team_id == null || row.team_id === "" ? null : String(row.team_id);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  list.innerHTML = [...groups.entries()].sort(([a], [b]) => (a === null) - (b === null)).map(([id, rows]) => {
+    const team = id === null ? "未关联小队" : (rows.find((row) => row.team_name)?.team_name || "小队");
+    return `<section class="credential-group">
+      <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
+      <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
+      <table class="bindings credential-table">
+        <thead><tr><th scope="col">所有者 QQ</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <tbody>${rows.map((row) => {
+          const owner = String(row.owner_qq);
+          const confirming = credentials.confirming === owner;
+          return `<tr>
+            <th scope="row" class="num credential-owner">${esc(owner)}</th>
+            <td>${row.verified === true ? "已核对" : "未核对"}</td>
+            <td class="num">${esc(credentialTime(row.last_used_at))}</td>
+            <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
+            <td class="cell-action">${confirming
+              ? `<div class="confirm"><span class="confirm-text">删除此行凭证？不可恢复；不会撤销 QQ 授权。</span>
+                <button class="btn btn-danger" type="button" data-credential-action="confirm" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>${credentials.deleting ? "删除中…" : "确认删除"}</button>
+                <button class="btn btn-quiet" type="button" data-credential-action="cancel" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>取消</button></div>`
+              : `<button class="btn btn-danger-quiet" type="button" data-credential-action="delete" data-owner="${esc(owner)}" ${credentials.saving || credentials.deleting || credentials.loading || !credentials.consent ? "disabled" : ""}>删除</button>`}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div></section>`;
+  }).join("");
+}
+
+async function loadCredentials() {
+  if (credentials.loading || credentials.saving || credentials.deleting) return;
+  closeCredentialForm();
+  credentials.confirming = null;
+  credentials.loading = true;
+  credentials.consent = "";
+  $("credentials-open").disabled = true;
+  $("credentials-refresh").disabled = true;
+  $("credentials-status").textContent = credentials.rows === null ? "" : "正在刷新，以下为上次加载的记录。";
+  renderCredentials();
+  try {
+    const data = await bridge.apiGet("panel/credentials");
+    if (!Array.isArray(data.credentials) || typeof data.consent_text !== "string" || !data.consent_text.trim()) {
+      throw new Error("Invalid credential metadata");
+    }
+    credentials.rows = data.credentials;
+    credentials.consent = data.consent_text;
+    $("credential-consent").textContent = credentials.consent;
+    $("credentials-status").textContent = `共 ${credentials.rows.length} 份凭证；仅展示管理信息，不回显凭证。`;
+  } catch {
+    $("credentials-status").textContent = credentials.rows === null
+      ? "凭证列表加载失败，请点击“刷新列表”重试。"
+      : "刷新失败，以下为上次加载的记录；请重新刷新后再操作。";
+  } finally {
+    credentials.loading = false;
+    $("credentials-open").disabled = !credentials.consent;
+    $("credentials-refresh").disabled = false;
+    renderCredentials();
+  }
+}
+
+async function saveCredential(event) {
+  event.preventDefault();
+  if (credentials.saving) return;
+  let payload = {
+    owner_qq: $("credential-owner").value.trim(),
+    content: $("credential-content").value,
+    confirmed: $("credential-confirmed").checked,
+  };
+  clearCredentialInput();
+  if (!credentials.consent || !payload.confirmed || !/^[1-9]\d{4,11}$/.test(payload.owner_qq) || !payload.content.trim()) {
+    payload = null;
+    $("credential-error").textContent = "请填写所有者 QQ、粘贴凭证并勾选确认。输入已清空，请重新录入。";
+    $("credential-owner").focus();
+    return;
+  }
+  credentials.saving = true;
+  credentials.confirming = null;
+  $("credential-fields").disabled = true;
+  $("credentials-open").disabled = true;
+  $("credentials-refresh").disabled = true;
+  $("credential-save").textContent = "正在核对…";
+  $("credential-error").textContent = "";
+  renderCredentials();
+  let saved = false;
+  try {
+    const pending = bridge.apiPost("panel/credentials", payload);
+    payload = null;
+    const result = await pending;
+    if (result?.saved !== true) throw new Error("Credential not saved");
+    saved = true;
+  } catch {
+    const message = "未能确认保存成功。请先刷新列表核实；如未保存，请检查四项请求头、所有者 QQ 和活动登录状态后重新录入。";
+    if ($("credential-form").hidden) showToast(message, "bad");
+    else $("credential-error").textContent = message;
+  } finally {
+    payload = null;
+    credentials.saving = false;
+    $("credential-fields").disabled = false;
+    $("credential-save").textContent = "核对并保存";
+    $("credentials-open").disabled = !credentials.consent;
+    $("credentials-refresh").disabled = false;
+    renderCredentials();
+  }
+  if (saved) {
+    closeCredentialForm();
+    showToast("凭证已保存；已有凭证已替换");
+    await loadCredentials();
+  }
+}
+
+$("credentials-open").addEventListener("click", () => {
+  if (!credentials.consent || credentials.saving) return;
+  closeCredentialForm();
+  $("credential-form").hidden = false;
+  $("credentials-open").setAttribute("aria-expanded", "true");
+  $("credential-owner").focus();
+});
+$("credential-close").addEventListener("click", () => {
+  closeCredentialForm();
+  $("tab-credentials").focus();
+});
+$("credential-confirmed").addEventListener("change", () => {
+  $("credential-save").disabled = !$("credential-confirmed").checked || credentials.saving || !credentials.consent;
+});
+$("credential-form").addEventListener("submit", saveCredential);
+$("credential-form").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeCredentialForm();
+    $("tab-credentials").focus();
+  }
+});
+$("credentials-refresh").addEventListener("click", loadCredentials);
+$("credentials-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-credential-action]");
+  if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
+  const owner = button.dataset.owner;
+  const action = button.dataset.credentialAction;
+  if (action === "delete" || action === "cancel") {
+    closeCredentialForm();
+    credentials.confirming = action === "delete" ? owner : null;
+    renderCredentials();
+    const next = action === "delete" ? "cancel" : "delete";
+    [...$("credentials-list").querySelectorAll(`[data-credential-action="${next}"]`)]
+      .find((item) => item.dataset.owner === owner)?.focus();
+    return;
+  }
+  if (action !== "confirm" || credentials.confirming !== owner) return;
+  credentials.deleting = true;
+  $("credentials-open").disabled = true;
+  $("credentials-refresh").disabled = true;
+  renderCredentials();
+  let deleted = false;
+  try {
+    const result = await bridge.apiPost("panel/credentials/delete", { owner_qq: owner });
+    if (typeof result?.deleted !== "boolean") throw new Error("Invalid deletion result");
+    deleted = true;
+    showToast(result.deleted ? "凭证已删除；如需撤销授权，请到 QQ 授权管理操作" : "凭证已不存在");
+    credentials.rows = credentials.rows.filter((row) => String(row.owner_qq) !== owner);
+    credentials.confirming = null;
+  } catch {
+    showToast("未能确认删除结果，请刷新列表核实后重试。", "bad");
+  } finally {
+    credentials.deleting = false;
+    $("credentials-open").disabled = !credentials.consent;
+    $("credentials-refresh").disabled = false;
+    renderCredentials();
+    $("credentials-refresh").focus();
+  }
+  if (deleted) await loadCredentials();
+});
+window.addEventListener("pagehide", closeCredentialForm);
+window.addEventListener("beforeunload", clearCredentialInput);
+window.addEventListener("pageshow", clearCredentialInput);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) closeCredentialForm();
+});
+
 /* ------------------------------------------------------------------ 设置 */
 
 const toLocal = (text) => (text ? text.replace(" ", "T") : "");
@@ -625,9 +843,10 @@ async function saveSettings(event) {
 
 /* ------------------------------------------------------------------ 标签页 */
 
-const TABS = ["teams", "bindings", "settings"];
+const TABS = ["teams", "bindings", "settings", "credentials"];
 
 function selectTab(name, focus = false) {
+  if (name !== "credentials") closeCredentialForm();
   for (const tab of TABS) {
     const button = $(`tab-${tab}`);
     const active = tab === name;
@@ -637,6 +856,7 @@ function selectTab(name, focus = false) {
     if (active && focus) button.focus();
   }
   if (name === "bindings" && state.selectedBot) loadGroups(state.selectedBot);
+  if (name === "credentials") loadCredentials();
 }
 
 /* ------------------------------------------------------------------ 渲染与事件 */

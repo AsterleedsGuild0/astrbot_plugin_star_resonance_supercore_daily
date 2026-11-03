@@ -1,0 +1,421 @@
+"""Encrypted activity credentials and read-only owner verification."""
+
+import copy
+import json
+import os
+import re
+import shlex
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import aiohttp
+from cryptography.fernet import Fernet
+
+
+HEADER_NAMES = ("T-OPENID", "T-APPID", "T-ACCESS-TOKEN", "T-ACCOUNT-TYPE")
+ACTIVITY_URL = "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
+ACTIVITY_REFERER = (
+    "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/"
+)
+CONSENT_TEXT = """已验证：`T-ACCESS-TOKEN` 是 QQ 互联（QQ Connect）为应用 `101813972` 签发的 OAuth access_token。用它调用 `https://graph.qq.com/oauth2.0/me` 返回的 `client_id` 为 `101813972`，`openid` 与 `T-OPENID` 相同。QQ 互联文档写明 access_token 默认有效期 60 天。
+
+据此判断（推测，未逐项验证）：
+
+- **不影响 QQ 账号本身**：它不是 QQ 登录态（`skey`、`p_skey` 等），不能登录 QQ、读取聊天和好友、修改密码；对 QQ 开放接口的权限仅限该应用获得的授权范围，通常是读取昵称和头像。
+- **影响该应用下的活动平台**：持有者可以以队员身份操作心悦/超核活动平台上接受此应用登录的活动，包括领取奖励、抽奖消耗次数、退出或加入小队、查看或修改实物奖品收货地址（含手机号）；“无忧定制”等页面也会接收同一 token。支付需要额外的支付验证，单凭此 token 应无法扣款。
+- **撤销方式**：在 QQ 的授权管理中取消对该应用的授权，或等待过期。
+
+插件只调用查询流程（#4 另加每日签到），但存储方必须按上述影响范围保护凭证。
+
+凭证保存在插件作者维护的 Bot 上，请根据你对该 Bot 的信任自行决定是否提交。
+扫码期间临时持有的 QQ 登录态权限比活动 token 更大；它只在内存中存在，兑换完成后立即丢弃。上述活动 token 的权限说明不适用于临时 QQ 登录态。
+密钥与数据在同一台主机上，加密只防止状态文件、备份被单独拷走后泄露，不防主机被入侵。"""
+
+_MESSAGES = {
+    "network": "网络或 HTTP 请求失败，请稍后重试。",
+    "scan": "扫码状态异常，请重新登录或改用管理面板录入。",
+    "authorization": "登录授权校验失败，请重新登录。",
+    "exchange": "活动凭证兑换失败，请重新登录。",
+    "activity": "活动凭证无效或业务校验失败，请重新提交。",
+    "identity": "身份核对失败，请确认所有者、扫码账号和小队本人一致。",
+}
+_REASONS = {
+    "expired": "二维码已过期，请重新发送“登录”。",
+    "fallback": "登录需要额外验证，请改用管理面板录入凭证。",
+    "storage": "凭证存储不可用，请联系管理员检查加密文件与密钥。",
+    "headers": "请提供完整且有效的四项活动请求头。",
+    "no_team": "凭证所属账号尚无小队，无法保存凭证。",
+    "missing_self": "小队中未找到凭证所属的本人项，无法保存凭证。",
+    "multiple_self": "小队中存在多个本人项，无法核对身份。",
+    "malformed_identity": "小队或身份字段格式异常，无法核对身份。",
+    "mismatch": "凭证本人、扫码账号或所有者不一致，无法保存凭证。",
+}
+
+
+class CredentialError(Exception):
+    def __init__(self, category: str, reason: str | None = None) -> None:
+        self.category = category if category in _MESSAGES else "activity"
+        self.reason = reason if reason in _REASONS else None
+        super().__init__(_REASONS.get(self.reason, _MESSAGES[self.category]))
+
+
+def _qq(value: object) -> bool:
+    return (
+        isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{4,19}", value) is not None
+    )
+
+
+def _team_id(value: object) -> bool:
+    return (type(value) is int and value >= 0) or (
+        type(value) is str and re.fullmatch(r"[0-9]{1,40}", value) is not None
+    )
+
+
+def _headers(value: object) -> dict[str, str]:
+    if not isinstance(value, dict) or set(value) != set(HEADER_NAMES):
+        raise CredentialError("activity", "headers")
+    if any(
+        not isinstance(v, str)
+        or not v
+        or len(v) > 4096
+        or any(ord(c) < 33 or ord(c) == 127 for c in v)
+        for v in value.values()
+    ):
+        raise CredentialError("activity", "headers")
+    if (
+        value["T-ACCOUNT-TYPE"] not in {"qc", "wx"}
+        or not value["T-APPID"].isascii()
+        or not value["T-APPID"].isdigit()
+    ):
+        raise CredentialError("activity", "headers")
+    return {name: value[name] for name in HEADER_NAMES}
+
+
+def parse_headers(text: str) -> dict[str, str]:
+    """Parse header text or shell-quoted cURL, without executing any input."""
+    if not isinstance(text, str) or len(text) > 131072:
+        raise CredentialError("activity", "headers")
+    candidates = []
+    try:
+        if re.match(r"^\s*curl(?:\s|$)", text):
+            words = shlex.split(text.replace("\\\r\n", "").replace("\\\n", ""))
+            index = 1
+            while index < len(words):
+                word = words[index]
+                if word in {"-H", "--header"}:
+                    index += 1
+                    if index >= len(words):
+                        raise ValueError
+                    candidates.append(words[index])
+                elif word.startswith("--header="):
+                    candidates.append(word[len("--header=") :])
+                elif word.startswith("-H") and len(word) > 2:
+                    candidates.append(word[2:])
+                index += 1
+        else:
+            candidates = text.splitlines()
+        result = {}
+        for item in candidates:
+            name, separator, value = item.partition(":")
+            name = name.strip().upper()
+            if name not in HEADER_NAMES:
+                continue
+            if not separator or name in result:
+                raise ValueError
+            result[name] = value.strip()
+        return _headers(result)
+    except (ValueError, TypeError):
+        raise CredentialError("activity", "headers") from None
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
+    """The temporary file contains only ciphertext (or a standalone key)."""
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class CredentialStore:
+    def __init__(self, data_dir: str | Path) -> None:
+        self.key_path = Path(data_dir) / "credentials.key"
+        self.data_path = Path(data_dir) / "credentials.enc"
+        self._records = {}
+        try:
+            self.key_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.key_path.is_symlink() or self.data_path.is_symlink():
+                raise ValueError
+            if self.data_path.exists() and not self.key_path.exists():
+                raise ValueError
+            if not self.key_path.exists():
+                _atomic_write(self.key_path, Fernet.generate_key())
+            os.chmod(self.key_path, 0o600)
+            self._fernet = Fernet(self.key_path.read_bytes())
+            if self.data_path.exists():
+                os.chmod(self.data_path, 0o600)
+                records = json.loads(self._fernet.decrypt(self.data_path.read_bytes()))
+                if not isinstance(records, dict):
+                    raise ValueError
+                for owner, record in records.items():
+                    self._validate_record(owner, record)
+                self._records = records
+        except Exception:
+            raise CredentialError("activity", "storage") from None
+
+    @staticmethod
+    def _validate_record(owner: str, record: dict) -> None:
+        fields = {
+            "owner_qq",
+            "headers",
+            "team_id",
+            "team_name",
+            "verified",
+            "consent_at",
+            "last_used_at",
+            "invalid",
+        }
+        if (
+            not _qq(owner)
+            or not isinstance(record, dict)
+            or set(record) != fields
+            or record["owner_qq"] != owner
+        ):
+            raise CredentialError("identity")
+        _headers(record["headers"])
+        if type(record["verified"]) is not bool or type(record["invalid"]) is not bool:
+            raise CredentialError("identity")
+        for field in ("consent_at", "last_used_at"):
+            if not isinstance(record[field], str) or not record[field]:
+                raise CredentialError("identity")
+            try:
+                stamp = datetime.fromisoformat(record[field])
+                if stamp.tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                raise CredentialError("identity") from None
+        if record["team_id"] is not None and not _team_id(record["team_id"]):
+            raise CredentialError("identity")
+        if record["team_name"] is not None and (
+            not isinstance(record["team_name"], str) or len(record["team_name"]) > 512
+        ):
+            raise CredentialError("identity")
+        for value in (record["team_id"], record["team_name"]):
+            if value is not None and any(
+                secret in str(value)
+                for secret in (
+                    record["headers"]["T-OPENID"],
+                    record["headers"]["T-ACCESS-TOKEN"],
+                )
+            ):
+                raise CredentialError("identity")
+
+    def _persist(self, records: dict) -> None:
+        try:
+            # Do not recreate a deleted/replaced key while an instance is alive.
+            if self.key_path.is_symlink() or self.data_path.is_symlink():
+                raise ValueError
+            key = self.key_path.read_bytes()
+            if Fernet(key).decrypt(self._fernet.encrypt(b"key-check")) != b"key-check":
+                raise ValueError
+            os.chmod(self.key_path, 0o600)
+            encrypted = self._fernet.encrypt(
+                json.dumps(records, ensure_ascii=False).encode("utf-8")
+            )
+            _atomic_write(self.data_path, encrypted)
+        except Exception:
+            raise CredentialError("activity", "storage") from None
+        self._records = records
+
+    def save(
+        self,
+        owner_qq: str,
+        headers: dict,
+        *,
+        verified: bool,
+        consent_at: str,
+        team_id=None,
+        team_name=None,
+    ) -> None:
+        record = {
+            "owner_qq": owner_qq,
+            "headers": _headers(headers),
+            "verified": verified,
+            "consent_at": consent_at,
+            "team_id": team_id,
+            "team_name": team_name,
+            "last_used_at": datetime.now(timezone.utc).isoformat(),
+            "invalid": False,
+        }
+        self._validate_record(owner_qq, record)
+        records = dict(self._records)
+        records[owner_qq] = record
+        self._persist(records)
+
+    def delete(self, owner_qq: str) -> bool:
+        if not _qq(owner_qq):
+            raise CredentialError("identity")
+        if owner_qq not in self._records:
+            return False
+        records = dict(self._records)
+        del records[owner_qq]
+        self._persist(records)
+        return True
+
+    def rows(self) -> list[dict]:
+        return [
+            {
+                key: copy.deepcopy(value)
+                for key, value in record.items()
+                if key != "headers"
+            }
+            for record in self._records.values()
+        ]
+
+    def get(self, owner_qq: str) -> dict | None:
+        return copy.deepcopy(self._records.get(owner_qq))
+
+
+def _zero(value: object) -> bool:
+    return type(value) is int and value == 0 or type(value) is str and value == "0"
+
+
+def _verify_payload(
+    payload: object, owner_qq: str, scanned_qq: str | None, headers: dict
+) -> dict:
+    if not isinstance(payload, dict) or not _zero(payload.get("ret")):
+        raise CredentialError("activity")
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (ValueError, TypeError):
+            raise CredentialError("activity") from None
+    if (
+        not isinstance(business, dict)
+        or not _zero(business.get("ret"))
+        or not _zero(business.get("status"))
+    ):
+        raise CredentialError("activity")
+    team = business.get("data")
+    if (
+        not isinstance(team, dict)
+        or type(team.get("exist")) is not int
+        or team["exist"] not in (0, 1)
+    ):
+        raise CredentialError("identity", "malformed_identity")
+    if team["exist"] == 0:
+        raise CredentialError("identity", "no_team")
+    mates = team.get("team_mates")
+    if not isinstance(mates, list):
+        raise CredentialError("identity", "malformed_identity")
+    selves = []
+    for mate in mates:
+        if (
+            not isinstance(mate, dict)
+            or type(mate.get("self")) is not int
+            or mate["self"] not in (0, 1)
+            or not isinstance(mate.get("uid"), str)
+            or not mate["uid"]
+        ):
+            raise CredentialError("identity", "malformed_identity")
+        if mate["self"] == 1:
+            selves.append(mate)
+    if not selves:
+        raise CredentialError("identity", "missing_self")
+    if len(selves) > 1:
+        raise CredentialError("identity", "multiple_self")
+    uid = selves[0]["uid"]
+    verified = False
+    if _qq(uid):
+        if uid != owner_qq or scanned_qq is not None and uid != scanned_qq:
+            raise CredentialError("identity", "mismatch")
+        verified = True
+    elif (
+        scanned_qq is not None
+        or headers["T-ACCOUNT-TYPE"] != "wx"
+        or re.fullmatch(r"[A-Za-z0-9_-]{28}", uid) is None
+        or uid.isdigit()
+    ):
+        raise CredentialError("identity", "malformed_identity")
+    team_id, team_name = team.get("team_id"), team.get("team_name")
+    if not _team_id(team_id) or not isinstance(team_name, str) or len(team_name) > 512:
+        raise CredentialError("identity", "malformed_identity")
+    # Remote display metadata must not echo credentials into dashboard responses.
+    if any(
+        secret in str(value)
+        for value in (team_id, team_name)
+        for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
+    ):
+        raise CredentialError("identity", "malformed_identity")
+    return {"verified": verified, "team_id": team_id, "team_name": team_name}
+
+
+async def verify_owner(
+    headers: dict, owner_qq: str, *, scanned_qq: str | None = None, client=None
+) -> dict:
+    headers = _headers(headers)
+    if not _qq(owner_qq) or scanned_qq is not None and not _qq(scanned_qq):
+        raise CredentialError("identity", "malformed_identity")
+    if scanned_qq is not None and scanned_qq != owner_qq:
+        raise CredentialError("identity", "mismatch")
+    if client is None:
+        async with aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
+        ) as session:
+            return await verify_owner(
+                headers, owner_qq, scanned_qq=scanned_qq, client=session
+            )
+    request_headers = {
+        **headers,
+        "T-MODE": "true",
+        "T-ACT-ENV": "production",
+        "T-DEVICE-TYPE": "pc",
+        "X-Request-Source": "ceiba",
+        "Origin": "https://act.supercore.qq.com",
+        "Referer": ACTIVITY_REFERER,
+    }
+    body = {
+        "biz_id": "supercore",
+        "act_id": 31015,
+        "flow_id": 522109,
+        "role": {},
+        "gid": "1488",
+        "data": json.dumps(
+            {
+                "ceiba_plat_id": "ios",
+                "gid": "1488",
+                "c_bind_club_id": "",
+                "user_attach": "{}",
+                "c_frontend_context": json.dumps({"via": "", "via_source": "C31015"}),
+                "cExtData": {},
+            }
+        ),
+    }
+    try:
+        async with client.post(
+            ACTIVITY_URL,
+            params={"flowId": "522109", "actId": "31015"},
+            headers=request_headers,
+            json=body,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as response:
+            if response.status != 200:
+                raise CredentialError("network")
+            try:
+                payload = await response.json(content_type=None)
+            except (ValueError, TypeError):
+                raise CredentialError("activity") from None
+    except CredentialError:
+        raise
+    except Exception:
+        raise CredentialError("network") from None
+    return _verify_payload(payload, owner_qq, scanned_qq, headers)

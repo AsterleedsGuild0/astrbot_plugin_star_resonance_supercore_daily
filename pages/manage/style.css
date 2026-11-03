@@ -1789,3 +1789,145 @@ h1 {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft);
 }
+
+/* ------------------------------------------------------------------ 凭证 */
+
+.credentials-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.credentials-head > div {
+  flex: 1 1 340px;
+}
+
+.credentials-head .btn {
+  flex: none;
+}
+
+.credential-form {
+  margin: 20px 0 28px;
+}
+
+.credential-form .field,
+.credential-consent,
+.credential-confirm {
+  font-size: 14px;
+}
+
+.credential-form textarea {
+  width: 100%;
+  min-height: 140px;
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  caret-color: var(--accent);
+}
+
+.credential-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.credential-consent-title {
+  margin: 24px 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.credential-consent {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  color: var(--ink);
+}
+
+.credential-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+
+.credential-confirm input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.credential-group {
+  margin-top: 24px;
+}
+
+.credential-group h3 {
+  overflow-wrap: anywhere;
+}
+
+.credential-table-wrap {
+  overflow-x: auto;
+  scrollbar-color: var(--line-strong) var(--surface);
+}
+
+.credential-table {
+  min-width: 660px;
+}
+
+.credential-table th {
+  letter-spacing: normal;
+}
+
+.credential-table .credential-owner {
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.credential-table .confirm {
+  max-width: 260px;
+  justify-content: flex-end;
+}
+
+.credential-table .confirm-text {
+  flex-basis: 100%;
+  text-align: left;
+}
+
+.credential-table tr:last-child th {
+  border-bottom: 0;
+}
+
+@media (max-width: 560px) {
+  .credentials-head > div {
+    flex-basis: 100%;
+  }
+
+  .credential-table th:nth-child(2),
+  .credential-table td:nth-child(2) {
+    display: table-cell;
+  }
+
+  .credential-table th:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--surface);
+  }
+
+  .credential-form .field-group {
+    padding: 20px 16px;
+  }
+
+  #panel-credentials .btn,
+  #panel-credentials input[type="text"] {
+    min-height: 44px;
+  }
+}

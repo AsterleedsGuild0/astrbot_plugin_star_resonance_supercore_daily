@@ -1,1 +1,2 @@
-# 运行时无第三方依赖，仅使用 AstrBot 内置的 aiohttp/httpx 与标准库。
+aiohttp>=3.9
+cryptography>=44.0.3

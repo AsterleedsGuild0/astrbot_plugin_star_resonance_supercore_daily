@@ -1,0 +1,481 @@
+import asyncio
+import copy
+import json
+import stat
+from datetime import datetime
+
+import pytest
+from cryptography.fernet import Fernet
+
+from core.credentials import (
+    CONSENT_TEXT,
+    CredentialError,
+    CredentialStore,
+    parse_headers,
+    verify_owner,
+)
+
+
+OWNER = "990000001"
+OTHER = "990000002"
+TOKEN = "FAKE_ACCESS_TOKEN_NEVER_VALID"
+OPENID = "FAKE_OPENID_NEVER_VALID"
+COOKIE = "FAKE_LOGIN_COOKIE_NEVER_VALID"
+HEADERS = {
+    "T-OPENID": OPENID,
+    "T-APPID": "101813972",
+    "T-ACCESS-TOKEN": TOKEN,
+    "T-ACCOUNT-TYPE": "qc",
+}
+CONSENT_AT = "2026-11-03T00:00:00+00:00"
+
+
+def save(store, owner=OWNER, headers=None, **kwargs):
+    store.save(
+        owner,
+        headers or HEADERS,
+        verified=True,
+        consent_at=CONSENT_AT,
+        team_id=123,
+        team_name="虚构测试队",
+        **kwargs,
+    )
+
+
+def team_payload(*, uid=OWNER, encoded=False):
+    business = {
+        "ret": 0,
+        "status": 0,
+        "data": {
+            "exist": 1,
+            "team_id": 123,
+            "team_name": "虚构测试队",
+            "team_mates": [{"self": 0, "uid": OTHER}, {"self": 1, "uid": uid}],
+        },
+    }
+    return {"ret": 0, "data": json.dumps(business) if encoded else business}
+
+
+class Response:
+    def __init__(self, payload, status=200):
+        self.payload, self.status = payload, status
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self, **kwargs):
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        return self.payload
+
+
+class Client:
+    def __init__(self, payload, status=200):
+        self.payload, self.status, self.calls = payload, status, []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return Response(self.payload, self.status)
+
+
+def verify(payload, *, headers=None, owner=OWNER, scanned=None, status=200):
+    client = Client(payload, status)
+    result = asyncio.run(
+        verify_owner(headers or HEADERS, owner, scanned_qq=scanned, client=client)
+    )
+    return result, client
+
+
+def test_entire_record_encrypted_reopen_modes_and_no_logs(tmp_path, caplog):
+    store = CredentialStore(tmp_path)
+    save(store)
+    assert set(item.name for item in tmp_path.iterdir()) == {
+        "credentials.key",
+        "credentials.enc",
+    }
+    for path in tmp_path.iterdir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        content = path.read_bytes()
+        for secret in (OWNER, TOKEN, OPENID, COOKIE, f"ptnick_{OWNER}", "虚构测试队"):
+            assert secret.encode() not in content
+    decrypted = json.loads(
+        Fernet(store.key_path.read_bytes()).decrypt(store.data_path.read_bytes())
+    )
+    assert decrypted[OWNER]["headers"] == HEADERS
+    reopened = CredentialStore(tmp_path)
+    assert reopened.get(OWNER)["headers"] == HEADERS
+    row = reopened.rows()[0]
+    assert set(row) == {
+        "owner_qq",
+        "team_id",
+        "team_name",
+        "verified",
+        "consent_at",
+        "last_used_at",
+        "invalid",
+    }
+    assert row["verified"] is True and row["invalid"] is False
+    assert datetime.fromisoformat(row["last_used_at"]).tzinfo is not None
+    assert row["consent_at"] == CONSENT_AT
+    assert not caplog.records
+    for secret in (TOKEN, OPENID, COOKIE):
+        assert secret not in json.dumps(row)
+
+
+def test_replacement_global_and_deletion(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    updated = {**HEADERS, "T-ACCESS-TOKEN": "FAKE_REPLACEMENT_TOKEN"}
+    save(store, headers=updated)
+    assert len(store.rows()) == 1
+    assert CredentialStore(tmp_path).get(OWNER)["headers"] == updated
+    assert store.delete(OWNER) is True
+    assert store.delete(OWNER) is False
+    assert CredentialStore(tmp_path).rows() == []
+    assert CredentialStore(tmp_path).get(OWNER) is None
+    assert (
+        json.loads(
+            Fernet(store.key_path.read_bytes()).decrypt(store.data_path.read_bytes())
+        )
+        == {}
+    )
+
+
+def test_returned_records_cannot_mutate_store(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    store.get(OWNER)["headers"]["T-ACCESS-TOKEN"] = "FAKE_MUTATION"
+    store.rows()[0]["owner_qq"] = OTHER
+    assert store.get(OWNER)["headers"] == HEADERS
+    assert store.rows()[0]["owner_qq"] == OWNER
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing_key", "bad_key", "wrong_key", "bad_data", "bad_structure"]
+)
+def test_corruption_fails_closed_without_overwriting(tmp_path, damage):
+    store = CredentialStore(tmp_path)
+    save(store)
+    if damage == "missing_key":
+        store.key_path.unlink()
+    elif damage == "bad_key":
+        store.key_path.write_bytes(b"FAKE_INVALID_KEY")
+    elif damage == "wrong_key":
+        store.key_path.write_bytes(Fernet.generate_key())
+    elif damage == "bad_data":
+        store.data_path.write_bytes(b"FAKE_BROKEN_CIPHERTEXT")
+    else:
+        store.data_path.write_bytes(
+            Fernet(store.key_path.read_bytes()).encrypt(b'{"bad": {}}')
+        )
+    before = store.data_path.read_bytes()
+    with pytest.raises(CredentialError) as error:
+        CredentialStore(tmp_path)
+    assert error.value.category == "activity"
+    assert store.data_path.read_bytes() == before
+    if damage == "missing_key":
+        assert not store.key_path.exists()
+
+
+def test_live_instance_missing_key_cannot_replace_data(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    before = store.data_path.read_bytes()
+    store.key_path.unlink()
+    with pytest.raises(CredentialError):
+        store.delete(OWNER)
+    assert store.data_path.read_bytes() == before
+    assert store.get(OWNER) is not None
+
+
+def test_failed_atomic_write_preserves_records_and_only_encrypted_temporary(
+    tmp_path, monkeypatch
+):
+    store = CredentialStore(tmp_path)
+    save(store)
+    before = store.data_path.read_bytes()
+
+    def fail_replace(source, destination):
+        content = (
+            source.read_bytes()
+            if hasattr(source, "read_bytes")
+            else open(source, "rb").read()
+        )
+        for secret in (TOKEN, OPENID, OWNER):
+            assert secret.encode() not in content
+        raise OSError("FAKE_ERROR_WITH_" + TOKEN)
+
+    monkeypatch.setattr("core.credentials.os.replace", fail_replace)
+    with pytest.raises(CredentialError) as error:
+        store.delete(OWNER)
+    assert TOKEN not in str(error.value)
+    assert store.data_path.read_bytes() == before
+    assert store.get(OWNER) is not None
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+@pytest.mark.parametrize("curl", [False, True])
+def test_parse_discards_cookies_and_other_fields(curl):
+    lines = [f"{name.lower()}: {value}" for name, value in HEADERS.items()]
+    lines += [f"Cookie: ptnick_{OWNER}={COOKIE}", "X-Fake-Extra: FAKE_DISCARDED"]
+    content = (
+        "curl 'https://example.invalid/' "
+        + " ".join("-H '" + line + "'" for line in lines)
+        if curl
+        else "\n".join(lines)
+    )
+    assert parse_headers(content) == HEADERS
+    assert COOKIE not in json.dumps(parse_headers(content))
+
+
+def test_curl_parsing_never_executes_and_handles_options():
+    text = (
+        "curl https://example.invalid/ --header='T-OPENID: "
+        + OPENID
+        + "' -H'T-APPID: 101813972' -H 'T-ACCESS-TOKEN: "
+        + TOKEN
+        + "' --header 'T-ACCOUNT-TYPE: qc' --data '$(FAKE_NOT_A_COMMAND)'"
+    )
+    assert parse_headers(text) == HEADERS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        {},
+        "",
+        "curl -H",
+        "curl -H 'unterminated",
+        "T-OPENID: FAKE_ONLY",
+        "\n".join(f"{k}: {v}" for k, v in HEADERS.items())
+        + "\nT-OPENID: FAKE_DUPLICATE",
+    ],
+)
+def test_invalid_header_input_safe(text):
+    with pytest.raises(CredentialError) as error:
+        parse_headers(text)
+    assert error.value.category == "activity"
+    assert TOKEN not in str(error.value)
+    assert OPENID not in str(error.value)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_verification_uses_nested_business_and_only_522109(encoded):
+    result, client = verify(team_payload(encoded=encoded), scanned=OWNER)
+    assert result == {"verified": True, "team_id": 123, "team_name": "虚构测试队"}
+    assert len(client.calls) == 1
+    url, kwargs = client.calls[0]
+    assert url == "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
+    assert kwargs["params"] == {"flowId": "522109", "actId": "31015"}
+    assert kwargs["json"]["flow_id"] == 522109
+    assert kwargs["allow_redirects"] is False
+    assert "Cookie" not in kwargs["headers"]
+    assert COOKIE not in json.dumps(
+        {key: value for key, value in kwargs.items() if key != "timeout"}
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no_team",
+        "missing_self",
+        "duplicate_self",
+        "self_bool",
+        "self_string",
+        "uid_int",
+        "uid_empty",
+        "uid_object",
+        "mate_object",
+        "mates_object",
+        "wrong_uid",
+        "wrong_level",
+        "team_id_bool",
+        "team_name_object",
+    ],
+)
+def test_identity_failures(change):
+    payload = team_payload()
+    team = payload["data"]["data"]
+    if change == "no_team":
+        team["exist"] = 0
+    elif change == "missing_self":
+        team["team_mates"][1]["self"] = 0
+    elif change == "duplicate_self":
+        team["team_mates"].append(copy.deepcopy(team["team_mates"][1]))
+    elif change == "self_bool":
+        team["team_mates"][1]["self"] = True
+    elif change == "self_string":
+        team["team_mates"][1]["self"] = "1"
+    elif change in {"uid_int", "uid_empty", "uid_object", "wrong_uid"}:
+        team["team_mates"][1]["uid"] = {
+            "uid_int": int(OWNER),
+            "uid_empty": "",
+            "uid_object": {},
+            "wrong_uid": OTHER,
+        }[change]
+    elif change == "mate_object":
+        team["team_mates"].append(None)
+    elif change == "mates_object":
+        team["team_mates"] = {}
+    elif change == "wrong_level":
+        payload["data"]["team_mates"] = team.pop("team_mates")
+    elif change == "team_id_bool":
+        team["team_id"] = True
+    elif change == "team_name_object":
+        team["team_name"] = {}
+    with pytest.raises(CredentialError) as error:
+        verify(payload, scanned=OWNER)
+    expected_reason = {
+        "no_team": "no_team",
+        "missing_self": "missing_self",
+        "duplicate_self": "multiple_self",
+        "wrong_uid": "mismatch",
+    }.get(change, "malformed_identity")
+    assert error.value.reason == expected_reason
+    assert error.value.category == "identity"
+    assert OWNER not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ret": 7001, "msg": TOKEN},
+        {"ret": False, "data": {}},
+        {"ret": 0, "data": TOKEN},
+        {"ret": 0, "data": {"ret": 1, "status": 0}},
+        {"ret": 0, "data": {"ret": 0, "status": 1}},
+        {"ret": 0, "data": []},
+        None,
+    ],
+)
+def test_business_failures_are_safe(payload, caplog):
+    with pytest.raises(CredentialError) as error:
+        verify(payload)
+    assert error.value.category == "activity"
+    assert TOKEN not in str(error.value)
+    assert not caplog.records
+
+
+def test_management_wx_only_unchecked_and_qr_rejects():
+    wx_headers = {**HEADERS, "T-ACCOUNT-TYPE": "wx"}
+    payload = team_payload(uid="FAKE_WX_" + "x" * 20)
+    assert verify(payload, headers=wx_headers)[0]["verified"] is False
+    for headers, scanned in [(HEADERS, None), (wx_headers, OWNER)]:
+        with pytest.raises(CredentialError) as error:
+            verify(payload, headers=headers, scanned=scanned)
+        assert error.value.category == "identity"
+    for uid in ("FAKE_SHORT", "9" * 28, " " * 28):
+        with pytest.raises(CredentialError):
+            verify(team_payload(uid=uid), headers=wx_headers)
+
+
+def test_scanned_owner_mismatch_fails_before_request():
+    client = Client(team_payload())
+    with pytest.raises(CredentialError) as error:
+        asyncio.run(verify_owner(HEADERS, OWNER, scanned_qq=OTHER, client=client))
+    assert error.value.category == "identity"
+    assert error.value.reason == "mismatch"
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("status", [302, 403, 500])
+def test_http_failures_never_echo_payload(status):
+    with pytest.raises(CredentialError) as error:
+        verify({"message": TOKEN}, status=status)
+    assert error.value.category == "network"
+    assert TOKEN not in str(error.value)
+
+
+def test_network_and_decode_errors_do_not_echo_exception(caplog):
+    for exception, category in [
+        (RuntimeError(TOKEN + OPENID + COOKIE), "network"),
+        (ValueError(TOKEN), "activity"),
+    ]:
+        with pytest.raises(CredentialError) as error:
+            verify(exception)
+        assert error.value.category == category
+        assert error.value.__suppress_context__ is True
+        assert all(secret not in str(error.value) for secret in (TOKEN, OPENID, COOKIE))
+    assert not caplog.records
+
+
+def test_metadata_cannot_echo_credentials():
+    payload = team_payload()
+    payload["data"]["data"]["team_name"] = TOKEN
+    with pytest.raises(CredentialError):
+        verify(payload)
+
+
+def test_fixed_error_messages_and_consent():
+    assert TOKEN not in str(CredentialError(TOKEN, reason=TOKEN))
+    assert CredentialError(TOKEN, reason=TOKEN).reason is None
+    assert "过期" in str(CredentialError("scan", reason="expired"))
+    assert "管理面板" in str(CredentialError("scan", reason="fallback"))
+    for phrase in (
+        "据此判断（推测，未逐项验证）",
+        "查看或修改实物奖品收货地址",
+        "凭证保存在插件作者维护的 Bot 上",
+        "临时持有的 QQ 登录态权限比活动 token 更大",
+        "授权管理",
+    ):
+        assert phrase in CONSENT_TEXT
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("owner_qq", True),
+        ("owner_qq", "FAKE_NOT_QQ"),
+        ("verified", 1),
+        ("consent_at", None),
+        ("consent_at", "2026-11-03T00:00:00"),
+        ("team_id", True),
+        ("team_id", {}),
+        ("team_id", -1),
+        ("team_id", "FAKE_NOT_ID"),
+        ("team_name", {}),
+        ("team_name", TOKEN),
+        ("team_name", OPENID),
+        ("headers", {**HEADERS, "Cookie": COOKIE}),
+        ("headers", {**HEADERS, "T-ACCESS-TOKEN": 123}),
+    ],
+)
+def test_store_rejects_malformed_inputs_without_data_write(tmp_path, field, value):
+    store = CredentialStore(tmp_path)
+    fields = dict(
+        owner_qq=OWNER,
+        headers=HEADERS,
+        verified=True,
+        consent_at=CONSENT_AT,
+        team_id=123,
+        team_name="虚构测试队",
+    )
+    fields[field] = value
+    with pytest.raises(CredentialError) as error:
+        store.save(**fields)
+    assert store.rows() == []
+    assert not store.data_path.exists()
+    assert all(
+        secret not in str(error.value) for secret in (TOKEN, OPENID, COOKIE, OWNER)
+    )
+
+
+def test_store_rejects_symlink_files(tmp_path):
+    external = tmp_path / "outside"
+    external.write_bytes(Fernet.generate_key())
+    directory = tmp_path / "store"
+    directory.mkdir()
+    (directory / "credentials.key").symlink_to(external)
+    with pytest.raises(CredentialError):
+        CredentialStore(directory)

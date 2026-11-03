@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -15,17 +16,18 @@ from astrbot.api.web import error_response, json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import binding, cards, permissions, reminder, timeutil
-from .core.binding import BoundGroupFilter
+from .core.binding import BoundGroupFilter, CredentialMessageFilter
+from .core.credentials import CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
+from .core.qr_login import QRLogin
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.3.0"
+PLUGIN_VERSION = "v0.4.0"
 COMMAND_GROUP = "超核"
-# 本插件的指令与“回复已签”只读写自己的小队数据，耗时可以忽略。默认优先级 0 且插件最后加载时，
-# 它们排在所有其他插件的消息处理器之后；按群串行处理消息的插件一旦卡住，回复会被拖到几十秒后。
-# 提前执行不改变事件传播：这里从不停止事件，其他插件照常收到同一条消息。
+# 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
+# 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
 HANDLER_PRIORITY = 100_000
 
 
@@ -46,6 +48,10 @@ class SupercoreCheckin(Star):
         data_dir = Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
         self.store = Store(data_dir)
         binding.store = self.store
+        self.credentials = CredentialStore(data_dir)
+        self._login_sessions: dict[str, dict[str, Any]] = {}
+        self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
+        binding.consent_pending = self._consent_pending
         self._scheduler = ReminderScheduler(
             lambda now: timeutil.next_fire(now, self._reminder_times()), self._run_reminders
         )
@@ -60,6 +66,9 @@ class SupercoreCheckin(Star):
             ("preferences", self.panel_save_preferences, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
+            ("credentials", self.panel_credentials, "GET"),
+            ("credentials", self.panel_save_credential, "POST"),
+            ("credentials/delete", self.panel_delete_credential, "POST"),
         ):
             context.register_web_api(
                 f"/{PLUGIN_NAME}/panel/{route}", handler, [method], "超核签到管理"
@@ -73,6 +82,10 @@ class SupercoreCheckin(Star):
     async def terminate(self) -> None:
         await self._scheduler.stop()
         await self._congrats_scheduler.stop()
+        for owner in list(self._login_sessions):
+            await self._cancel_login(owner)
+        self._member_cache.clear()
+        binding.consent_pending = lambda platform, sender: False
 
     # ---------------------------------------------------------------- 通用
 
@@ -181,10 +194,156 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 指令：群管理
 
+    def _consent_pending(self, platform_id: str, owner: str) -> bool:
+        session = self._login_sessions.get(owner)
+        return bool(
+            session and session["platform_id"] == platform_id
+            and session["task"] is None and session["expires"] > time.monotonic()
+        )
+
+    async def _login_allowed(self, event) -> bool:
+        if event.get_group_id():
+            return False
+        platform_id = str(event.get_platform_id() or "")
+        owner = str(event.get_sender_id() or "")
+        if platform_id not in self._platforms() or not owner:
+            return False
+        pairs = {
+            (item["platform_id"], item["group_id"])
+            for item in self.store.settings_snapshot()["bindings"]
+            if item["platform_id"] == platform_id
+        }
+        # 解绑后不保留旧名单；提醒仍调用实时 group_members，不读此缓存。
+        bound = {(item["platform_id"], item["group_id"])
+                 for item in self.store.settings_snapshot()["bindings"]}
+        self._member_cache = {key: value for key, value in self._member_cache.items() if key in bound}
+        for pair in sorted(pairs):
+            cached = self._member_cache.get(pair)
+            if cached and cached[0] > time.monotonic() and owner in cached[1]:
+                return True
+            # 缓存过期、首次请求或名单未命中，都只重拉一次。
+            members = await group_members(self.context, *pair)
+            if members is None:
+                self._member_cache.pop(pair, None)
+                return False
+            ids = {str(item["user_id"]) for item in members if item.get("user_id") is not None}
+            self._member_cache[pair] = (time.monotonic() + 600, ids)
+            if owner in ids:
+                return True
+        return False
+
+    async def _cancel_login(self, owner: str) -> None:
+        session = self._login_sessions.pop(owner, None)
+        if not session:
+            return
+        session["expiry"].cancel()
+        task = session["task"]
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    @filter.custom_filter(CredentialMessageFilter, False)
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=HANDLER_PRIORITY)
+    async def credential_message(self, event: AstrMessageEvent):
+        """拦截群内凭证，或接收本次私聊登录的明确同意。"""
+        if event.get_group_id():
+            if binding.suspected_credential(event.get_message_str()):
+                event.stop_event()
+                yield event.plain_result("疑似账号凭证，请发送者立即撤回。群内不接收、不保存凭证，请使用私聊扫码或管理页面。")
+            return
+        owner = str(event.get_sender_id() or "")
+        platform_id = str(event.get_platform_id() or "")
+        if event.get_message_str().strip() != "同意" or not self._consent_pending(platform_id, owner):
+            return
+        event.stop_event()
+        if not await self._login_allowed(event):
+            await self._cancel_login(owner)
+            return
+        # 成员查询期间可能收到第二个同意或删除请求，再核对会话。
+        if not self._consent_pending(platform_id, owner):
+            return
+        session = self._login_sessions[owner]
+        session["consent_at"] = timeutil.now().isoformat()
+        session["expiry"].cancel()
+        session["task"] = asyncio.create_task(self._complete_login(event, owner, session))
+
+    async def _complete_login(self, event, owner: str, session: dict[str, Any]) -> None:
+        async def exchange():
+            async with QRLogin() as login:
+                png = await login.start()
+                # OneBot 的内存 base64 图片，不经过渲染、临时文件或主动投递入口。
+                await event.send(event.chain_result([Comp.Image.fromBytes(png)]))
+                del png
+                headers, metadata = await login.finish(owner)
+                self.credentials.save(
+                    owner, headers, consent_at=session["consent_at"], **metadata
+                )
+                headers.clear()
+            await event.send(event.plain_result("凭证已加密保存，身份已核对。可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"))
+
+        try:
+            await asyncio.wait_for(exchange(), timeout=600)
+        except CredentialError as exc:
+            logger.info("[超核签到] credential_stage=%s success=false", exc.category)
+            await self._login_reply(event, str(exc))
+        except asyncio.TimeoutError:
+            await self._login_reply(event, "扫码等待超时，请重新发送 超核 登录；也可改用管理面板录入。")
+        except Exception:
+            logger.info("[超核签到] credential_stage=delivery success=false")
+            await self._login_reply(event, "登录流程未完成，请重新发送 超核 登录，或改用管理面板录入。")
+        finally:
+            if self._login_sessions.get(owner) is session:
+                self._login_sessions.pop(owner, None)
+
+    @staticmethod
+    async def _login_reply(event, message: str) -> None:
+        try:
+            await event.send(event.plain_result(message))
+        except Exception:
+            logger.info("[超核签到] credential_stage=delivery success=false")
+
     @filter.custom_filter(BoundGroupFilter, False)
     @filter.command_group(COMMAND_GROUP)
     def supercore(self):
         """超核小队签到"""
+
+    @supercore.command("登录", priority=HANDLER_PRIORITY)
+    async def cmd_login(self, event: AstrMessageEvent):
+        """仅在已绑定 Bot 的群成员主动私聊时开始登录。"""
+        if not await self._login_allowed(event):
+            return
+        event.stop_event()
+        owner = str(event.get_sender_id())
+        if owner in self._login_sessions:
+            yield event.plain_result("已有进行中的登录，请在原私聊完成同意或扫码；也可发送 超核 删除凭证 取消。")
+            return
+        session = {
+            "platform_id": str(event.get_platform_id()),
+            "expires": time.monotonic() + 600, "task": None,
+        }
+        self._login_sessions[owner] = session
+
+        def expire_consent():
+            if self._login_sessions.get(owner) is session and session["task"] is None:
+                self._login_sessions.pop(owner, None)
+
+        session["expiry"] = asyncio.get_running_loop().call_later(600, expire_consent)
+        yield event.plain_result(CONSENT_TEXT + "\n\n如同意，请在本私聊回复“同意”（10 分钟内有效）；未同意不会获取二维码。")
+
+    @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
+    async def cmd_delete_credential(self, event: AstrMessageEvent):
+        if event.get_group_id() or str(event.get_platform_id()) not in self._platforms():
+            return
+        # 删除是所有者的撤回权，不因离群或解绑而剥夺。
+        event.stop_event()
+        owner = str(event.get_sender_id())
+        await self._cancel_login(owner)
+        try:
+            self.credentials.delete(owner)
+        except CredentialError:
+            yield event.plain_result("凭证删除失败，请联系管理员。")
+            return
+        yield event.plain_result("已删除本人的插件凭证并取消进行中的登录。要撤销应用授权，请在 QQ 授权管理中取消对应用 101813972 的授权。")
 
     @supercore.command("开启", priority=HANDLER_PRIORITY)
     async def cmd_enable(self, event: AstrMessageEvent):
@@ -854,3 +1013,48 @@ class SupercoreCheckin(Star):
             return error_response("小队不存在", status_code=404)
         team = self.store.calibrate(team_id, points)
         return json_response({"points": self.store.manual_points(team), "synced": team["calibrate"]})
+
+    async def panel_credentials(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            return json_response({"credentials": self.credentials.rows(), "consent_text": CONSENT_TEXT})
+        except CredentialError:
+            return error_response("凭证存储不可用", status_code=503)
+
+    async def panel_save_credential(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json(default={})
+            if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+                return error_response("请先阅读影响范围并勾选确认", status_code=400)
+            owner, content = payload.get("owner_qq"), payload.get("content")
+            if not isinstance(owner, str) or not owner.isascii() or not owner.isdigit() or not 5 <= len(owner) <= 12:
+                return error_response("请填写有效的所有者 QQ", status_code=400)
+            headers = parse_headers(content)
+            metadata = await verify_owner(headers, owner)
+            await self._cancel_login(owner)
+            self.credentials.save(owner, headers, consent_at=timeutil.now().isoformat(), **metadata)
+            headers.clear()
+            return json_response({"saved": True})
+        except CredentialError as exc:
+            return error_response(str(exc), status_code=400)
+        except Exception:
+            return error_response("凭证录入失败，请稍后重试", status_code=502)
+
+    async def panel_delete_credential(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json(default={})
+            owner = payload.get("owner_qq") if isinstance(payload, dict) else None
+            if not isinstance(owner, str):
+                return error_response("请填写所有者 QQ", status_code=400)
+            await self._cancel_login(owner)
+            return json_response({"deleted": self.credentials.delete(owner)})
+        except CredentialError:
+            return error_response("凭证删除失败", status_code=503)
