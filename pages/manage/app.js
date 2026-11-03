@@ -277,17 +277,25 @@ function renderScale(team) {
 }
 
 function renderTiles(team) {
-  const items = (team.rewards || []).map((reward) => {
+  const groups = new Map();
+  for (const reward of team.rewards || []) {
+    if (!groups.has(reward.name)) groups.set(reward.name, []);
+    groups.get(reward.name).push(reward);
+  }
+  const items = Array.from(groups.values(), (rewards) => {
+    const reward = rewards[0];
     // Plugin Pages signs static asset references only; backend embeds the bundled JPG.
     const image = typeof reward.image === "string" && reward.image.length <= 262144
       && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(reward.image) ? reward.image : "";
-    return `<li class="tier is-${esc(reward.state)}" style="--fill:${Number(reward.fill) || 0}">
-      ${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}
-      <span class="reward-name">${esc(reward.name)}</span><span class="reward-quantity">× ${esc(reward.quantity)}</span>
-      <span class="tier-value">${esc(reward.value)}<small> 分</small></span><span class="tier-note">${esc(reward.note)}</span>
+    return `<li class="reward-group">
+      <div class="reward-heading">${image ? `<span class="reward-art-well"><img class="reward-art" src="${esc(image)}" alt="" loading="lazy"></span>` : ""}
+        <h4 class="reward-name">${esc(reward.name)}</h4></div>
+      <ol class="reward-levels">${rewards.map((tier) => `<li class="reward-level is-${esc(tier.state)}" style="--fill:${Math.min(1, Math.max(0, Number(tier.fill) || 0))}">
+        <span class="tier-value">${esc(tier.value)}<small> 分</small></span><span class="reward-quantity">× ${esc(tier.quantity)}</span><span class="tier-note">${esc(tier.note)}</span>
+      </li>`).join("")}</ol>
     </li>`;
   }).join("");
-  return `<ol class="tiers reward-tiers" aria-label="官方奖品与积分门槛">${items}</ol><p class="reward-disclaimer">积分达成不等于本人已领取；${team.server_team_id ? "个人领取状态见队员信息" : "手动小队未查询个人领取状态"}。</p>`;
+  return `<ol class="reward-groups" aria-label="官方奖品与积分门槛">${items}</ol><p class="reward-disclaimer">积分达成不等于本人已领取；${team.server_team_id ? "个人领取状态见队员信息" : "手动小队未查询个人领取状态"}。</p>`;
 }
 
 function statusChip(team) {
@@ -331,12 +339,16 @@ function memberRow(member, team) {
   }
   const gift = { unopened: "未开放", pending: "待领取", claimed: "已领取", unknown: "未知" }[member.gift_status] || "未知";
   const groupName = member.group_label || "群成员";
+  const primaryName = member.mapped ? groupName : name;
+  const portraits = member.mapped
+    ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName, "identity-front")}${avatar(member.activity_avatar, name, "identity-back")}`
+    : avatar(member.activity_avatar, name, "identity-front");
   return `<li class="member activity-member">
-    <div class="activity-identity"><span class="captain-avatar">${member.leader ? ICONS.crown : ""}${avatar(member.activity_avatar, name)}</span>
-      <span class="member-name">${esc(member.number)}. ${esc(name)}${member.leader ? '<span class="captain-label">队长</span>' : ""}</span><span class="personal-points"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
-    <div class="group-identity">${member.mapped ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName)}<span>群内 · ${esc(groupName)}</span>` : '<span class="mapping-missing">未对应 · 不会被 @</span>'}${mappingControl(member, team)}</div>
-    <div class="member-facts"><span>成行礼 · ${gift}</span><span>${!member.mapped ? "未加入提醒" : member.reminder_enabled === false ? "提醒已退出" : member.done ? "今日手动已签" : "今日待标记"}</span></div>
+    <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>
+      <span class="member-name" title="${esc(member.mapped ? `${primaryName} · 活动昵称：${name}` : primaryName)}"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
+    <div class="member-facts"><span class="member-daily">${!member.mapped ? "未对应 · 不提醒" : member.reminder_enabled === false ? "提醒已退出" : member.done ? "今日手动已签" : "今日待标记"}</span><span>成行礼 · ${gift}</span></div>
     <p class="member-claims">${esc(claimNote(member))}</p>
+    <div class="member-mapping">${mappingControl(member, team)}</div>
   </li>`;
 }
 
@@ -373,7 +385,7 @@ function renderTeam(team) {
   const tierNote = team.tiers_reached.length
     ? `<p class="tier-reminder">已达 <span class="num">${Math.max(...team.tiers_reached)}</span> 分档，记得在活动页领取档位礼包</p>`
     : "";
-  const progress = (root.dataset.scheme === "dark" ? renderScale(team) : "") + renderTiles(team);
+  const progress = (root.dataset.scheme === "dark" && !team.server_team_id ? renderScale(team) : "") + renderTiles(team);
   return `<article class="team${team.server_team_id ? " server-team" : ""}${team.bound ? "" : " is-unbound"}" data-team="${esc(team.team_id)}">
     <header class="team-head">
       <div class="team-title">

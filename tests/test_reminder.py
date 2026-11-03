@@ -250,7 +250,6 @@ def test_server_card_distinguishes_identity_claims_and_manual_markers():
     for text in (
         "队长",
         'class="crown"',
-        "群内 · 群中小岚",
         "未对应",
         "31 分",
         "活动服务器",
@@ -260,7 +259,11 @@ def test_server_card_distinguishes_identity_claims_and_manual_markers():
         "成行礼 · 已领取",
     ):
         assert text in html
-    visible = re.sub(r"<[^>]*>", "", html)
+    visible = re.sub(
+        r"<[^>]*>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)
+    )
+    assert "群中小岚" in visible and "青岚" not in visible
+    assert "浮光" in visible and "群成员" in visible
     assert "1002" not in visible and "1003" not in visible
     assert "https://" not in html
     assert "data:image/jpeg;base64," in html
@@ -272,7 +275,9 @@ def test_manual_names_never_fall_back_to_qq():
     assert all(row["label"] == "队员" for row in rows)
     template, data = status_card(team=roster, rows=rows)
     html = render(template, data)
-    visible = re.sub(r"<[^>]*>", "", html)
+    visible = re.sub(
+        r"<[^>]*>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)
+    )
     assert all(qq not in visible for qq in roster["members"])
 
 

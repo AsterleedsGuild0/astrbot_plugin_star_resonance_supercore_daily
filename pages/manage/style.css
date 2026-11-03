@@ -1522,8 +1522,8 @@ h1 {
 
 [data-scheme="light"] .roster {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
 }
 
 [data-scheme="light"] .member {
@@ -1531,10 +1531,10 @@ h1 {
   grid-template-areas: "avatar name" "avatar state";
   column-gap: 10px;
   row-gap: 0;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line-neutral);
+  border-radius: 0;
+  background: transparent;
 }
 
 [data-scheme="light"] .member .avatar {
@@ -1556,68 +1556,45 @@ h1 {
   font-size: 12px;
 }
 
-[data-scheme="light"] .member.is-signed {
-  background: var(--signed-soft);
-}
 
-[data-scheme="light"] .member.is-pending {
-  background: var(--warn-soft);
-}
-
-/* 档位礼盒（晴空的签名元素） */
-
-.tiers {
+/* 奖品按类型分组，每个积分门槛保留独立状态。 */
+.reward-groups {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 24px;
+  margin-top: 24px;
 }
-
-.tier {
-  position: relative;
+.reward-group { min-width: 0; }
+.reward-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.reward-art-well {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 68px;
+  height: 60px;
+  background: #f5e9d5;
+  border-radius: 12px;
+}
+.reward-art { width: 64px; height: 56px; object-fit: contain; mix-blend-mode: multiply; }
+.reward-name { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.5; word-break: keep-all; overflow-wrap: normal; }
+.reward-level {
   display: grid;
-  gap: 2px;
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  background: linear-gradient(90deg, var(--accent-soft) calc(var(--fill) * 100%), var(--surface-2) 0);
-  box-shadow: inset 0 0 0 1px var(--line);
-  overflow: hidden;
+  grid-template-columns: 64px 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-neutral);
+  background: linear-gradient(var(--accent), var(--accent)) bottom left / calc(var(--fill) * 100%) 2px no-repeat;
 }
-
-.tier-value {
-  font-family: var(--font-num), sans-serif;
-  font-weight: var(--num-weight);
-  font-size: 26px;
-  line-height: 1.05;
-  color: var(--ink-3);
-}
-
-.tier-note {
-  color: var(--ink-3);
-  font-size: 12px;
-}
-
-.tier.is-reached {
-  background: var(--gold-soft);
-  box-shadow: inset 0 0 0 1px #efd08a;
-}
-
-.tier.is-reached .tier-value {
-  color: var(--gold);
-}
-
-.tier.is-reached .tier-note {
-  color: var(--gold-ink);
-}
-
-.tier.is-current {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-
-.tier.is-current .tier-value,
-.tier.is-current .tier-note {
-  color: var(--accent);
-}
+.tier-value { color: var(--ink-2); font-family: var(--font-num), sans-serif; font-weight: var(--num-weight); font-size: 20px; white-space: nowrap; }
+.tier-value small { font-size: 12px; font-weight: 400; }
+.reward-quantity { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.tier-note { color: var(--ink-3); font-size: 12px; text-align: right; white-space: nowrap; }
+.reward-level.is-reached .tier-note { color: var(--signed); }
+.reward-level.is-current .tier-note { color: var(--accent-strong); }
+.reward-disclaimer { color: var(--ink-3); font-size: 12px; line-height: 1.6; margin-top: 16px; }
 
 /* ------------------------------------------------------------------ 窄屏 */
 
@@ -1681,10 +1658,6 @@ h1 {
     flex-wrap: wrap;
   }
 
-  .tiers {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .picker-groups-head {
     flex-wrap: wrap;
   }
@@ -1699,17 +1672,8 @@ h1 {
   }
 }
 
-@media (max-width: 960px) {
-  [data-scheme="light"] .roster {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
 
 @media (max-width: 560px) {
-  [data-scheme="light"] .roster {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   [data-scheme="light"] .tab {
     padding: 7px 14px;
   }
@@ -1925,10 +1889,10 @@ h1 {
   }
 }
 
-/* 活动身份始终在主行，群内提醒身份在次行；两套配色共用事实层级。 */
+/* 群内身份在前，活动头像在后；积分和今日手动状态各自呈现。 */
 .server-team .team-body {
   grid-template-columns: minmax(0, 1fr);
-  gap: 24px;
+  gap: 32px;
 }
 .server-team .roster-block { padding-right: 0; min-width: 0; }
 .server-team .progress-block { padding-left: 0; border-left: 0; }
@@ -1936,56 +1900,53 @@ h1 {
 [data-scheme="light"] .server-team .roster {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 20px;
+  gap: 0 32px;
 }
 .server-team .activity-member,
 [data-scheme="light"] .server-team .activity-member {
   display: block;
-  padding: 18px 14px 12px;
-  background: var(--surface-2);
+  padding: 24px 0 16px;
+  background: transparent;
   border: 0;
-  border-radius: var(--radius);
+  border-bottom: 1px solid var(--line-neutral);
+  border-radius: 0;
   min-width: 0;
 }
 .activity-identity {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
-.captain-avatar { position: relative; display: inline-flex; }
+.identity-avatars { position: relative; display: inline-flex; width: 40px; height: 40px; }
+.identity-avatars.is-mapped { width: 62px; }
+.server-team .identity-avatars .avatar { grid-area: auto; position: absolute; border: 2px solid var(--surface); }
+.server-team .identity-avatars .identity-front { width: 40px; height: 40px; left: 0; top: 0; z-index: 1; }
+.server-team .identity-avatars .identity-back { width: 32px; height: 32px; left: 30px; top: 4px; }
 .captain-crown {
-  position: absolute; top: -13px; left: 7px; width: 22px; height: 18px;
+  position: absolute; top: -13px; left: 9px; width: 22px; height: 18px; z-index: 2;
   fill: var(--gold, var(--accent)); stroke: var(--surface); stroke-width: 1.3;
 }
-.server-team .activity-identity .avatar { width: 36px; height: 36px; }
-.server-team .member-name { grid-area: auto; font-size: 15px; font-weight: 600; }
-.captain-label { margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--accent-strong); }
-.personal-points { font-size: 13px; white-space: nowrap; color: var(--ink-2); }
-.personal-points .num { color: var(--ink); font-size: 20px; }
-.group-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 9px; color: var(--ink-2); font-size: 13px; }
-.server-team .group-identity .avatar { width: 24px; height: 24px; grid-area: auto; flex: none; }
-.group-identity > span:not(.avatar) { overflow-wrap: anywhere; }
-.group-identity > .btn, .group-identity > .mapping-auto { margin-left: auto; }
+.server-team .member-name { grid-area: auto; font-size: 15px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.member-number { color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.captain-label { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--accent-strong); white-space: nowrap; }
+.personal-points { font-size: 12px; white-space: nowrap; color: var(--ink-2); }
+.personal-points .num { color: var(--ink); font-size: 22px; }
+.member-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
+.member-daily { color: var(--ink); }
+.member-claims { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--ink-3); overflow-wrap: anywhere; }
+.member-mapping { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .mapping-auto { color: var(--ink-3); font-size: 12px; }
-.mapping-missing { color: var(--warn); }
-.member-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; color: var(--ink-2); font-size: 12px; }
-.member-claims { margin-top: 4px; font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
-.mapping-form, .mapping-editor { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.mapping-form .field { width: 100%; }
-.mapping-form select { width: 100%; min-height: 36px; }
+.mapping-form, .mapping-editor { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.mapping-form .field { width: 100%; min-width: 0; }
+.mapping-form select { width: 100%; min-height: 44px; }
 .mapping-form small { width: 100%; color: var(--ink-3); }
 .mapping-status { font-size: 12px; color: var(--ink-3); }
-.reward-tiers .tier { align-content: start; }
-.reward-art { width: 100%; height: 74px; object-fit: contain; border-radius: 4px; }
-.reward-name { color: var(--ink); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
-.reward-quantity { color: var(--ink-2); font-size: 13px; }
-.tier-value small { font-size: 12px; font-family: inherit; font-weight: 400; }
-.reward-disclaimer { color: var(--ink-3); font-size: 12px; line-height: 1.5; margin-top: 10px; }
-[data-scheme="dark"] .reward-tiers .tier.is-reached { box-shadow: inset 0 0 0 1px var(--line); }
-@media (max-width: 560px) {
+@media (max-width: 700px) {
   .server-team .roster, [data-scheme="light"] .server-team .roster { grid-template-columns: minmax(0, 1fr); }
-  .server-team .team-body { padding: 18px 16px 20px; }
-  .mapping-form .btn, .group-identity .btn { min-height: 44px; }
-  .mapping-form select { min-height: 44px; }
+}
+@media (max-width: 560px) {
+  [data-scheme="light"] .roster { grid-template-columns: minmax(0, 1fr); }
+  .server-team .team-body { padding: 20px 16px 24px; }
+  .mapping-form .btn, .member-mapping .btn { min-height: 44px; }
 }

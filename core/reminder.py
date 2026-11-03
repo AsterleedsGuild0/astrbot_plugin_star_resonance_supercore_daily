@@ -219,6 +219,7 @@ def compose_status_card(
         roster_title = f"今天还差 {pending} 人"
     else:
         roster_title = "今天全员已签"
+    tiers = tier_tiles(points)
     return cards.STATUS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
@@ -229,7 +230,7 @@ def compose_status_card(
         "total": len(rows),
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
-        "tiers": tier_tiles(points),
+        "reward_groups": rewards.group_tiers(tiers),
         "caption": caption,
         "projection": projection,
         "source_note": sync_note(team),
@@ -263,7 +264,7 @@ def compose_congrats_card(
         "date_label": date_label(today),
         "points": points,
         "top_tier": max(tiers_reached(points), default=0),
-        "tiers": tier_tiles(points),
+        "reward_groups": status["reward_groups"],
         "monthly_checkins": sum(member_days.values()),
         "members": members,
         "server_mode": bool(team.get("server_team_id")),

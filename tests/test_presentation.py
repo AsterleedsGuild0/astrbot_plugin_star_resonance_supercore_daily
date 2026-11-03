@@ -211,6 +211,24 @@ def test_rewards_are_official_static_assets_and_not_claim_states():
     )
 
 
+def test_reward_groups_preserve_thresholds_quantities_and_progress():
+    tiers = rewards.tier_metadata(125, embedded=True)
+    groups = rewards.group_tiers(tiers)
+    assert [group["name"] for group in groups] == [
+        "超元气甜品",
+        "染色材料盒",
+        "绑定蔷薇宝石",
+    ]
+    assert [
+        (tier["value"], tier["quantity"], tier["state"], tier["fill"])
+        for tier in groups[2]["tiers"]
+    ] == [
+        (100, 150, "reached", 1),
+        (200, 200, "current", 0.25),
+        (300, 250, "locked", 0.0),
+    ]
+
+
 def test_avatar_deadline_cancels_pending_downloads(monkeypatch):
     cancelled = []
     real_wait_for = asyncio.wait_for
