@@ -395,9 +395,10 @@ def _scan_callback(text: str) -> list[str]:
         rest = rest[1:].lstrip()
         if not rest:
             raise ValueError
-    if len(values) != 6:
+    if len(values) not in (6, 7):
         raise ValueError
-    return values
+    # The official callback accepts an optional extension; it is not login proof.
+    return values[:6]
 
 
 def _json(text: str) -> dict:
@@ -633,17 +634,35 @@ class QRLogin:
                     headers={"Referer": self._xlogin_url},
                 )
                 if status != 200:
-                    raise CredentialError("scan", "fallback")
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_http", status=status
+                    )
                 try:
-                    values = _scan_callback(body.decode("utf-8"))
-                except (ValueError, UnicodeError):
-                    raise CredentialError("scan", "fallback") from None
+                    text = body.decode("utf-8")
+                except UnicodeError:
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_encoding"
+                    ) from None
+                try:
+                    values = _scan_callback(text)
+                except ValueError:
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_callback"
+                    ) from None
                 if values[0] in {"66", "67"}:
                     continue
                 if values[0] == "65":
-                    raise CredentialError("scan", "expired")
-                if values[0] != "0" or not values[2]:
-                    raise CredentialError("scan", "fallback")
+                    raise CredentialError(
+                        "scan", "expired", stage="poll_state", status=values[0]
+                    )
+                if values[0] != "0":
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_state", status=values[0]
+                    )
+                if not values[2]:
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_redirect", status="0"
+                    )
                 return values[2]
             raise CredentialError("scan", "expired")
         finally:

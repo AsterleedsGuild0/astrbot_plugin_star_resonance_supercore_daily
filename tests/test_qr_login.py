@@ -343,6 +343,56 @@ def test_complete_protocol_serial_polling_and_exact_requests(monkeypatch):
     assert_disposed(scenario)
 
 
+def test_optional_callback_extension_preserves_verified_login(monkeypatch, caplog):
+    scenario = Scenario()
+    scenario.overrides["poll"] = Response(
+        callback()[:-2] + ',"FAKE_CALLBACK_EXTENSION_NOT_VALID");'
+    )
+    headers, metadata = run(scenario, monkeypatch)
+    assert metadata["verified"] is True
+    assert headers["T-OPENID"] == FAKE_OPENID
+    assert "FAKE_CALLBACK_EXTENSION_NOT_VALID" not in repr((headers, metadata))
+    assert "FAKE_CALLBACK_EXTENSION_NOT_VALID" not in caplog.text
+    assert_disposed(scenario)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_stage", "expected_status"),
+    [
+        ("http", "poll_http", "302"),
+        ("encoding", "poll_encoding", "unknown"),
+        ("callback", "poll_callback", "unknown"),
+        ("verification", "poll_state", "316"),
+        ("redirect", "poll_redirect", "0"),
+        ("sensitive_status", "poll_state", "unknown"),
+    ],
+)
+def test_poll_diagnostics_never_echo_response_fields(
+    case, expected_stage, expected_status, monkeypatch, caplog
+):
+    scenario = Scenario()
+    responses = {
+        "http": Response(status=302, location="https://invalid.example/"),
+        "encoding": Response(b"\xff" + FAKE_TOKEN.encode()),
+        "callback": Response("window.FAKE_SECRET()"),
+        "verification": Response(callback(status="316")),
+        "redirect": Response("ptuiCB('0','0','','0','FAKE','FAKE');"),
+        "sensitive_status": Response(callback(status=FAKE_QQ)),
+    }
+    scenario.overrides["poll"] = responses[case]
+    with pytest.raises(CredentialError) as caught:
+        run(scenario, monkeypatch)
+    assert (caught.value.stage, caught.value.status) == (
+        expected_stage,
+        expected_status,
+    )
+    assert FAKE_QQ not in repr(vars(caught.value))
+    assert FAKE_TOKEN not in repr(vars(caught.value))
+    assert not any(stage == "exchange" for stage, *_ in scenario.requests)
+    assert_safe(caught.value, caplog)
+    assert_disposed(scenario)
+
+
 @pytest.mark.parametrize(
     "stage",
     [
@@ -411,6 +461,15 @@ def test_expiry_refusal_unknown_and_risk_stop_polling(status, monkeypatch, caplo
         "ptuiCB('0','0','" + FAKE_TOKEN + "','0','x','x',)",
         "ptuiCB('0','0','x','0','\\q','x')",
         "<html>Device verification " + FAKE_QQ + "</html>",
+        pytest.param("ptuiCB('0','0','x','0','x','x','x','x');", id="eight-arguments"),
+        pytest.param(
+            "ptuiCB('0','0','x','0','x','x',window.FAKE_SECRET);",
+            id="extension-expression",
+        ),
+        pytest.param(
+            "ptuiCB('0','0','x','0','x','x','x');window.FAKE();",
+            id="extension-followed-by-script",
+        ),
     ],
 )
 def test_malformed_scan_callbacks_are_not_executed(payload, monkeypatch, caplog):

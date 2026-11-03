@@ -61,9 +61,46 @@ _REASONS = {
 
 
 class CredentialError(Exception):
-    def __init__(self, category: str, reason: str | None = None) -> None:
+    def __init__(
+        self,
+        category: str,
+        reason: str | None = None,
+        *,
+        stage: str | None = None,
+        status: object = None,
+    ) -> None:
         self.category = category if category in _MESSAGES else "activity"
         self.reason = reason if reason in _REASONS else None
+        self.stage = (
+            stage
+            if stage
+            in (
+                "poll_http",
+                "poll_encoding",
+                "poll_callback",
+                "poll_state",
+                "poll_redirect",
+            )
+            else self.category
+        )
+        # Only protocol codes may reach logs; never echo an arbitrary response field.
+        self.status = "unknown"
+        if self.stage == "poll_http" and type(status) is int and 100 <= status <= 599:
+            self.status = str(status)
+        elif self.stage in ("poll_state", "poll_redirect") and type(status) is str:
+            if status in {
+                "-1",
+                "0",
+                "65",
+                "66",
+                "67",
+                "68",
+                "98",
+                "316",
+                "317",
+                "22005",
+            }:
+                self.status = status
         super().__init__(_REASONS.get(self.reason, _MESSAGES[self.category]))
 
 

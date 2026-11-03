@@ -24,7 +24,7 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.4.3"
+PLUGIN_VERSION = "v0.4.4"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -285,7 +285,11 @@ class SupercoreCheckin(Star):
         try:
             await asyncio.wait_for(exchange(), timeout=600)
         except CredentialError as exc:
-            logger.info("[超核签到] credential_stage=%s success=false", exc.category)
+            logger.info(
+                "[超核签到] credential_stage=%s status=%s success=false",
+                exc.stage,
+                exc.status,
+            )
             await self._login_reply(event, str(exc))
         except asyncio.TimeoutError:
             await self._login_reply(event, "扫码等待超时，请重新发送 超核 登录；也可改用管理面板录入。")
