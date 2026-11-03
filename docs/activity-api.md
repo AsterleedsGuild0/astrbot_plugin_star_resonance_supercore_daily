@@ -1,8 +1,9 @@
 # 超核活动接口调查记录
 
-- 调查日期：2026-11-02
+- 调查日期：2026-11-02（接口重放）、2026-11-03（扫码登录）
 - 活动：星痕共鸣“超核定制-福利全开”，活动编号（`actId`）31015
 - 证据：活动页前端脚本 `app.784d9e7d.js`、`chunk-vendors.dfac3b41.js`，以及一名已登录队员（QQ 登录）浏览器导出的请求和用该凭证发起的只读重放
+- 扫码证据：本活动实际加载的登录配置、QQ 登录页脚本，以及两个独立的单进程纯 HTTP 扫码会话；详见第 8 节
 - 本文不含任何 token、openid、QQ 号或队员昵称；示例值均为占位符
 
 ---
@@ -45,7 +46,7 @@ Content-Type: application/json
 
 ## 2. 返回格式与错误码
 
-外层 `ret=0` 表示网关成功，`data` 是业务结果（通常有自己的 `ret`）。
+外层 `ret=0` 表示网关成功，`data` 是业务结果（通常有自己的 `ret`）。原始 HTTP 响应中的 `data` 可能是 JSON 字符串，活动 SDK 会先解析它；不要把 SDK 返回对象与原始响应混为一谈。522109 还需继续读取解析后业务对象的 `data.team_mates`，见第 8.4 节。
 
 | 情况 | 返回 |
 |---|---|
@@ -150,3 +151,243 @@ Content-Type: application/json
 
 - 522114 的领取成功、当天未登录游戏、无活动资格三种返回。
 - 本活动平台是否在 QQ 互联 60 天之外另有会话有效期；微信登录队员的凭证格式。
+
+## 8. 扫码登录
+
+### 8.1 结论与取证边界
+
+**结论：有条件可行。** 2026-11-03 用本人 QQ 完成两次独立的纯 HTTP 扫码登录，均换到应用 `101813972` 的活动凭证，并成功调用 522109、522121；第二次同时确认唯一的 `self=1` 队员 `uid` 等于扫码账号。
+
+条件是使用本活动登记的 OAuth 回调地址、保持每次扫码独立的内存会话，并能通过 QQ 登录及授权检查。登录前端使用非公开协议，不能保证其他账号、其他活动或后续版本仍可直接复用。协议失效时保留管理面板粘贴凭证作为替代，不绕过验证码、设备验证或风控。
+
+取证与实测分开：
+
+- 活动页及其脚本在普通 HTTP 客户端中返回 EdgeOne HTTP 567。经授权，仅连接真实 Edge 中已经打开的活动页，从已加载脚本取得公开配置；未导出浏览器 Cookie、存储或 HAR。
+- 两次探测均从空 CookieJar 开始，不使用 Edge 或本机 QQ 的已有登录态。二维码获取、手机确认后的跳转、OAuth 兑换及活动查询均在各自同一个 Python 进程内完成。
+- 本节探测只调用登录相关接口、522109、522121，没有调用领取、组队、退队、地址类流程，包括 522114；第 5 节是前一日的独立调查记录。
+- 临时 Cookie、授权码、token、openid 和扫码账号只在内存中处理；二维码 PNG 临时保存。两次进程结束时均清空 CookieJar 并删除 PNG。首轮日志存在一项动态 Cookie 名称脱敏遗漏，见第 8.8 节，不能据此宣称整次调查零身份泄露。
+
+### 8.2 请求与关键参数
+
+#### A. OAuth 授权入口：取得真实登录组件配置
+
+```text
+GET https://graph.qq.com/oauth2.0/authorize
+```
+
+| 参数 | 本活动取值或规则 |
+|---|---|
+| `response_type` | `code` |
+| `client_id` | `101813972` |
+| `redirect_uri` | 下述本活动回调地址及查询参数，作为一个整体 URL 编码 |
+| `state` | 每次会话独立随机值，收到授权回调后必须校验 |
+
+活动 `SUPERCORE` 配置中的 `QC_REDIRECT_URI` 是：
+
+```text
+https://supercore.qq.com/comm-htdocs/login/qc_redirect.html
+```
+
+授权页使用的完整回调还带有：
+
+```text
+parent_domain=https://act.supercore.qq.com
+isMiloSDK=1
+isPc=1
+```
+
+响应先重定向到 `/oauth2.0/show`，随后返回授权页 HTML，显示应用“腾讯游戏超核玩家”。HTML 的 `Q.ptlogin2` 构造 `xlogin` 地址；本次由实际返回内容提取参数，而不是将活动 appid 当作登录组件 appid。
+
+#### B. 登录组件初始化
+
+```text
+GET https://xui.ptlogin2.qq.com/cgi-bin/xlogin
+```
+
+| 参数 | 本次取值 |
+|---|---|
+| `appid` | `716027609`，登录组件 ID，不是活动应用 ID |
+| `daid` | `383` |
+| `pt_3rd_aid` | `101813972` |
+| `s_url` | `https://graph.qq.com/oauth2.0/login_jump` |
+| `style` | 授权页请求为 `33`，本次 `xlogin` 返回配置为 `40`；轮询使用返回值 |
+| `target` | 请求为 `self`，返回配置的跳转目标为 `0` |
+| 其他展示参数 | `login_text=登录`、`hide_title_bar=1`、`hide_border=1`、`theme=2`、空 `verify_theme`、页面生成的 `pt_feedback_link` |
+
+请求使用桌面浏览器 User-Agent，`Referer` 为授权页；后续登录请求共用内存 CookieJar。响应 HTML 提供 `appid`、`daid`、`pt_3rd_aid`、`lang`、`style`、`s_url` 和 `ptui_version`。`login_sig` 为空时，登录脚本从 `pt_login_sig` Cookie 读取它。
+
+本次版本快照为 `ptui_version=26100915`、登录 JS 构建版本 `3ea7b82c`。这些版本值和签名应随登录页重新获取，不作为长期固定常量。
+
+#### C. 获取二维码
+
+```text
+GET https://xui.ptlogin2.qq.com/ssl/ptqrshow
+```
+
+参数为 `appid`、`daid`、`pt_3rd_aid`、`u1`，以及 `e=2`、`l=M`、`s=3`、`d=72`、`v=4`、变化的 `t`；`u1` 使用上一步的 `s_url`，`Referer` 使用 `xlogin` 地址。
+
+返回 PNG，同时设置 `qrsig` Cookie。本次 PNG 为 111×111；保存图片不等于保存 Cookie，不能把 `qrsig` 写进文件名、日志或消息。
+
+当前登录 JS 在 `qq.com` 域下使用 `xlogin` 同主机的 `/ssl/ptqrshow`、`/ssl/ptqrlogin` 代理路径。本次实测的是这些路径，不将旧示例中的 `ssl.ptlogin2.qq.com/ptqrshow` 或 `ptlogin2.qq.com/ptqrlogin` 记作已验证入口。
+
+#### D. 轮询扫码状态
+
+```text
+GET https://xui.ptlogin2.qq.com/ssl/ptqrlogin
+```
+
+保持同一个 CookieJar，带 `qrsig`，`Referer` 为 `xlogin`。关键参数：
+
+- `u1`、`aid`、`daid`、`pt_3rd_aid`、`ptlang`、`pt_uistyle`：来自登录配置。
+- `ptqrtoken`：对 `qrsig` 做 Hash33，初值为 0，逐字符执行 `h = 33 * h + 字符码`，结果为 `h & 0x7fffffff`。这是哈希，不是加密。
+- `login_sig`：登录配置或 `pt_login_sig` Cookie 中的值。
+- `ptredirect=0`、`h=1`、`t=1`、`g=1`、`from_ui=1`、`js_type=1`。
+- `action=0-0-<当前毫秒时间>`、`js_ver=<ptui_version>`、`pt_js_version=<登录 JS 构建版本>`；本次 `o1vId` 为空。
+
+响应是 `ptuiCB(...)`，依次包含状态码、扩展码、成功跳转 URL、跳转方式、状态文字、昵称。只解析，不执行返回的 JavaScript；不记录完整回调、昵称或成功跳转查询串。
+
+#### E. 成功跳转与 QQ 登录态
+
+成功回调中的 URL 指向：
+
+```text
+GET https://ssl.ptlogin2.graph.qq.com/check_sig
+  -> https://graph.qq.com/oauth2.0/login_jump
+```
+
+跳转 URL 含 `uin=<QQ>`、`ptsigx=<LOGIN_TICKET>` 和登录上下文参数，必须沿用服务端返回地址，不自行拼装票据。逐跳处理 `Set-Cookie`，保留 Cookie 的 domain/path/secure 约束，限制跳转主机和路径。
+
+本次从成功 URL 的 `uin` 取得扫码账号，只在内存中使用；归一化身份 Cookie 的 `o` 前缀及前导零后，与该账号比对为真。
+
+#### F. QQ 互联授权码与活动凭证兑换
+
+```text
+POST https://graph.qq.com/oauth2.0/authorize
+Content-Type: application/x-www-form-urlencoded
+```
+
+表单沿用 A 中的 `response_type`、`client_id`、完整 `redirect_uri`、`state`，另带空 `scope`、空 `switch`、`from_ptlogin=1`、`src=1`、`update_auth=1`、`openapi=1010`、当前毫秒 `auth_time` 和会话随机 `ui`。
+
+`g_tk` 对 `graph.qq.com` 登录态中的 `p_skey` 做 Hash33，**初值为 5381**，不要与 `ptqrtoken` 的初值混淆。此处携带登录 Cookie，`Origin` 为 `https://graph.qq.com`，`Referer` 为授权页。
+
+本次响应为 302，`Location` 指向本活动登记的回调并携带 `code`、`state`。验证回调主机、路径及 `state` 后直接提取授权码，不必重新加载活动页面。随后调用：
+
+```text
+GET https://ams.game.qq.com/ams/userLoginSvr
+```
+
+| 参数 | 取值或规则 |
+|---|---|
+| `a` | `qcCodeToOpenId` |
+| `qc_code` | `<AUTHORIZATION_CODE>` |
+| `appid` | `101813972` |
+| `redirect_uri` | 活动配置中的基础回调地址，不带 A 中追加的三个参数；这是本活动 SDK 的实际调用方式 |
+| `callback` | 本次指定的 JSONP 回调名 |
+| `_` | 当前毫秒时间 |
+
+`Referer` 使用活动页。响应为 JSONP，字段包括 `iRet`、`sSerialNum`、`sMsg`、`openid`、`access_token`、`expires_in`；本次 `iRet` 是字符串 `"0"`，不能只接受整数 0。
+
+`userLoginSvr` 同时承载其他登录动作，页面的 `checkLogin` 调用本身并不证明正在兑换凭证。本活动实际需要先取得 OAuth 授权码，再执行 `qcCodeToOpenId`。
+
+取得结果后立即清空 QQ CookieJar，丢弃中间授权材料；四个活动请求头分别取 `openid`、配置的 `101813972`、`access_token`、配置的 `qc`。本次响应没有 `refresh_token`，未验证自动续期。
+
+### 8.3 完整走通的脱敏证据
+
+下表为第二次会话的实际结果。URL 去掉了查询参数值；状态、字段名和布尔值之外不保留账号数据。
+
+| 请求 | HTTP | 返回结构或检查结果 |
+|---|---|---|
+| GET `https://graph.qq.com/oauth2.0/authorize` | 302 | 重定向至授权展示页 |
+| GET `https://graph.qq.com/oauth2.0/show` | 200 | HTML；应用名称、权限项、登录组件构造代码 |
+| GET `https://xui.ptlogin2.qq.com/cgi-bin/xlogin` | 200 | HTML；登录配置、版本、初始化 Cookie |
+| GET `https://xui.ptlogin2.qq.com/ssl/ptqrshow` | 200 | PNG；`qrsig` |
+| GET `https://xui.ptlogin2.qq.com/ssl/ptqrlogin` | 200 | `ptuiCB`；依次观察到 `66`、`67`、`0` |
+| GET `https://ssl.ptlogin2.graph.qq.com/check_sig` | 302 | 登录 Cookie、下一跳；身份 Cookie 与扫码账号比对为 `true` |
+| GET `https://graph.qq.com/oauth2.0/login_jump` | 200 | 登录跳转页 |
+| POST `https://graph.qq.com/oauth2.0/authorize` | 302 | 回调 URL 含 `code`、`state`；状态绑定校验通过 |
+| GET `https://ams.game.qq.com/ams/userLoginSvr` | 200 | `iRet="0"`；`sSerialNum`、`sMsg`、`openid`、`access_token`、`expires_in` |
+| GET `https://graph.qq.com/oauth2.0/me` | 200 | `client_id`、`openid`；应用匹配及 openid 一致性均为 `true` |
+| POST `https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex`，522109 | 200 | 外层 `ret=0`，业务 `ret=0,status=0`；唯一本人项及 `uid` 比对均为 `true` |
+| POST 同一入口，522121 | 200 | 外层 `ret=0`，业务 `ret=0,status=0,errCode=0`；积分字段结构符合第 3.2 节 |
+
+`/oauth2.0/me` 使用 `access_token=<ACCESS_TOKEN>&fmt=json`。核对的目标是 `client_id=101813972`，不是登录组件的 appid；返回的 openid 还必须与兑换结果一致。
+
+活动查询采用第 1 节请求格式，保留 `T-MODE: true`、`T-ACT-ENV: production`、`T-DEVICE-TYPE: pc`、`X-Request-Source: ceiba`、`Origin` 和 `Referer`。本次 `role={}`、`user_attach="{}"`、`cExtData={}`；未使用昵称或头像补齐查询请求，也未逐项试删其他请求头。
+
+### 8.4 响应层级与账号核对
+
+原始响应字段为 `ret`、`msg`、`data`、`serialId`，其中 `data` 为 JSON 字符串。设 `business = JSON.parse(response.data)`：
+
+- 522109：`business` 含 `ret`、`msg`、`status`、`data` 及部分小队概要字段；完整成员列表在 **`business.data.team_mates`**，不是 `business.team_mates`。
+- 小队对象含 `exist`、`limit_mate`、`current_mate`、`team_mates`、`team_name`、`confirm`、`team_id`、`join_time`。
+- 成员字段包括 `Member_id`、`leader`、`name`、`avatar`、`self`、`roleName`、`uid`、`gameOpenid`、`gameGopenid`、区服和角色字段、`created_at`。
+- 522121：积分字段直接位于 `business`，包括 `maxPoint`、`minPoint`、`avgPoint`、`points`、`totalPoint`、`errCode`。
+
+首轮遗漏 522109 的内层 `data`，没有取得可用于身份比对的本人项；这不是账号不匹配的证据。修正后重新扫码，确认成员列表唯一、`self=1` 项唯一，且其 `uid` 与成功跳转取得的扫码账号相等。
+
+用于 #6 的绑定校验还应把该 `uid` 与发起绑定的 QQ 比较。扫码账号与凭证本人一致，不等于发起人就是扫码人。无小队、找不到本人项、多本人项、字段类型异常或身份不符时，不应静默完成绑定。上述异常账号场景本次未实测。
+
+### 8.5 二维码、轮询及 token 有效期
+
+- 当前官方登录 JS 每 3 秒轮询一次，本次也使用 3 秒间隔。实现时使用串行请求，避免慢请求导致重叠。
+- 一张未扫描的二维码在生成后约 **123 秒**收到 `65`，因此本次样本可按约 2 分钟估计；3 秒采样不能确定精确过期时刻，仍以服务器状态为准。
+- JS 中 `qrlogin_timeout_time=600000` 是前端等待上限，**不是二维码有效期 10 分钟的证据**。二维码过期应清理旧会话并重新生成，不能继续轮询旧 `qrsig`。
+- 两次成功会话均返回 `expires_in="5184000"`，即声明的有效期为 60 天，与 QQ 互联文档一致。
+- **token 实际有效期未确认，已记录签发响应的观测时间供后续复测**：首次换取成功为 `2026-11-03T05:53:24Z`，补验为 `2026-11-03T05:59:02Z`。接口未返回精确签发时间；这些是客户端取得响应的时间，不是独立验证过的 `iat`。
+- 本次仅验证换取后立即可用，未观察数日后的失效、撤销授权或活动平台额外会话期限。凭证未持久保存，后续有效期观察需另行安排获授权的持续会话，不能声称本次已保留可复测 token。
+
+### 8.6 Cookie 名称、依赖及丢弃边界
+
+下面是本次纯 HTTP 会话实际出现的完整名称清单，动态账号部分用占位符表示。所有这些 Cookie 在凭证兑换完成后均应丢弃，不进入插件凭证存储。
+
+| Cookie 名称 | 本次作用及必要性证据 |
+|---|---|
+| `qrsig` | 二维码会话；轮询 Cookie 及 `ptqrtoken` 的输入，登录脚本直接依赖 |
+| `pt_login_sig` | 用于补全 `login_sig`，登录脚本直接依赖 |
+| `p_skey` | OAuth 授权 `g_tk` 的输入，授权脚本直接依赖；应按域选择，不能混用其他站点同名 Cookie |
+| `p_uin` | 用于内存身份交叉核对；是否为授权请求本身必需，未单独验证 |
+| `ETK`、`RK`、`airkey`、`p_skey_forbid`、`pt2gguin`、`pt4_token`、`pt_clientip`、`pt_guid_sig`、`pt_local_token`、`pt_login_type`、`pt_oauth_token`、`pt_recent_uins`、`pt_serverip`、`pt_user_id`、`ptcz`、`ptnick_<QQ>`、`ptui_identifier`、`superkey`、`supertoken`、`superuin`、`tgw_l7_route`、`uikey` | 标准 CookieJar 随跳转接收和按域发送；逐项是否必需未确认，不因名称像元数据就认定无敏感性 |
+
+本次没有观察到名为 `skey` 的 Cookie，不将常见示例清单混入实测清单。上表“直接依赖”来自代码和成功请求，不代表做过逐项删除对照；没有执行扩大登录次数的 Cookie 消融实验。
+
+除 Cookie 外，`login_sig`、`ptqrtoken`、`g_tk`、成功 URL 中的 `ptsigx`、OAuth `code`、原始回调、扫码账号及昵称也只应短暂留在内存。兑换后只保留业务所需的四项活动凭证和经校验的所有者关系，不保存整份 QQ 登录态。
+
+### 8.7 失败特征与六个问题的回答
+
+| 情况 | 本次证据与处理边界 |
+|---|---|
+| 活动静态资源被拦截 | 实际遇到 HTTP 567，页面为 EdgeOne 安全策略拦截；这是取源失败，不是 token 过期或扫码失败 |
+| OAuth 回调错误 | 将通用 Milo 回调或活动页本身作为候选时，授权页 HTTP 200 但正文为 `redirect uri is illegal`、错误码 `100010`；必须使用本活动登记地址 |
+| 未扫 / 已扫待确认 / 成功 | 实际观察到 `66` / `67` / `0`；HTTP 200 本身不代表登录成功 |
+| 二维码过期 | 实际观察到 `65`，重新生成后可继续 |
+| 用户拒绝、未知状态或异常回调格式 | 本次未遇到；社区实现将 `68` 作为拒绝。未知码、缺少成功 URL 或无法解析 `ptuiCB` 应停止，不执行返回脚本或推定成功 |
+| 验证码、设备锁、登录风控拦截 | 本次 QQ 登录流程未遇到，具体返回特征未确认；静态页面的 EdgeOne 拦截不能替代这些场景的验证 |
+| 凭证失效 | 本轮新凭证未遇到；原有调查已记录活动网关 `7001`，不能与 HTTP 状态码混为一谈 |
+
+对应 Issue #5：
+
+| 问题 | 答案 |
+|---|---|
+| 1. 能否纯 HTTP 完成全部阶段，参数及 Cookie 是什么？ | 能，本次两次完成；实际链路含 OAuth 授权码步骤，参数见 8.2，Cookie 依赖边界见 8.6 |
+| 2. 是否为同类活动 token，两个查询是否成功？ | 是，`/me` 核对目标应用和 openid 均通过，两个流程均成功，见 8.3 |
+| 3. 能否核对扫码人？ | 本次可以，补验的唯一 `self=1` 队员 `uid` 等于扫码账号；解析层级及绑定发起人校验见 8.4 |
+| 4. 二维码寿命、轮询和 token 寿命？ | 约 2 分钟样本、3 秒轮询；token 声明 60 天，实际长期有效期未确认，观测时间见 8.5 |
+| 5. 哪些属于中间登录态、哪些必须丢弃？ | 本次完整名称及已知依赖见 8.6；兑换后全部丢弃，未确认的 Cookie 必要性不作猜测 |
+| 6. 有哪些失败情况？ | 已观察到静态取源拦截、非法回调及二维码过期；验证码、设备锁、登录风控和异常回调本次未遇到，不保证其他账号不会遇到 |
+
+### 8.8 对 #6 实现的影响及取证限制
+
+- 使用“等待扫码 → 已扫待确认 → 登录跳转 → 授权码兑换 → 应用核对 → 所有者核对”的状态区分；扫码回调 `0` 不能直接当作凭证绑定成功。
+- 活动 appid、回调地址和登录组件 appid 是不同配置项。动态版本、签名、二维码会话不得跨用户共享；成功跳转和 OAuth 回调均应限制目标，并校验 `state`。
+- 本次示例保留了常规请求头和完整 CookieJar，未证明最小请求头或最小登录 Cookie 集合。失败时区分网络/HTTP、扫码状态、授权、兑换、活动业务和身份错误，不用一次重试掩盖所有失败。
+- 二维码只用于短期授权，不作为截图或长期调试附件留存；日志只允许状态、固定字段名和布尔核对结果，不能记录完整 URL 查询串、异常中的请求头、原始响应或 HAR。
+- **首轮脱敏遗漏**：一个 `ptnick_` Cookie 名称含账号后缀，首轮直接输出名称时将该后缀带入工具日志。该问题已告知账号所有者，补验前改为固定名称白名单及 `ptnick_<QQ>` 占位符，并验证动态名称不会直接输出。修正不能撤回已经产生的首轮工具记录；本文件不复制该后缀。字段名和 Cookie 名称也必须视为可能含身份信息的数据。
+- 两次探测服务均正常退出，二维码随退出删除；临时脚本仅用于本次调查，不作为插件实现交付。浏览器仅用于经授权的源码取证，已释放连接，没有关闭或修改已有活动标签页的登录态。
+
+### 8.9 来源
+
+- [本活动前端配置与登录实现](https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/js/chunk-vendors.dfac3b41.js)：从真实活动页已加载脚本取证，普通 HTTP 客户端当前被拦截。
+- [QQ 登录组件当前构建](https://qq-web.cdn-go.cn/monorepo/3ea7b82c/ptlogin/js/c_login_2.js)：二维码地址、Hash33、轮询参数、3 秒间隔及前端等待上限。
+- [QQ 授权页脚本](https://imgcache.qq.com/c/=/open/connect/widget/pc/login/pt_adapt.js,qlogin_v2.js)：`p_skey`、`g_tk` 和授权表单。
+- [QQ 互联授权码与 token 文档](https://wiki.connect.qq.com/使用authorization_code获取access_token)、[OpenID 文档](https://wiki.connect.qq.com/获取用户openid_oauth2-0)：官方接口语义，不代替本活动实测。
+- [三角洲社区实现](https://github.com/XiuYanX/astrbot_plugin_deltaforce_loot_broadcast/blob/main/api/game_api.py)：提供链路检索线索，应用及回调不同，没有直接复用其参数或执行其代码。
