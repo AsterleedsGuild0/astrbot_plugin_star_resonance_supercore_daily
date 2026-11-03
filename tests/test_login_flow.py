@@ -101,7 +101,8 @@ def test_consent_is_required_bound_to_bot_and_single_session(tmp_path, monkeypat
     async def scenario():
         replies = await collect(plugin.cmd_login(private()))
         assert len(replies) == 1
-        assert "同意" in replies[0].payload[1]
+        assert replies[0].payload[0] == "chain"
+        assert isinstance(replies[0].payload[1][0], module.Comp.Image)
         assert not started
         assert await collect(plugin.cmd_login(private()))
         assert len(plugin._login_sessions) == 1
@@ -118,6 +119,60 @@ def test_consent_is_required_bound_to_bot_and_single_session(tmp_path, monkeypat
 
     asyncio.run(scenario())
     assert not context.sent
+
+
+def test_consent_render_failure_falls_back_without_exception_details(tmp_path, caplog):
+    module, plugin, context, _ = setup(tmp_path)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("FAKE_RENDER_REQUEST_HEADER")
+
+    plugin.html_render = fail
+
+    async def scenario():
+        result, = await collect(plugin.cmd_login(private()))
+        assert result.payload[0] == "plain"
+        assert module.CONSENT_TEXT in result.payload[1]
+        assert plugin._consent_pending("aiocqhttp", OWNER)
+        assert plugin._login_sessions[OWNER]["task"] is None
+        assert not plugin.credentials.rows()
+        await plugin._cancel_login(OWNER)
+
+    asyncio.run(scenario())
+    assert "FAKE_RENDER_REQUEST_HEADER" not in caplog.text
+    assert not context.sent
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_consent_waits_for_notice_and_does_not_reply_after_cancel(tmp_path, cancel):
+    _, plugin, _, _ = setup(tmp_path)
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def render(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return "http://example.com/card.png"
+
+        plugin.html_render = render
+        reply = asyncio.create_task(collect(plugin.cmd_login(private())))
+        await entered.wait()
+        assert not plugin._consent_pending("aiocqhttp", OWNER)
+        assert await collect(plugin.credential_message(private("同意"))) == []
+        assert plugin._login_sessions[OWNER]["task"] is None
+        if cancel:
+            await collect(plugin.cmd_delete_credential(private("超核 删除凭证")))
+        release.set()
+        results = await reply
+        if cancel:
+            assert results == []
+            assert not plugin._login_sessions
+        else:
+            assert plugin._consent_pending("aiocqhttp", OWNER)
+            await plugin._cancel_login(OWNER)
+
+    asyncio.run(scenario())
 
 
 def test_second_bot_does_not_borrow_member_cache(tmp_path):

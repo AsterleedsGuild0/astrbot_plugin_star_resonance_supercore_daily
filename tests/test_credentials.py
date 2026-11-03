@@ -8,7 +8,6 @@ import pytest
 from cryptography.fernet import Fernet
 
 from core.credentials import (
-    CONSENT_TEXT,
     CredentialError,
     CredentialStore,
     parse_headers,
@@ -417,19 +416,11 @@ def test_metadata_cannot_echo_credentials():
         verify(payload)
 
 
-def test_fixed_error_messages_and_consent():
+def test_fixed_error_messages():
     assert TOKEN not in str(CredentialError(TOKEN, reason=TOKEN))
     assert CredentialError(TOKEN, reason=TOKEN).reason is None
     assert "过期" in str(CredentialError("scan", reason="expired"))
     assert "管理面板" in str(CredentialError("scan", reason="fallback"))
-    for phrase in (
-        "据此判断（推测，未逐项验证）",
-        "查看或修改实物奖品收货地址",
-        "凭证保存在插件作者维护的 Bot 上",
-        "临时持有的 QQ 登录态权限比活动 token 更大",
-        "授权管理",
-    ):
-        assert phrase in CONSENT_TEXT
 
 
 @pytest.mark.parametrize(

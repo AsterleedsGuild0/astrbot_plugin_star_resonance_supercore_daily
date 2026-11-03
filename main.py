@@ -17,14 +17,14 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import binding, cards, permissions, reminder, timeutil
 from .core.binding import BoundGroupFilter, CredentialMessageFilter
-from .core.credentials import CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
+from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
 from .core.qr_login import QRLogin
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.4.0"
+PLUGIN_VERSION = "v0.4.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -181,7 +181,7 @@ class SupercoreCheckin(Star):
         try:
             return await self.html_render(template, data, options=dict(cards.RENDER_OPTIONS))
         except Exception:  # noqa: BLE001 - 渲染失败时降级为纯文本
-            logger.exception("[超核签到] 卡片渲染失败")
+            logger.info("[超核签到] stage=card_render success=false")
             return None
 
     async def _send_chain(self, umo: str, chain: list[Any]) -> bool:
@@ -198,7 +198,8 @@ class SupercoreCheckin(Star):
         session = self._login_sessions.get(owner)
         return bool(
             session and session["platform_id"] == platform_id
-            and session["task"] is None and session["expires"] > time.monotonic()
+            and session["notice_ready"] and session["task"] is None
+            and session["expires"] > time.monotonic()
         )
 
     async def _login_allowed(self, event) -> bool:
@@ -319,7 +320,7 @@ class SupercoreCheckin(Star):
             return
         session = {
             "platform_id": str(event.get_platform_id()),
-            "expires": time.monotonic() + 600, "task": None,
+            "expires": time.monotonic() + 600, "task": None, "notice_ready": False,
         }
         self._login_sessions[owner] = session
 
@@ -328,7 +329,18 @@ class SupercoreCheckin(Star):
                 self._login_sessions.pop(owner, None)
 
         session["expiry"] = asyncio.get_running_loop().call_later(600, expire_consent)
-        yield event.plain_result(CONSENT_TEXT + "\n\n如同意，请在本私聊回复“同意”（10 分钟内有效）；未同意不会获取二维码。")
+        theme = self.store.settings_snapshot().get("card_theme", "light")
+        template = cards.CONSENT_TEMPLATES.get(theme, cards.CONSENT_TEMPLATES["light"])
+        card = await self._render_card((template, {"sections": CONSENT_SECTIONS}))
+        if self._login_sessions.get(owner) is not session:
+            return
+        instruction = "愿意提交的话，请在 10 分钟内回复「同意」，再用当前 QQ 扫码。"
+        if card:
+            image = Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card)
+            yield event.chain_result([image, Comp.Plain(instruction)])
+        else:
+            yield event.plain_result(CONSENT_TEXT + "\n\n" + instruction)
+        session["notice_ready"] = True
 
     @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):

@@ -1,4 +1,4 @@
-"""状态卡片与恭喜卡片的 Jinja2 模板。
+"""状态、恭喜与登录知情同意卡片的 Jinja2 模板。
 
 两套配色共用同一结构，与管理页面一致：晴空（浅色，默认）与黑曜（深色）。
 卡片在 QQ 聊天里通常缩到约 300pt 宽显示，所以画布只有 540px，字号按缩小后仍可读来定。
@@ -155,6 +155,12 @@ body {
 .caption + .caption { margin-top: 2px; }
 .note { margin-top: 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--gold-soft); font-size: 20px; line-height: 1.45; color: var(--gold-ink); }
 .foot { margin-top: 24px; padding: 14px 28px 18px; border-top: 1px solid var(--line); background: var(--surface-2); font-size: 17px; line-height: 1.5; color: var(--ink-3); }
+.consent-section { padding-top: 20px; }
+.consent-section h2 { margin-bottom: 7px; font-size: 22px; font-weight: 700; }
+.consent-section p { font-size: 21px; line-height: 1.55; overflow-wrap: anywhere; }
+.consent-section.is-risk { margin-top: 20px; padding-top: 16px; padding-bottom: 16px; background: var(--warn-soft); }
+.consent-section.is-risk h2 { color: var(--warn); }
+.consent-foot { font-size: 19px; }
 """
 
 _EMBLEM = (
@@ -239,5 +245,18 @@ _CONGRATS_BODY = """
 <footer class="foot">星痕共鸣 · 集结助力</footer>
 </main></body></html>"""
 
+_CONSENT_BODY = """
+  <div class="title"><h1>扫码登录前，请确认</h1><p>星痕共鸣 · 超核小队</p></div>
+</header>
+{% for title, text in sections %}
+<section class="section consent-section{% if loop.index == 2 %} is-risk{% endif %}">
+  <h2>{{ title|e }}</h2>
+  <p>{{ text|e }}</p>
+</section>
+{% endfor %}
+<footer class="foot consent-foot">不回复就不会开始扫码 · 请勿在群里发送凭证</footer>
+</main></body></html>"""
+
 STATUS_TEMPLATES = {theme: _head(theme) + _STATUS_BODY for theme in _PALETTES}
 CONGRATS_TEMPLATES = {theme: _head(theme) + _CONGRATS_BODY for theme in _PALETTES}
+CONSENT_TEMPLATES = {theme: _head(theme) + _CONSENT_BODY for theme in _PALETTES}
