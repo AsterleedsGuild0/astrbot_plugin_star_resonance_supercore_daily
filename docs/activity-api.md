@@ -198,6 +198,8 @@ isPc=1
 
 响应先重定向到 `/oauth2.0/show`，随后返回授权页 HTML，显示应用“腾讯游戏超核玩家”。HTML 的 `Q.ptlogin2` 构造 `xlogin` 地址；本次由实际返回内容提取参数，而不是将活动 appid 当作登录组件 appid。
 
+实现解析时须保留变量的作用域和赋值顺序：页面可先把登录跳转地址放入变量，再用该变量组装 `xlogin` URL 并赋回原变量；这不是配置冲突。应用参数还可能通过 `Q.getParameter("client_id")` 从本次 `/show` 响应 URL 读取，再以 `+=` 追加。只解释这些已识别的数据表达式，不执行页面 JavaScript；来源缺失、重复或应用 ID 不符时拒绝继续。
+
 #### B. 登录组件初始化
 
 ```text
@@ -217,6 +219,8 @@ GET https://xui.ptlogin2.qq.com/cgi-bin/xlogin
 请求使用桌面浏览器 User-Agent，`Referer` 为授权页；后续登录请求共用内存 CookieJar。响应 HTML 提供 `appid`、`daid`、`pt_3rd_aid`、`lang`、`style`、`s_url` 和 `ptui_version`。`login_sig` 为空时，登录脚本从 `pt_login_sig` Cookie 读取它。
 
 本次版本快照为 `ptui_version=26100915`、登录 JS 构建版本 `3ea7b82c`。这些版本值和签名应随登录页重新获取，不作为长期固定常量。
+
+登录 JS 可能由内联加载器拼接“带构建版本的 `/ptlogin/js/` 目录 + `c_login_2.js`”，不一定直接出现在 `<script src>` 中。构建版本须从本次响应中的受限 CDN 路径提取；多个不同版本或路径无法识别时停止，不能退回历史版本。
 
 #### C. 获取二维码
 

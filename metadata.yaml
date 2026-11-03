@@ -2,7 +2,7 @@ name: astrbot_plugin_star_resonance_supercore_checkin
 display_name: 星痕共鸣超核小队签到
 short_desc: 超核小队每日签到提醒与状态卡片
 desc: 星痕共鸣超核活动的超核小队签到提醒。按北京时间定时在群里 @ 当天未签到的队员，附状态卡片和小队链接；活动结束时发送达标恭喜卡片。设置与小队管理在插件管理页面中完成。
-version: v0.4.1
+version: v0.4.2
 author: AsterleedsGuild0
 repo: https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_checkin
 support_platforms:

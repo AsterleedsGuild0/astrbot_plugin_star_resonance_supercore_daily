@@ -87,8 +87,10 @@ def _literal(value: str) -> str:
     return "".join(result)
 
 
-def _expression(source: str, bindings: dict[str, str]) -> tuple[str, int]:
-    """Only literals, known literal bindings, + and encodeURIComponent are data."""
+def _expression(
+    source: str, bindings: dict[str, str], page_query: dict[str, str] | None = None
+) -> tuple[str, int]:
+    """Decode literal concatenation and two allowlisted data transformations."""
     position = 0
     parts = []
     for _ in range(128):
@@ -110,6 +112,15 @@ def _expression(source: str, bindings: dict[str, str]) -> tuple[str, int]:
             value = _literal(argument) if argument[0] in "\"'" else bindings[argument]
             parts.append(quote(value, safe="~()*!.'-"))
             position += opening.end()
+        elif token == "Q.getParameter" and page_query is not None:
+            opening = re.match(r"\s*\(\s*(" + _STRING + r")\s*\)", source[position:])
+            if not opening:
+                raise ValueError
+            parts.append(page_query.get(_literal(opening.group(1)), ""))
+            position += opening.end()
+            empty_default = re.match(r"""\s*\|\|\s*(?:''|"")""", source[position:])
+            if empty_default:
+                position += empty_default.end()
         elif token[0] in "\"'":
             parts.append(_literal(token))
         elif token.isdecimal():
@@ -147,23 +158,66 @@ class _Page(HTMLParser):
             self.scripts.append(data)
 
 
-def _bindings(page: _Page) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for script in page.scripts:
-        for match in re.finditer(
-            r"(?<![\w$.])(" + _IDENTIFIER + r")\s*=\s*(?![=>])", script
-        ):
-            try:
-                value, end = _expression(script[match.end() :], found)
-                if not re.match(r"\s*[,;\n}]", script[match.end() + end :] + ";"):
-                    continue
-            except (ValueError, KeyError):
+def _bindings(
+    page: _Page,
+    script_index: int | None = None,
+    position: int | None = None,
+    page_query: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Resolve literal bindings visible at an expression, never execute page scripts."""
+    inherited: dict[str, str] = {}
+    token_pattern = (
+        _STRING + r"|//[^\n]*|/\*[\s\S]*?\*/|[{}]|"
+        r"(?<![\w$.])(?P<name>" + _IDENTIFIER + r")\s*=\s*(?![=>])"
+    )
+    for index, script in enumerate(page.scripts):
+        if script_index is not None and index > script_index:
+            break
+        limit = position if index == script_index else None
+        scope: list[int] = []
+        statements = []
+        for token in re.finditer(token_pattern, script):
+            if limit is not None and token.start() >= limit:
+                break
+            if token.group() == "{":
+                scope.append(token.start())
+            elif token.group() == "}":
+                if not scope:
+                    raise ValueError
+                scope.pop()
+            elif token.group("name"):
+                statements.append((tuple(scope), token.group("name"), token.end()))
+        target_scope = tuple(scope) if limit is not None else ()
+        scopes: dict[tuple[int, ...], dict[str, str | None]] = {(): dict(inherited)}
+        for owner_scope, key, start in statements:
+            if owner_scope != target_scope[: len(owner_scope)]:
                 continue
-            key = match.group(1)
-            if key in found and found[key] != value:
-                raise ValueError
-            found[key] = value
-    return found
+            # The assignment containing the requested expression has not run yet.
+            if limit is not None and start >= limit:
+                continue
+            visible = dict(inherited)
+            for depth in range(len(owner_scope) + 1):
+                for name, value in scopes.get(owner_scope[:depth], {}).items():
+                    if value is None:
+                        visible.pop(name, None)
+                    else:
+                        visible[name] = value
+            try:
+                value, end = _expression(script[start:], visible, page_query)
+                if limit is not None and start + end > limit:
+                    continue
+                if not re.match(r"\s*[,;\n}]", script[start + end :] + ";"):
+                    value = None
+            except (ValueError, KeyError):
+                value = None
+            scopes.setdefault(owner_scope, {})[key] = value
+        for depth in range(len(target_scope) + 1):
+            for key, value in scopes.get(target_scope[:depth], {}).items():
+                if value is None:
+                    inherited.pop(key, None)
+                else:
+                    inherited[key] = value
+    return inherited
 
 
 def _query(url: str) -> dict[str, str]:
@@ -183,19 +237,36 @@ def _endpoint(url: str, allowed: set[str]) -> str:
     return endpoint
 
 
-def _oauth_component(text: str) -> dict[str, str]:
+def _oauth_component(text: str, page_url: str = SHOW) -> dict[str, str]:
     page = _Page(text)
-    bindings = _bindings(page)
-    candidates = list(page.sources) + list(bindings.values())
+    page_query = _query(page_url)
+    candidates = list(page.sources)
     # Q.ptlogin2 commonly constructs the URL as literal concatenation in a function.
-    for script in page.scripts:
+    for script_index, script in enumerate(page.scripts):
         for match in re.finditer(_STRING, script):
             if "xlogin" not in match.group():
                 continue
             try:
-                value, end = _expression(script[match.start() :], bindings)
+                bindings = _bindings(page, script_index, match.start(), page_query)
+                value, end = _expression(script[match.start() :], bindings, page_query)
                 if re.match(r"\s*[,;)}\n]", script[match.start() + end :] + ";"):
                     candidates.append(value)
+            except (ValueError, KeyError):
+                continue
+        # Q.ptlogin2 appends the response URL's client_id after creating its base URL.
+        for match in re.finditer(
+            r"(?P<target>" + _IDENTIFIER + r")\s*\+=\s*\(\s*"
+            r"(?P<fragment>[\"']&pt_3rd_aid=[\"'])",
+            script,
+        ):
+            try:
+                bindings = _bindings(page, script_index, match.start(), page_query)
+                base = bindings[match.group("target")]
+                value, end = _expression(
+                    script[match.start("fragment") :], bindings, page_query
+                )
+                if re.match(r"\s*\)", script[match.start("fragment") + end :]):
+                    candidates.append(base + value)
             except (ValueError, KeyError):
                 continue
     configurations = []
@@ -208,7 +279,7 @@ def _oauth_component(text: str) -> dict[str, str]:
             params = _query(candidate)
         except ValueError:
             continue
-        if params not in configurations:
+        if "pt_3rd_aid" in params and params not in configurations:
             configurations.append(params)
     if len(configurations) != 1:
         raise ValueError
@@ -240,7 +311,6 @@ def _oauth_component(text: str) -> dict[str, str]:
 
 def _login_config(text: str) -> dict[str, str]:
     page = _Page(text)
-    bindings = _bindings(page)
     result = {}
     for key in (
         "appid",
@@ -255,8 +325,9 @@ def _login_config(text: str) -> dict[str, str]:
     ):
         values = set()
         pattern = r"(?<![\w$])(?:pt\.|g_)?[\"']?" + re.escape(key) + r"[\"']?\s*[:=]\s*"
-        for script in page.scripts:
+        for script_index, script in enumerate(page.scripts):
             for match in re.finditer(pattern, script):
+                bindings = _bindings(page, script_index, match.start())
                 value, end = _expression(script[match.end() :], bindings)
                 if not re.match(r"\s*[,;}\n]", script[match.end() + end :] + ";"):
                     raise ValueError
@@ -266,12 +337,27 @@ def _login_config(text: str) -> dict[str, str]:
         if values:
             result[key] = values.pop()
     builds = set()
-    for source in page.sources:
+    sources = list(page.sources)
+    for script in page.scripts:
+        for literal in re.finditer(_STRING, script):
+            if not any(
+                marker in literal.group()
+                for marker in ("c_login_2.js", "qq-web.cdn-go.cn/monorepo/")
+            ):
+                continue
+            try:
+                decoded = _literal(literal.group())
+            except ValueError:
+                continue
+            # The loader can provide a literal script tag or a versioned JS base URL.
+            sources.append(decoded)
+            sources.extend(_Page(decoded).sources)
+    for source in sources:
         match = re.fullmatch(
-            r"(?:https:)?//qq-web\.cdn-go\.cn/monorepo/([A-Za-z0-9_-]+)/ptlogin/js/c_login_2\.js(?:\?[^#]*)?",
+            r"(?:https:)?//qq-web\.cdn-go\.cn/monorepo/([A-Za-z0-9_-]+)/ptlogin/js/(?:c_login_2\.js(?:\?[^#]*)?)?",
             source,
         )
-        if match:
+        if match and (not source.endswith("/") or "c_login_2.js" in text):
             builds.add(match.group(1))
     if result.get("pt_js_version"):
         builds.add(result["pt_js_version"])
@@ -464,7 +550,7 @@ class QRLogin:
                 )
             )
             self._oauth_url, text = await self._page(url, {AUTHORIZE, SHOW}, SHOW)
-            params = _oauth_component(text)
+            params = _oauth_component(text, self._oauth_url)
             text = ""
             self._xlogin_url = XLOGIN + "?" + urlencode(params)
             status, _, body = await self._request(

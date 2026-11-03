@@ -635,6 +635,121 @@ def test_dynamic_login_values_are_fetched_each_session(monkeypatch):
     assert poll["params"]["login_sig"] == "FAKE_PAGE_LOGIN_SIG"
 
 
+@pytest.mark.parametrize("stage", ["oauth_show", "xlogin"])
+def test_unrelated_script_bindings_do_not_block_login(stage, monkeypatch):
+    scenario = Scenario()
+    page = (
+        oauth_page() if stage == "oauth_show" else login_page(signature=FAKE_LOGIN_SIG)
+    )
+    scenario.overrides[stage] = Response(
+        page
+        + """<script>
+function firstWidget() { var unusedLabel = "FAKE_FIRST"; }
+function secondWidget() { var unusedLabel = "FAKE_SECOND"; }
+</script>"""
+    )
+    _, metadata = run(scenario, monkeypatch)
+    assert metadata["verified"] is True
+    assert_disposed(scenario)
+
+
+def appended_application_page():
+    return """<script>
+var loginUrl = "FAKE_OUTSIDE_SCOPE";
+Q.ptlogin2 = function () {
+    var loginUrl = "https://graph.qq.com/oauth2.0/login_jump";
+    loginUrl = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&s_url="
+        + encodeURIComponent(loginUrl);
+    var application = Q.getParameter("client_id") || "";
+    application && (loginUrl += ("&pt_3rd_aid=" + application));
+};
+</script>"""
+
+
+def test_component_reassignment_and_response_query_append(monkeypatch):
+    scenario = Scenario()
+    scenario.overrides["oauth_show"] = Response(appended_application_page())
+    _, metadata = run(scenario, monkeypatch)
+    assert metadata["verified"] is True
+    url = next(url for stage, _, url, _ in scenario.requests if stage == "xlogin")
+    assert qr._query(url)["pt_3rd_aid"] == qr.ACTIVITY_APP_ID
+    assert qr._query(url)["s_url"] == qr.LOGIN_JUMP
+    assert_disposed(scenario)
+
+
+@pytest.mark.parametrize(
+    "query", ["", "?client_id=990000000", "?client_id=101813972&client_id=101813972"]
+)
+def test_component_append_rejects_missing_wrong_or_duplicate_application(
+    query, monkeypatch, caplog
+):
+    scenario = Scenario()
+    scenario.overrides["oauth_get"] = Response(status=302, location=qr.SHOW + query)
+    scenario.overrides["oauth_show"] = Response(appended_application_page())
+    with pytest.raises(CredentialError) as caught:
+        run(scenario, monkeypatch)
+    assert not any(stage == "qr" for stage, _, _, _ in scenario.requests)
+    assert_safe(caught.value, caplog)
+    assert_disposed(scenario)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "var application = window.FAKE_UNKNOWN;",
+        'var application = Q.FAKE_UNKNOWN("client_id");',
+        'var application = Q.getParameter("client_id"); application = window.FAKE_UNKNOWN;',
+    ],
+)
+def test_component_does_not_guess_unknown_application_expressions(
+    replacement, monkeypatch, caplog
+):
+    scenario = Scenario()
+    scenario.overrides["oauth_show"] = Response(
+        appended_application_page().replace(
+            'var application = Q.getParameter("client_id") || "";', replacement
+        )
+    )
+    with pytest.raises(CredentialError) as caught:
+        run(scenario, monkeypatch)
+    assert not any(stage == "qr" for stage, _, _, _ in scenario.requests)
+    assert_safe(caught.value, caplog)
+    assert_disposed(scenario)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """<script>var base = "https://qq-web.cdn-go.cn/monorepo/fakebuild03/ptlogin/js/";
+var script = base + "c_login_2.js";</script>""",
+        r"""<script>document.write('<script src="https://qq-web.cdn-go.cn/monorepo/fakebuild03/ptlogin/js/c_login_2.js"><\/script>');</script>""",
+    ],
+)
+def test_dynamic_build_from_inline_loader(source, monkeypatch):
+    scenario = Scenario()
+    old = '<script src="https://qq-web.cdn-go.cn/monorepo/fakebuild01/ptlogin/js/c_login_2.js"></script>'
+    scenario.overrides["xlogin"] = Response(
+        login_page(signature=FAKE_LOGIN_SIG).replace(old, source)
+    )
+    run(scenario, monkeypatch)
+    poll = next(kwargs for stage, _, _, kwargs in scenario.requests if stage == "poll")
+    assert poll["params"]["pt_js_version"] == "fakebuild03"
+    assert_disposed(scenario)
+
+
+def test_conflicting_loader_builds_are_rejected(monkeypatch, caplog):
+    scenario = Scenario()
+    scenario.overrides["xlogin"] = Response(
+        login_page()
+        + '<script>var base = "https://qq-web.cdn-go.cn/monorepo/fakebuild99/ptlogin/js/";</script>'
+    )
+    with pytest.raises(CredentialError) as caught:
+        run(scenario, monkeypatch)
+    assert not any(stage == "qr" for stage, _, _, _ in scenario.requests)
+    assert_safe(caught.value, caplog)
+    assert_disposed(scenario)
+
+
 @pytest.mark.parametrize(
     "stage,body",
     [
