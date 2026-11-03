@@ -604,7 +604,9 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     kind, data = panel_call(module, plugin, "panel_overview")
     assert kind == "json"
     assert set(data) == {"version", "now", "activity", "schedule", "settings", "bindings", "teams"}
-    assert data["version"] == "v0.2.0"
+    # 管理页面显示的版本必须与 WebUI 读取的 metadata.yaml 一致。
+    metadata = (Path(__file__).resolve().parent.parent / "metadata.yaml").read_text(encoding="utf-8")
+    assert f"version: {data['version']}" in metadata.splitlines()
     assert set(data["activity"]) == {"start", "end", "active", "days_left"}
     assert set(data["schedule"]) == {"reminder_times", "next_reminder"}
     assert "bindings" not in data["settings"]

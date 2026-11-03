@@ -21,7 +21,7 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.2.0"
+PLUGIN_VERSION = "v0.2.1"
 COMMAND_GROUP = "超核"
 
 
