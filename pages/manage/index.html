@@ -113,8 +113,19 @@
             </fieldset>
 
             <fieldset class="field-group">
+              <legend>自动领取签到积分</legend>
+              <p class="section-note">按北京时间在已绑定群的小队中使用每个队员本人的凭证和角色调用 522114，只领取每日登录游戏积分，不代替登录游戏，也不领取其他礼包；与群提醒开关独立。已领取时不会重复请求。留空不自动领取。</p>
+              <ul class="time-list" id="claim-time-list"></ul>
+              <div class="time-add">
+                <label class="visually-hidden" for="claim-time-input">新增领取时刻</label>
+                <input type="time" id="claim-time-input" step="60" />
+                <button class="btn btn-quiet" type="button" id="claim-time-add">添加</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group">
               <legend>活动时间</legend>
-              <p class="section-note">时间外不发提醒；结束时刻给达到 100 分的小队发恭喜卡片。留空表示不限制。</p>
+              <p class="section-note">时间外不发提醒或自动领取；结束时刻给达到 100 分的小队发恭喜卡片。留空表示不限制。</p>
               <div class="field-row">
                 <label class="field"><span>开始</span><input type="datetime-local" id="activity-start" step="60" /></label>
                 <label class="field"><span>结束</span><input type="datetime-local" id="activity-end" step="60" /></label>
@@ -130,7 +141,7 @@
               </label>
               <details class="advanced">
                 <summary>活动与流程编号</summary>
-                <p class="section-note">本版只读请求固定使用活动 31015 与下列流程。换期前需核对协议并更新插件，修改旧编号配置不会切换请求。</p>
+                <p class="section-note">查询和每日领取固定使用活动 31015 与已核对的流程。换期前需核对协议并更新插件，修改旧编号配置不会切换请求。</p>
                 <div class="field-row">
                   <label class="field"><span>活动编号</span><input type="number" id="act-id" readonly /></label>
                   <label class="field"><span>小队信息</span><input type="number" id="flow-team-info" readonly /></label>
@@ -178,7 +189,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">展示扫码或备用录入的活动凭证元数据（所有者为扫码账号，同时显示关联的群成员）。每个账号只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">凭证和本人角色用于小队查询及配置时刻的每日签到积分领取。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

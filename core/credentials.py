@@ -47,7 +47,7 @@ ACTIVITY_REFERER = (
 CONSENT_SECTIONS = (
     (
         "这次会做什么",
-        "核对你的小队身份和本人角色，保存用于超核活动的凭证，供小队和个人资格查询使用。",
+        "核对你的小队身份和本人角色，保存用于超核活动的凭证；按管理页配置的时间自动领取每日签到积分。",
     ),
     (
         "泄露会有什么风险",
@@ -719,12 +719,12 @@ async def request_activity(
     nickname: str = "",
     avatar: str = "",
 ) -> object:
-    """Use allowlisted activity flows; personal queries include the own role."""
-    if flow_id not in (522109, 522121, 521971):
+    """Allowlisted activity flows; only 522114 changes the user's claim state."""
+    if flow_id not in (522109, 522121, 521971, 522114):
         raise CredentialError("activity")
     headers = _headers(headers)
     role = _role(role)
-    if flow_id == 521971 and not role:
+    if flow_id in (521971, 522114) and not role:
         raise CredentialError("identity", "missing_role")
     if (
         not isinstance(nickname, str)
@@ -769,10 +769,10 @@ async def request_activity(
                     {"nickName": nickname, "avatar": avatar, "avatarUrl": avatar},
                     ensure_ascii=False,
                 )
-                if flow_id == 521971
+                if flow_id in (521971, 522114)
                 else "{}",
                 "c_frontend_context": json.dumps(
-                    {"via": "", "via_source": "C31015"}
+                    {"via": "", "via_source": "" if flow_id == 522114 else "C31015"}
                 ),
                 "cExtData": {},
             },

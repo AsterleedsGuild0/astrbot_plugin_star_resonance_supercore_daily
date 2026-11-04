@@ -19,6 +19,7 @@ const state = {
   mapping: null,
   linking: null,
   times: [],
+  claimTimes: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -825,10 +826,19 @@ function renderTimes() {
     : '<li class="list-empty">没有提醒时刻，插件不会发提醒。</li>';
 }
 
+function renderClaimTimes() {
+  $("claim-time-list").innerHTML = state.claimTimes.length
+    ? state.claimTimes.map((time) => `<li class="time-chip"><span class="num">${esc(time)}</span>
+        <button type="button" class="time-remove" data-claim-time="${esc(time)}" aria-label="删除领取时刻 ${esc(time)}">${ICONS.close}</button></li>`).join("")
+    : '<li class="list-empty">没有领取时刻，插件不会自动领取签到积分。</li>';
+}
+
 function fillSettings() {
   const settings = state.overview.settings;
   state.times = [...settings.reminder_times].sort();
+  state.claimTimes = [...settings.claim_times].sort();
   renderTimes();
+  renderClaimTimes();
   $("activity-start").value = toLocal(settings.activity_start);
   $("activity-end").value = toLocal(settings.activity_end);
   $("activity-url").value = settings.activity_url || "";
@@ -846,6 +856,7 @@ async function saveSettings(event) {
   event.preventDefault();
   const payload = {
     reminder_times: state.times,
+    claim_times: state.claimTimes,
     activity_start: fromLocal($("activity-start").value),
     activity_end: fromLocal($("activity-end").value),
     activity_url: $("activity-url").value.trim(),
@@ -864,7 +875,7 @@ async function saveSettings(event) {
     await bridge.apiPost("panel/settings", payload);
     await loadOverview();
     renderAll();
-    showToast("设置已保存，提醒已按新时刻重新安排");
+    showToast("设置已保存，提醒和自动领取已按新时刻重新安排");
   } catch (error) {
     $("settings-error").textContent = error.message || "保存失败";
   } finally {
@@ -918,8 +929,13 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.classList.contains("time-remove")) {
-    state.times = state.times.filter((time) => time !== target.dataset.time);
-    renderTimes();
+    if (target.dataset.claimTime) {
+      state.claimTimes = state.claimTimes.filter((time) => time !== target.dataset.claimTime);
+      renderClaimTimes();
+    } else {
+      state.times = state.times.filter((time) => time !== target.dataset.time);
+      renderTimes();
+    }
     return;
   }
   const action = target.dataset.action;
@@ -1055,6 +1071,18 @@ $("time-add").addEventListener("click", () => {
   $("time-input").value = "";
   $("settings-error").textContent = "";
   renderTimes();
+});
+
+$("claim-time-add").addEventListener("click", () => {
+  const value = $("claim-time-input").value;
+  if (!/^\d{2}:\d{2}$/.test(value)) {
+    $("settings-error").textContent = "请输入完整的领取时刻，例如 10:05";
+    return;
+  }
+  if (!state.claimTimes.includes(value)) state.claimTimes = [...state.claimTimes, value].sort();
+  $("claim-time-input").value = "";
+  $("settings-error").textContent = "";
+  renderClaimTimes();
 });
 
 $("settings-form").addEventListener("submit", saveSettings);

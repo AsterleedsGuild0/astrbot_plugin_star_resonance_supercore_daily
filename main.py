@@ -18,10 +18,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from .core import avatars, binding, cards, permissions, reminder, rewards, timeutil
 from .core.activity import ActivityError, ActivityService
 from .core.binding import BoundGroupFilter, CredentialMessageFilter
+from .core.claims import CLAIM_MESSAGES
 from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
 from .core.qr_login import QRLogin
 from .core.onebot import bot_self_id, group_members, membership_check
-from .core.scheduler import ReminderScheduler
+from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError, normalize_team_link
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
@@ -52,10 +53,21 @@ class SupercoreCheckin(Star):
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
         binding.consent_pending = self._consent_pending
         binding.session_active = self._session_active
-        self._scheduler = ReminderScheduler(
-            lambda now: timeutil.next_fire(now, self._reminder_times()), self._run_reminders
+        self._scheduler = TaskScheduler(
+            [
+                ScheduledTask(
+                    "reminder",
+                    lambda now: timeutil.next_fire(now, self._reminder_times()),
+                    self._run_reminders,
+                ),
+                ScheduledTask(
+                    "daily_claim",
+                    lambda now: timeutil.next_fire(now, self._claim_times()),
+                    self._run_claims,
+                ),
+                ScheduledTask("congrats", self._next_end, self._run_congrats),
+            ]
         )
-        self._congrats_scheduler = ReminderScheduler(self._next_end, self._run_congrats)
         for route, handler, method in (
             ("overview", self.panel_overview, "GET"),
             ("bots", self.panel_bots, "GET"),
@@ -77,12 +89,10 @@ class SupercoreCheckin(Star):
 
     async def initialize(self) -> None:
         self._scheduler.start()
-        self._congrats_scheduler.start()
         logger.info("[超核签到] 插件已启动")
 
     async def terminate(self) -> None:
         await self._scheduler.stop()
-        await self._congrats_scheduler.stop()
         for owner in list(self._login_sessions):
             await self._cancel_login(owner)
         self._member_cache.clear()
@@ -92,6 +102,9 @@ class SupercoreCheckin(Star):
 
     def _reminder_times(self) -> list[str]:
         return list(self.store.settings_snapshot().get("reminder_times") or [])
+
+    def _claim_times(self) -> list[str]:
+        return list(self.store.settings_snapshot().get("claim_times") or [])
 
     def _next_end(self, now):
         end = timeutil.parse_datetime(self.store.settings_snapshot()["activity_end"])
@@ -614,9 +627,7 @@ class SupercoreCheckin(Star):
                     scanned_owner = metadata.get("owner_qq") or owner
                     clean_meta = {
                         key: metadata[key]
-                        for key in (
-                            "verified", "team_id", "team_name", "role", "nickname", "avatar"
-                        )
+                        for key in ("verified", "team_id", "team_name")
                         if key in metadata
                     }
                     group_members_list = None
@@ -1312,6 +1323,76 @@ class SupercoreCheckin(Star):
             for team in self.store.teams(group["umo"]):
                 await self._remind_team(team, members, self_id, now_dt, settings)
 
+    async def _run_claims(self) -> None:
+        """Run the daily 522114 job independently from read-only reminders."""
+        now_dt = timeutil.now()
+        settings = self.store.settings_snapshot()
+        claim_times = self._claim_times()
+        if not claim_times or not timeutil.is_active(
+            now_dt,
+            settings.get("activity_start") or "",
+            settings.get("activity_end") or "",
+        ):
+            return
+        for team in self.store.teams():
+            if (
+                team.get("server_team_id") is None
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
+                continue
+            current = self.store.get_team(team["team_id"])
+            claim_time = (
+                timeutil.parse_datetime(f"{timeutil.today(now_dt)} {max(claim_times)}")
+                if claim_times
+                else None
+            )
+            if (
+                current
+                and current.get("claim_date") == timeutil.today(now_dt)
+                and (claim_time is None or now_dt > claim_time)
+            ):
+                continue
+            try:
+                results = await self.activity.claim_daily(team["team_id"])
+            except (ActivityError, TeamError) as error:
+                code = error.code if isinstance(error, ActivityError) else "team_conflict"
+                logger.info("[超核签到] 自动领取失败 code=%s", code)
+                continue
+            self.store.mark_claim_date(team["team_id"], timeutil.today(now_dt))
+            members = await group_members(
+                self.context, team["platform_id"], team["group_id"]
+            )
+            present = {
+                str(item.get("user_id")) for item in members or []
+            }
+            day = self.store.day_record(team["team_id"], timeutil.today(now_dt))
+            notified = day.get("claim_notified", {})
+            targets = []
+            notified_ids = []
+            for result in results:
+                if result["status"] == "already":
+                    continue
+                if notified.get(result["member_id"], {}).get("status") == result["status"]:
+                    continue
+                qq = result.get("reminder_qq")
+                if qq not in present or qq not in team["members"]:
+                    continue
+                targets.append((qq, CLAIM_MESSAGES[result["status"]]))
+                notified_ids.append(result["member_id"])
+            if targets:
+                chain: list[Any] = [
+                    Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 自动领取结果：")
+                ]
+                for qq, message in targets:
+                    chain.extend(
+                        [Comp.Plain("\n"), Comp.At(qq=qq), Comp.Plain(f" {message}")]
+                    )
+                if await self._send_chain(team["umo"], chain):
+                    self.store.acknowledge_claim_results(team["team_id"], notified_ids)
+            if any(result["status"] == "claimed" for result in results):
+                team, _ = await self._refresh_team(team, members)
+                await self._refresh_gifts(team)
+
     async def _remind_team(
         self,
         team: dict[str, Any],
@@ -1583,6 +1664,7 @@ class SupercoreCheckin(Star):
         settings.pop("bindings", None)
         end = timeutil.parse_datetime(settings["activity_end"])
         next_reminder = timeutil.next_fire(now, settings["reminder_times"])
+        next_claim = timeutil.next_fire(now, settings["claim_times"])
         all_teams = self.store.teams()
         bindings = self._binding_rows()
         names = await self._group_names(
@@ -1672,8 +1754,12 @@ class SupercoreCheckin(Star):
                 "active": timeutil.is_active(now, settings["activity_start"], settings["activity_end"]),
                 "days_left": max(0, (end.date() - now.date()).days) if end else 0,
             },
-            "schedule": {"reminder_times": settings["reminder_times"],
-                         "next_reminder": next_reminder.isoformat() if next_reminder else None},
+            "schedule": {
+                "reminder_times": settings["reminder_times"],
+                "next_reminder": next_reminder.isoformat() if next_reminder else None,
+                "claim_times": settings["claim_times"],
+                "next_claim": next_claim.isoformat() if next_claim else None,
+            },
             "settings": settings, "bindings": bindings, "teams": teams,
         })
 
@@ -1767,10 +1853,7 @@ class SupercoreCheckin(Star):
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
             return error_response(str(exc), status_code=400)
-        await self._scheduler.stop()
-        await self._congrats_scheduler.stop()
-        self._scheduler.start()
-        self._congrats_scheduler.start()
+        await self._scheduler.restart()
         settings.pop("bindings", None)
         return json_response({"settings": settings})
 

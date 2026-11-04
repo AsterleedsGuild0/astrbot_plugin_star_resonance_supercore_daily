@@ -6,6 +6,8 @@ import asyncio
 from datetime import datetime
 from typing import Awaitable, Callable
 
+from dataclasses import dataclass
+
 from astrbot.api import logger
 
 from . import timeutil
@@ -20,7 +22,9 @@ class ReminderScheduler:
         callback: Callable[[], Awaitable[None]],
         clock: Callable[[], datetime] = timeutil.now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        name: str = "reminder",
     ) -> None:
+        self._name = name
         self._next_time = next_time
         self._callback = callback
         self._clock = clock
@@ -29,7 +33,9 @@ class ReminderScheduler:
 
     def start(self) -> None:
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.run(), name="supercore_checkin_scheduler")
+            self._task = asyncio.create_task(
+                self.run(), name=f"supercore_checkin_{self._name}"
+            )
 
     async def stop(self) -> None:
         task, self._task = self._task, None
@@ -57,3 +63,40 @@ class ReminderScheduler:
             except Exception:  # noqa: BLE001 - 单次失败不应终止调度
                 logger.exception("[超核签到] 调度任务执行失败")
                 await self._sleep(30)
+
+
+@dataclass(frozen=True)
+class ScheduledTask:
+    """A named task with its own times; adding an API job needs no loop changes."""
+
+    name: str
+    next_time: Callable[[datetime], datetime | None]
+    callback: Callable[[], Awaitable[None]]
+
+
+class TaskScheduler:
+    """Independent lifecycle and failure isolation for scheduled activity jobs."""
+
+    def __init__(self, tasks: list[ScheduledTask], *, sleep=asyncio.sleep) -> None:
+        self._runners = {
+            task.name: ReminderScheduler(
+                task.next_time,
+                task.callback,
+                sleep=sleep,
+                name=task.name,
+            )
+            for task in tasks
+        }
+
+    def start(self) -> None:
+        for runner in self._runners.values():
+            runner.start()
+
+    async def stop(self) -> None:
+        await asyncio.gather(
+            *(runner.stop() for runner in self._runners.values())
+        )
+
+    async def restart(self) -> None:
+        await self.stop()
+        self.start()

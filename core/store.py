@@ -22,6 +22,7 @@ STATE_SCHEMA_VERSION = 1
 DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
     "reminder_times": ["10:00", "17:00", "21:00"],
+    "claim_times": ["10:05", "17:05", "21:05"],
     "activity_start": "2026-11-01 00:00",
     "activity_end": "2026-11-30 23:59",
     "activity_url": "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html",
@@ -156,13 +157,19 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError(f"最多绑定 {MAX_BINDINGS} 个群")
     merged["bindings"] = normalized
 
-    times = merged.get("reminder_times")
-    if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
-        raise SettingsError("提醒时刻必须是时间字符串列表")
-    valid_times = [item.strip() for item in times if timeutil.parse_hhmm(item)]
-    if len(valid_times) != len(times):
-        raise SettingsError("提醒时刻格式应为 HH:MM")
-    merged["reminder_times"] = valid_times
+    for key, label in (("reminder_times", "提醒时刻"), ("claim_times", "领取时刻")):
+        times = merged.get(key)
+        if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
+            raise SettingsError(f"{label}必须是时间字符串列表")
+        stripped = [item.strip() for item in times]
+        if any(timeutil.parse_hhmm(item) is None for item in stripped):
+            raise SettingsError(f"{label}格式应为 HH:MM")
+        valid_times = sorted(set(stripped))
+        if len(valid_times) != len(stripped):
+            raise SettingsError(f"{label}不能重复")
+        if len(valid_times) > 24:
+            raise SettingsError(f"{label}最多设置 24 个")
+        merged[key] = valid_times
 
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
@@ -691,13 +698,15 @@ class Store:
         with self._locked():
             return copy.deepcopy(self._day_bucket(team_id, day))
 
-    def record_activity_observations(self, team_id: str, states: dict) -> dict:
+    def record_activity_observations(
+        self, team_id: str, states: dict, *, at: datetime | None = None
+    ) -> dict:
         """Persist current quotas and verified daily observations by activity ID."""
         with self._locked():
             team = self.state["teams"].get(team_id)
             if team is None or team.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
-            day = timeutil.today(self._clock())
+            day = timeutil.today(at or self._clock())
             previous_days = copy.deepcopy(self.state["days"])
             verified = self._day_bucket(team_id, day).setdefault("verified", {})
             for member_id, state in states.items():
@@ -717,6 +726,50 @@ class Store:
                 self.state["days"] = previous_days
                 raise
             return {"team_id": team_id, **copy.deepcopy(updated)}
+
+    def record_claim_result(self, team_id: str, member_id: str, result: dict) -> None:
+        """Persist one daily task result; credentials and role identifiers stay out."""
+        with self._locked():
+            team = self.state["teams"].get(team_id)
+            if team is None or member_id not in team.get("activity_members", {}):
+                raise TeamError("活动队员不存在")
+            previous_days = copy.deepcopy(self.state["days"])
+            day = str(result.get("at", ""))[:10]
+            try:
+                datetime.strptime(day, "%Y-%m-%d")
+                datetime.fromisoformat(str(result.get("at", "")))
+            except ValueError as exc:
+                raise TeamError("领取结果时间无效") from exc
+            if result.get("status") not in {
+                "claimed",
+                "already",
+                "no_credential",
+                "no_role",
+                "not_logged_in",
+                "ineligible",
+                "unconfirmed",
+                "failed",
+                "invalid_credential",
+            }:
+                raise TeamError("领取结果状态无效")
+            states = copy.deepcopy(team.get("gift_states", {}))
+            state = states.setdefault(member_id, {})
+            state["claim_status"] = result["status"]
+            state["claim_at"] = result["at"]
+            # Re-read the team inside the storage lock so concurrent refreshes cannot
+            # be overwritten by the caller's stale gift state.
+            updated = {**team, "gift_states": states}
+            bucket = self._day_bucket(team_id, day)
+            claims = bucket.setdefault("claims", {})
+            claims[member_id] = {
+                "status": result["status"],
+                "at": result["at"],
+            }
+            try:
+                self._replace_team(team_id, updated)
+            except OSError:
+                self.state["days"] = previous_days
+                raise
 
     def mark_done(self, team_id: str, qq: str, source: str = "manual") -> None:
         with self._locked():
@@ -744,6 +797,24 @@ class Store:
             bucket["done"].pop(qq, None)
             self._save_state()
             return True
+
+    def mark_claim_date(self, team_id: str, day: str | None = None) -> None:
+        with self._locked():
+            team = self.state["teams"].get(team_id)
+            if team is None:
+                raise TeamError("小队不存在")
+            team["claim_date"] = day or timeutil.today(self._clock())
+            self._save_state()
+
+    def acknowledge_claim_results(self, team_id: str, member_ids: list[str]) -> None:
+        with self._locked():
+            bucket = self._day_bucket(team_id)
+            notified = bucket.setdefault("claim_notified", {})
+            for member_id in member_ids:
+                claim = bucket.get("claims", {}).get(member_id)
+                if claim:
+                    notified[member_id] = copy.deepcopy(claim)
+            self._save_state()
 
     def mark_all_done_sent(self, team_id: str) -> None:
         with self._locked():
