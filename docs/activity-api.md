@@ -42,7 +42,9 @@ Content-Type: application/json
 ```
 
 - `data` 是 JSON 字符串。`cExtData` 为空对象，没有签名或风控参数。
-- 查询类流程的 `role` 为空对象即可。
+- 历史只读重放中的 `522109/522121/521971` 曾使用空 `role` 和 `user_attach="{}"`。当前插件只对小队信息与小队积分保留空角色；个人资格 `521971` 使用下述 `522109` 本人项映射，不调用 `GetBindRole`。
+- 角色字段：`game_open_id ← gameOpenid`、`game_app_id ← gameGopenid`、`area_id ← areaId`、`plat_id ← platId`、`partition_id ← partitionId`、`partition_name ← partitionName`、`role_id ← roleId`、`role_name ← roleName`；Base64 字符串原样传递。`device` 优先取本人项，缺失时 `platId=1 → android`、`platId=0 → ios`；`flag` 取本人项，缺省为 `0`。
+- `521971` 的 `user_attach` 使用本人项 `name` 作为 `nickName`，原始 `avatar` 同时填入 `avatar/avatarUrl`；`ceiba_plat_id` 沿用样例固定为 `ios`，与角色 `device` 分开处理。用户提供的其他签到/领取请求样例另使用 `522114` 的 `via_source=""`，不代表本次已做真实领取调用。
 
 ## 2. 返回格式与错误码
 
@@ -132,7 +134,7 @@ Content-Type: application/json
 ```
 
 - 当天已领取：`data.ret = 40006`。请求前后 521971 中 522114 的 `remain` 均为 0，积分不变，没有副作用。
-- 页面的错误码白名单把 40006、40004、40005、9001、300011（无角色）、42001（不在白名单）、300015、300020、-3001 视为“正常业务结果”（前端 `retCodeHandler`）。
+- 页面的错误码白名单把 40006、40004、40005、9001、300011（无角色）、42001（不在白名单）、300015、300020、-3001 视为“正常业务结果”（前端 `retCodeHandler`）。其余白名单码的具体领取语义尚无证据。
 
 ### 5.1 领取请求必须携带角色
 
@@ -143,8 +145,8 @@ Content-Type: application/json
 | 不带角色信息，未设置 `carryRoleFlag` | 外层 `50003`，业务层 `-1` | 521971 剩余次数仍为 1，积分不变 |
 | 带已绑定角色（`roleId`、`partitionId`、`gameOpenid`），`carryRoleFlag:true`，`gameId=1488` | 外层与业务层均为 `0` | 同日 521971 剩余次数 1→0，本人积分 +1，小队积分 +1 |
 
-- 角色需先在活动页绑定：活动页领取前依次调用 `bgw.xinyue.qq.com/amp2.RoleSrv/` 下的 `PullGameInfo`、`GetRecentRoleList`、`GetAreaChannelList`、`BindRole`。522110 是邀请信息查询，不是角色绑定。
-- 成功请求在已登录的浏览器中通过活动 SDK 直接发出，没有点击领取按钮，也没有重新绑定角色。用插件保存的凭证脱离浏览器发送、角色信息从哪个接口取得，均未验证。
+- 历史活动页曾依次调用 `bgw.xinyue.qq.com/amp2.RoleSrv/` 下的 `PullGameInfo`、`GetRecentRoleList`、`GetAreaChannelList`、`BindRole`；522110 是邀请信息查询，不是角色绑定。当前实现不调用 `GetBindRole`，按用户确认的 `522109` 唯一本人项映射完整角色。
+- 成功请求在已登录的浏览器中通过活动 SDK 直接发出，没有点击领取按钮，也没有重新绑定角色。用插件保存的凭证脱离浏览器发送领取请求尚未验证；本次仅通过虚构 HTTP 响应测试 `522109` 本人项映射与 `521971` 完整参数，未宣称上述历史浏览器实测已覆盖当前实现。
 - `50003` 的含义只由这一组对照推断为“缺少角色”，未独立确认。
 
 ## 6. 凭证类型
@@ -163,7 +165,7 @@ Content-Type: application/json
 未确认：
 
 - 522114 的“当天未登录游戏”“无活动资格”两种返回：需要账号处于对应状态，无法主动构造，留待自然出现时记录。
-- 用插件保存的凭证脱离浏览器发送 522114 是否可行，以及角色信息的取得方式（#4）。
+- 用插件保存的凭证脱离浏览器发送 522114 是否可行（#4）；本人角色现已从 522109 取得。
 - 本活动平台是否在 QQ 互联 60 天之外另有会话有效期。观察到：用户在浏览器另行登录活动页后，插件中同一账号的凭证返回 `7001`；两者是否有因果关系未验证。
 - 微信登录队员的凭证格式。
 

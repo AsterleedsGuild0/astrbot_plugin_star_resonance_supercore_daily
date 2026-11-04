@@ -614,7 +614,9 @@ class SupercoreCheckin(Star):
                     scanned_owner = metadata.get("owner_qq") or owner
                     clean_meta = {
                         key: metadata[key]
-                        for key in ("verified", "team_id", "team_name")
+                        for key in (
+                            "verified", "team_id", "team_name", "role", "nickname", "avatar"
+                        )
                         if key in metadata
                     }
                     group_members_list = None

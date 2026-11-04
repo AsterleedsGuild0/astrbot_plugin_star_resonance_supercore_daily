@@ -1,4 +1,4 @@
-"""Read-only activity snapshots, identity mapping and personal claim states."""
+"""Activity snapshots, identity mapping and personal claim states."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
 from . import timeutil
-from .credentials import CredentialError, CredentialStore, request_activity
+from .credentials import CredentialError, CredentialStore, request_activity, role_from_member
 from .store import MAX_TEAM_MEMBERS, Store
 
 _MESSAGES = {
@@ -25,6 +25,7 @@ _MESSAGES = {
     "duplicate_team": "这个服务器队伍已登记，请联系群管理员。",
     "missing_team": "小队不存在。",
     "storage": "活动数据或凭证保存失败，请联系管理员。",
+    "missing_role": "未找到本人游戏角色，请先登录游戏并刷新小队。",
 }
 _REWARD_FLOWS = {
     str(points): str(flow)
@@ -133,6 +134,7 @@ def _team_snapshot(business: dict, record: dict) -> dict:
     ):
         raise ActivityError("format")
     members, order, uids, dates, selves = {}, [], set(), [], []
+    identity = None
     for raw in raw_members:
         if not isinstance(raw, dict):
             raise ActivityError("format")
@@ -167,6 +169,18 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         }
         if raw["self"]:
             selves.append(uid)
+            try:
+                identity = {
+                    "team_id": team.get("team_id"),
+                    "team_name": team.get("team_name"),
+                    "role": role_from_member(raw),
+                    "nickname": raw["name"],
+                    "avatar": raw["avatar"],
+                }
+            except CredentialError:
+                # Team-wide reads retain their previous compatibility; personal flows
+                # report a missing role instead of sending a request without identity.
+                identity = None
         members[member_id] = member
         order.append(member_id)
         uids.add(uid)
@@ -181,6 +195,7 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         "activity_members": members,
         "activity_order": order,
         "formed_on": timeutil.today(min(dates)),
+        "identity": identity,
     }
 
 
@@ -197,6 +212,47 @@ def _attach_points(snapshot: dict, business: dict, at: datetime) -> None:
         snapshot["activity_members"][member_id]["points"] = value
     snapshot["server_points"] = total
     snapshot["synced_at"] = at.astimezone(timeutil.TZ).isoformat(timespec="seconds")
+
+
+def _personal_quota_state(
+    business: dict, at: datetime, revision: str | None
+) -> tuple[dict, int | None]:
+    holds = business.get("holdList")
+    if not isinstance(holds, dict):
+        raise ActivityError("format")
+    daily = holds.get("522114")
+    remaining = None
+    if isinstance(daily, dict) and "remain" in daily:
+        try:
+            remaining = _integer(daily["remain"])
+        except ActivityError:
+            pass
+    state = {
+        "status": "unopened" if at.day < 8 else "unknown",
+        "checked_at": at.isoformat(timespec="seconds"),
+        "month": timeutil.month_of(at),
+        "credential_revision": revision,
+        "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+        "checkin": (
+            "unknown" if remaining is None else "done" if remaining == 0 else "pending"
+        ),
+    }
+    gift = holds.get("522113")
+    if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
+        try:
+            state["status"] = "claimed" if _integer(gift["remain"]) == 0 else "pending"
+        except ActivityError:
+            pass
+    for points, flow in _REWARD_FLOWS.items():
+        quota = holds.get(flow)
+        if isinstance(quota, dict) and "remain" in quota:
+            try:
+                state["rewards"][points] = (
+                    "claimed" if _integer(quota["remain"]) == 0 else "unclaimed"
+                )
+            except ActivityError:
+                pass
+    return state, remaining
 
 
 class ActivityService:
@@ -285,10 +341,17 @@ class ActivityService:
     ) -> dict:
         try:
             payload = await request_activity(
-                record["headers"], flow_id, client=self.client
+                record["headers"],
+                flow_id,
+                client=self.client,
+                role=record.get("role") if flow_id == 521971 else {},
+                nickname=record.get("nickname", ""),
+                avatar=record.get("avatar", ""),
             )
             return _business(payload, flow_id)
         except CredentialError as error:
+            if error.reason == "missing_role":
+                raise ActivityError("missing_role") from None
             raise ActivityError(
                 "network" if error.category == "network" else "format"
             ) from None
@@ -314,6 +377,16 @@ class ActivityService:
                 raise ActivityError("team_mismatch")
         business = await self._query(record, 522121, team_id)
         _attach_points(snapshot, business, self.clock())
+        identity = snapshot.pop("identity")
+        if identity is not None:
+            try:
+                self.credentials.update_identity(
+                    record["owner_qq"],
+                    expected_headers=record["headers"],
+                    **identity,
+                )
+            except CredentialError:
+                raise ActivityError("storage") from None
         return snapshot
 
     def _used(self, record: dict) -> None:
@@ -440,40 +513,7 @@ class ActivityService:
                 if record:
                     try:
                         business = await self._query(record, 521971, team_id)
-                        holds = business.get("holdList")
-                        if not isinstance(holds, dict):
-                            raise ActivityError("format")
-                        gift = holds.get("522113")
-                        daily = holds.get("522114")
-                        if isinstance(daily, dict) and "remain" in daily:
-                            try:
-                                state["checkin"] = (
-                                    "done"
-                                    if _integer(daily["remain"]) == 0
-                                    else "pending"
-                                )
-                            except ActivityError:
-                                pass
-                        if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
-                            try:
-                                state["status"] = (
-                                    "claimed"
-                                    if _integer(gift["remain"]) == 0
-                                    else "pending"
-                                )
-                            except ActivityError:
-                                pass
-                        for points, flow in _REWARD_FLOWS.items():
-                            quota = holds.get(flow)
-                            if isinstance(quota, dict) and "remain" in quota:
-                                try:
-                                    state["rewards"][points] = (
-                                        "claimed"
-                                        if _integer(quota["remain"]) == 0
-                                        else "unclaimed"
-                                    )
-                                except ActivityError:
-                                    pass
+                        state, _ = _personal_quota_state(business, at, revision)
                         self._used(record)
                     except ActivityError as error:
                         # Missing/error quota is unknown, never another owner's status.

@@ -1,4 +1,4 @@
-"""Encrypted activity credentials and read-only owner verification."""
+"""Encrypted activity credentials, identity verification and allowlisted flows."""
 
 import copy
 import json
@@ -16,12 +16,39 @@ from cryptography.fernet import Fernet
 
 
 HEADER_NAMES = ("T-OPENID", "T-APPID", "T-ACCESS-TOKEN", "T-ACCOUNT-TYPE")
+ROLE_FIELDS = (
+    "partition_name",
+    "partition_id",
+    "role_name",
+    "role_id",
+    "game_open_id",
+    "game_app_id",
+    "device",
+    "area_id",
+    "plat_id",
+    "flag",
+)
+_ROLE_SOURCES = {
+    "partition_name": ("partition_name", "partitionName"),
+    "partition_id": ("partition_id", "partitionId"),
+    "role_name": ("role_name", "roleName"),
+    "role_id": ("role_id", "roleId"),
+    "game_open_id": ("game_open_id", "gameOpenid"),
+    "game_app_id": ("game_app_id", "gameGopenid"),
+    "device": ("device",),
+    "area_id": ("area_id", "areaId"),
+    "plat_id": ("plat_id", "platId"),
+    "flag": ("flag",),
+}
 ACTIVITY_URL = "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
 ACTIVITY_REFERER = (
     "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/"
 )
 CONSENT_SECTIONS = (
-    ("这次会做什么", "核对你的小队身份，保存用于超核活动的凭证。"),
+    (
+        "这次会做什么",
+        "核对你的小队身份和本人角色，保存用于超核活动的凭证，供小队和个人资格查询使用。",
+    ),
     (
         "泄露会有什么风险",
         "活动凭证不能用于登录 QQ 或读取聊天。若泄露，他人可能在活动中代领奖、抽奖、"
@@ -60,6 +87,7 @@ _REASONS = {
     "multiple_self": "扫码登录的账号不在活动小队内",
     "malformed_identity": "扫码登录的账号不在活动小队内",
     "mismatch": "扫码登录的账号不在活动小队内",
+    "missing_role": "小队中未返回本人角色，请先进入游戏创建角色后再登录。",
 }
 
 
@@ -149,6 +177,49 @@ def _headers(value: object) -> dict[str, str]:
     return {name: value[name] for name in HEADER_NAMES}
 
 
+def role_from_member(member: dict) -> dict:
+    """Map the self member of 522109 to the activity SDK role schema."""
+    if not isinstance(member, dict):
+        raise CredentialError("identity", "malformed_identity")
+    role = {}
+    for field, sources in _ROLE_SOURCES.items():
+        present = [name for name in sources if name in member]
+        if not present:
+            if field in {"device", "flag"}:
+                continue
+            raise CredentialError("identity", "missing_role")
+        if len(present) > 1 and any(member[name] != member[present[0]] for name in present[1:]):
+            raise CredentialError("identity", "malformed_identity")
+        value = member[present[0]]
+        if field in {"partition_id", "area_id", "plat_id", "flag"}:
+            if type(value) is not int or value < 0:
+                raise CredentialError("identity", "malformed_identity")
+        elif (
+            not isinstance(value, str)
+            or len(value) > 2048
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        ):
+            raise CredentialError("identity", "malformed_identity")
+        role[field] = value
+    if not role["role_id"] or not role["role_name"]:
+        raise CredentialError("identity", "missing_role")
+    device = role.get("device") or {1: "android", 0: "ios"}.get(role["plat_id"], "")
+    if device not in {"android", "ios"}:
+        raise CredentialError("identity", "malformed_identity")
+    role["device"] = device
+    role.setdefault("flag", 0)
+    return {field: role[field] for field in ROLE_FIELDS}
+
+
+def _role(value: object) -> dict:
+    if value is None or value == {}:
+        return {}
+    if not isinstance(value, dict) or set(value) != set(ROLE_FIELDS):
+        raise CredentialError("identity", "malformed_identity")
+    # Reuse the exact same validation through the canonical field names.
+    return role_from_member(value)
+
+
 def parse_headers(text: str) -> dict[str, str]:
     """Parse header text or shell-quoted cURL, without executing any input."""
     if not isinstance(text, str) or len(text) > 131072:
@@ -233,6 +304,13 @@ class CredentialStore:
                     raise ValueError
                 migrated = False
                 for owner, record in records.items():
+                    if "role" not in record:
+                        record["role"] = {}
+                        migrated = True
+                    for field in ("nickname", "avatar"):
+                        if field not in record:
+                            record[field] = ""
+                            migrated = True
                     self._validate_record(owner, record)
                     if "revision" not in record:
                         record["revision"] = uuid.uuid4().hex
@@ -262,6 +340,9 @@ class CredentialStore:
             "headers",
             "team_id",
             "team_name",
+            "role",
+            "nickname",
+            "avatar",
             "verified",
             "consent_at",
             "last_used_at",
@@ -284,6 +365,14 @@ class CredentialStore:
         ):
             raise CredentialError("identity")
         _headers(record["headers"])
+        _role(record["role"])
+        for field in ("nickname", "avatar"):
+            if (
+                not isinstance(record[field], str)
+                or len(record[field]) > 4096
+                or any(ord(char) < 32 or ord(char) == 127 for char in record[field])
+            ):
+                raise CredentialError("identity")
         if type(record["verified"]) is not bool or type(record["invalid"]) is not bool:
             raise CredentialError("identity")
         for field in ("consent_at", "last_used_at"):
@@ -301,7 +390,13 @@ class CredentialStore:
             not isinstance(record["team_name"], str) or len(record["team_name"]) > 512
         ):
             raise CredentialError("identity")
-        for value in (record["team_id"], record["team_name"]):
+        for value in (
+            record["team_id"],
+            record["team_name"],
+            record["nickname"],
+            record["avatar"],
+            *record["role"].values(),
+        ):
             if value is not None and any(
                 secret in str(value)
                 for secret in (
@@ -338,7 +433,14 @@ class CredentialStore:
         team_id=None,
         team_name=None,
         initiator_qq: str | None = None,
+        role=None,
+        nickname=None,
+        avatar=None,
     ) -> None:
+        previous = self._records.get(owner_qq, {})
+        role = role if role is not None else previous.get("role", {})
+        nickname = nickname if nickname is not None else previous.get("nickname", "")
+        avatar = avatar if avatar is not None else previous.get("avatar", "")
         record = {
             "owner_qq": owner_qq,
             "initiator_qq": owner_qq if initiator_qq is None else initiator_qq,
@@ -347,6 +449,9 @@ class CredentialStore:
             "consent_at": consent_at,
             "team_id": team_id,
             "team_name": team_name,
+            "role": _role(role),
+            "nickname": nickname,
+            "avatar": avatar,
             "last_used_at": datetime.now(timezone.utc).isoformat(),
             "invalid": False,
             "revision": uuid.uuid4().hex,
@@ -363,6 +468,42 @@ class CredentialStore:
                 del records[existing_owner]
         records[owner_qq] = record
         self._persist(records)
+
+    def update_identity(
+        self,
+        owner_qq: str,
+        *,
+        expected_headers: dict,
+        team_id,
+        team_name,
+        role: dict,
+        nickname: str,
+        avatar: str,
+    ) -> bool:
+        """Refresh the same credential owner's 522109 identity without replacing tokens."""
+        current = self._records.get(owner_qq)
+        if not current or current["headers"] != expected_headers:
+            return False
+        updated = {
+            **copy.deepcopy(current),
+            "team_id": team_id,
+            "team_name": team_name,
+            "role": _role(role),
+            "nickname": nickname,
+            "avatar": avatar,
+        }
+        self._validate_record(owner_qq, updated)
+        changed = any(
+            updated[key] != current[key]
+            for key in ("team_id", "team_name", "role", "nickname", "avatar")
+        )
+        if not changed:
+            return True
+        updated["revision"] = uuid.uuid4().hex
+        records = dict(self._records)
+        records[owner_qq] = updated
+        self._persist(records)
+        return True
 
     def delete(self, owner_qq: str) -> bool:
         if not _qq(owner_qq):
@@ -385,7 +526,7 @@ class CredentialStore:
             {
                 key: copy.deepcopy(value)
                 for key, value in record.items()
-                if key not in {"headers", "revision"}
+                if key not in {"headers", "role", "nickname", "avatar", "revision"}
             }
             for record in self._records.values()
         ]
@@ -531,7 +672,14 @@ def _verify_payload(
         for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
     ):
         raise CredentialError("identity", "malformed_identity")
-    result = {"verified": verified, "team_id": team_id, "team_name": team_name}
+    result = {
+        "verified": verified,
+        "team_id": team_id,
+        "team_name": team_name,
+        "role": role_from_member(self_mate),
+        "nickname": self_mate.get("name", ""),
+        "avatar": self_mate.get("avatar", ""),
+    }
     if scanned_qq is not None and not owner_qq:
         result["owner_qq"] = uid
         if self_name:
@@ -560,16 +708,43 @@ async def verify_owner(
         raise CredentialError("identity", "malformed_identity")
     payload = await request_activity(headers, 522109, client=client)
     return _verify_payload(payload, owner_qq or "", scanned_qq, headers)
-async def request_activity(headers: dict, flow_id: int, *, client=None) -> object:
-    """Use only the three read-only business flows; never forward server errors."""
+
+
+async def request_activity(
+    headers: dict,
+    flow_id: int,
+    *,
+    client=None,
+    role: dict | None = None,
+    nickname: str = "",
+    avatar: str = "",
+) -> object:
+    """Use allowlisted activity flows; personal queries include the own role."""
     if flow_id not in (522109, 522121, 521971):
         raise CredentialError("activity")
     headers = _headers(headers)
+    role = _role(role)
+    if flow_id == 521971 and not role:
+        raise CredentialError("identity", "missing_role")
+    if (
+        not isinstance(nickname, str)
+        or not isinstance(avatar, str)
+        or len(nickname) > 512
+        or len(avatar) > 4096
+    ):
+        raise CredentialError("identity", "malformed_identity")
     if client is None:
         async with aiohttp.ClientSession(
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
         ) as session:
-            return await request_activity(headers, flow_id, client=session)
+            return await request_activity(
+                headers,
+                flow_id,
+                client=session,
+                role=role,
+                nickname=nickname,
+                avatar=avatar,
+            )
     request_headers = {
         **headers,
         "T-MODE": "true",
@@ -583,17 +758,25 @@ async def request_activity(headers: dict, flow_id: int, *, client=None) -> objec
         "biz_id": "supercore",
         "act_id": 31015,
         "flow_id": flow_id,
-        "role": {},
+        "role": role,
         "gid": "1488",
         "data": json.dumps(
             {
                 "ceiba_plat_id": "ios",
                 "gid": "1488",
                 "c_bind_club_id": "",
-                "user_attach": "{}",
-                "c_frontend_context": json.dumps({"via": "", "via_source": "C31015"}),
+                "user_attach": json.dumps(
+                    {"nickName": nickname, "avatar": avatar, "avatarUrl": avatar},
+                    ensure_ascii=False,
+                )
+                if flow_id == 521971
+                else "{}",
+                "c_frontend_context": json.dumps(
+                    {"via": "", "via_source": "C31015"}
+                ),
                 "cExtData": {},
-            }
+            },
+            ensure_ascii=False,
         ),
     }
     try:
