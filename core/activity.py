@@ -12,7 +12,9 @@ from astrbot.api import logger
 
 from . import timeutil
 from .claims import claim_outcome
-from .credentials import CredentialError, CredentialStore, request_activity, role_from_member
+from .credentials import (
+    CredentialError, CredentialStore, request_activity, resolve_claim_role, role_from_member,
+)
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
 _MESSAGES = {
@@ -340,6 +342,26 @@ class ActivityService:
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
+    async def _claim_role(self, record: dict, role: dict, team_id: str) -> dict:
+        try:
+            return await resolve_claim_role(record["headers"], role, client=self.client)
+        except CredentialError as error:
+            if error.reason == "invalid_credential":
+                try:
+                    invalidated = self.credentials.mark_invalid(
+                        record["owner_qq"], expected_headers=record["headers"]
+                    )
+                    if invalidated:
+                        self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                except (CredentialError, OSError, TeamError):
+                    raise ActivityError("storage") from None
+                raise ActivityError("invalid_credential") from None
+            if error.category == "identity":
+                raise ActivityError("missing_role") from None
+            raise ActivityError(
+                "network" if error.category == "network" else "activity"
+            ) from None
+
     async def _query(
         self, record: dict, flow_id: int, team_id: str | None = None
     ) -> dict:
@@ -738,6 +760,9 @@ class ActivityService:
                         identity = _team_snapshot(business, record)["identity"]
                         if identity is None:
                             raise ActivityError("missing_role")
+                        identity["role"] = await self._claim_role(
+                            record, identity["role"], team_id
+                        )
                         updated = self.credentials.update_identity(
                             owner, expected_headers=record["headers"], **identity
                         )

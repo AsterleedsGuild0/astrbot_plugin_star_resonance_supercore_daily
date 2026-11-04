@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.7"
+PLUGIN_VERSION = "v0.7.8"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -77,6 +77,13 @@ class SupercoreCheckin(Star):
                 ),
             ]
         )
+        # Hot reload replaces matching routes, but does not remove retired routes.
+        registered = getattr(context, "registered_web_apis", None)
+        if isinstance(registered, list):
+            registered[:] = [
+                api for api in registered
+                if not api[0].startswith(f"/{PLUGIN_NAME}/panel/")
+            ]
         for route, handler, method in (
             ("overview", self.panel_overview, "GET"),
             ("bots", self.panel_bots, "GET"),
@@ -105,6 +112,11 @@ class SupercoreCheckin(Star):
         for owner in list(self._login_sessions):
             await self._cancel_login(owner)
         self._member_cache.clear()
+        registered = getattr(self.context, "registered_web_apis", None)
+        if isinstance(registered, list):
+            registered[:] = [
+                api for api in registered if getattr(api[1], "__self__", None) is not self
+            ]
         binding.consent_pending = lambda platform, sender: False
         binding.session_active = lambda platform, sender, group_id="": False
     # ---------------------------------------------------------------- 通用

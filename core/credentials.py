@@ -88,6 +88,7 @@ _REASONS = {
     "malformed_identity": "扫码登录的账号不在活动小队内",
     "mismatch": "扫码登录的账号不在活动小队内",
     "missing_role": "小队中未返回本人角色，请先进入游戏创建角色后再登录。",
+    "invalid_credential": "活动凭证已失效，请重新登录。",
 }
 
 
@@ -708,6 +709,67 @@ async def verify_owner(
         raise CredentialError("identity", "malformed_identity")
     payload = await request_activity(headers, 522109, client=client)
     return _verify_payload(payload, owner_qq or "", scanned_qq, headers)
+
+
+async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
+    """Read the canonical role without binding or selecting another identity."""
+    headers = _headers(headers)
+    role = _role(role)
+    if not role:
+        raise CredentialError("identity", "missing_role")
+    if client is None:
+        async with aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
+        ) as session:
+            return await resolve_claim_role(headers, role, client=session)
+    try:
+        async with client.post(
+            "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList",
+            headers={
+                **headers,
+                "T-MODE": "true",
+                "T-ACT-ENV": "production",
+                "T-DEVICE-TYPE": "pc",
+                "X-Request-Source": "ceiba",
+                "Origin": "https://act.supercore.qq.com",
+                "Referer": ACTIVITY_REFERER,
+            },
+            json={"game_code": "bpm", "device": "both", "num": 5, "scene": "ceiba"},
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as response:
+            if response.status != 200:
+                raise CredentialError("network")
+            try:
+                payload = await response.json(content_type=None)
+            except (ValueError, TypeError):
+                raise CredentialError("activity") from None
+    except CredentialError:
+        raise
+    except Exception:
+        raise CredentialError("network") from None
+    if isinstance(payload, dict) and str(payload.get("ret")) == "7001":
+        raise CredentialError("activity", "invalid_credential")
+    if not isinstance(payload, dict) or not _zero(payload.get("ret")):
+        raise CredentialError("activity")
+    roles = payload.get("roles")
+    if not isinstance(roles, list):
+        raise CredentialError("identity", "missing_role")
+    identity_fields = ("role_id", "game_open_id", "partition_id", "area_id", "plat_id", "device")
+    matches = [
+        candidate for candidate in roles if isinstance(candidate, dict)
+        and all(type(candidate.get(field)) is type(role[field])
+                and candidate.get(field) == role[field] for field in identity_fields)
+    ]
+    if (
+        len(matches) != 1
+        or not isinstance(matches[0].get("game_app_id"), str)
+        or not matches[0]["game_app_id"]
+    ):
+        raise CredentialError("identity", "missing_role")
+    canonical = role_from_member(matches[0])
+    # gameGopenid in 522109 is not a reliable source of the game's app ID.
+    return {**role, "game_app_id": canonical["game_app_id"]}
 
 
 async def request_activity(
