@@ -914,7 +914,7 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
             baseline=baseline,
         )
         by_id = {r["member_id"]: r for r in rows}
-        assert (by_id["11"]["checkin_status"], by_id["11"]["source_label"]) == ("pending", "本人资格")
+        assert (by_id["11"]["checkin_status"], by_id["11"]["source_label"]) == ("pending", "官方记录")
         assert (by_id["22"]["checkin_status"], by_id["22"]["source_label"]) == ("done", "积分推算")
         assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("pending", "积分推算")
         assert (by_id["44"]["checkin_status"], by_id["44"]["source_label"]) == ("done", "积分推算")
@@ -1308,7 +1308,7 @@ def test_issue17_reminder_title_newline_and_card_omits_source_label_and_splits_g
         assert all_done_lines[0] == "【超核签到】示例远帆 的小队"
         assert all_done_lines[1].startswith("今天全员已签到")
 
-        # 2) 群卡片不含签到来源标签（如“本人资格”“积分推算”），且目标与下一档分两行显示
+        # 2) 群卡片恢复签到来源标签（#20 取代 #17 该条，「本人资格」改为「官方记录」），目标与下一档分两行显示
         team_now = plugin.store.get_team(team["team_id"])
         baseline, early = plugin.store.baseline_for_day(
             team["team_id"], "2026-11-08"
@@ -1336,7 +1336,9 @@ def test_issue17_reminder_title_newline_and_card_omits_source_label_and_splits_g
             html = SandboxedEnvironment().from_string(tmpl).render(**card_data)
             body = html.split("<body>", 1)[1]
             assert "本人资格" not in body
-            assert "积分推算" not in body
+            assert "已签 · 官方记录" in body
+            assert "已签 · 积分推算" in body
+            assert "未签 · 积分推算" in body
             assert '<p class="caption">目标 100 分（差 85 分）</p>' in body
             assert '<p class="caption">下一档 50 分，还差 35 分</p>' in body
 
@@ -1346,7 +1348,7 @@ def test_issue17_reminder_title_newline_and_card_omits_source_label_and_splits_g
         panel_members = {
             m["member_id"]: m for m in overview["teams"][0]["members"]
         }
-        assert panel_members["11"]["source_label"] == "本人资格"
+        assert panel_members["11"]["source_label"] == "官方记录"
         assert panel_members["22"]["source_label"] == "积分推算"
 
     asyncio.run(scenario())
@@ -1420,7 +1422,7 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
         await plugin._run_reminders()
         assert mentions(module, context.sent[-1][1]) == [OWNER]
 
-        # 管理页显示来源“本人确认”，群卡片只显示状态“已签”不显示“本人确认”
+        # 管理页与群卡片均显示来源“本人确认”（#20）
         module.request.username = "admin"
         _, overview = await plugin.panel_overview()
         panel_members = {
@@ -1454,7 +1456,7 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
             baseline_early=early,
         )
         card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
-        assert "本人确认" not in card_body
+        assert "已签 · 本人确认" in card_body
 
         # 3) 超核 撤销 后恢复为积分推算未签，下一条提醒重新 @ CAPTAIN
         res_cap_unmark = await collect(plugin.cmd_unmark(FakeEvent(sender=CAPTAIN)))
@@ -1596,7 +1598,7 @@ def test_issue19_credential_identities_and_panel_member_checkin(
         assert plugin.store.points(plugin.store.get_team(team["team_id"])) == points_before
         assert plugin.store.member_checkin_days(team["team_id"]) == {}
 
-        # 管理页 overview 显示来源“管理员确认”，群卡片只显示“已签”不显示“管理员确认”
+        # 管理页 overview 与群卡片均显示来源“管理员确认”（#20）
         _, overview = await plugin.panel_overview()
         panel_members = {m["member_id"]: m for m in overview["teams"][0]["members"]}
         assert (panel_members["22"]["checkin_status"], panel_members["22"]["source_label"]) == (
@@ -1629,7 +1631,7 @@ def test_issue19_credential_identities_and_panel_member_checkin(
             baseline_early=early,
         )
         card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
-        assert "管理员确认" not in card_body
+        assert "已签 · 管理员确认" in card_body
 
         context.sent.clear()
         await plugin._run_reminders()
@@ -1651,5 +1653,215 @@ def test_issue19_credential_identities_and_panel_member_checkin(
         context.sent.clear()
         await plugin._run_reminders()
         assert CROSS in mentions(module, context.sent[-1][1])
+
+    asyncio.run(scenario())
+
+
+def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
+    tmp_path, monkeypatch
+):
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
+        plugin.store._clock = lambda: base_time
+        plugin.activity.clock = lambda: base_time
+        team = await create(plugin)
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
+            )
+        )
+        await plugin._run_baseline()
+
+        remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
+        plugin.store._clock = lambda: remind_time
+        plugin.activity.clock = lambda: remind_time
+
+        # 准备五种来源与未知原因场景：
+        # 1) 四个已完成/待签来源：官方记录、积分推算、本人确认、管理员确认
+        http.daily_done.add(OWNER)
+        http.scores = "4,8,2,1"
+        await collect(plugin.cmd_mark(FakeEvent(sender=CAPTAIN)))  # 22 本人确认
+        module.request.username = "admin"
+        module.request.body = {"member_id": "33", "done": True}
+        await plugin.panel_checkin_member(team["team_id"])  # 33 管理员确认
+        await plugin._run_reminders()
+
+        _, overview = await plugin.panel_overview()
+        panel_by_id = {m["member_id"]: m for m in overview["teams"][0]["members"]}
+        assert (panel_by_id["11"]["checkin_status"], panel_by_id["11"]["source_label"]) == (
+            "done",
+            "官方记录",
+        )
+        assert (panel_by_id["22"]["checkin_status"], panel_by_id["22"]["source_label"]) == (
+            "done",
+            "本人确认",
+        )
+        assert (panel_by_id["33"]["checkin_status"], panel_by_id["33"]["source_label"]) == (
+            "done",
+            "管理员确认",
+        )
+        assert (panel_by_id["44"]["checkin_status"], panel_by_id["44"]["source_label"]) == (
+            "pending",
+            "积分推算",
+        )
+        team_now = plugin.store.get_team(team["team_id"])
+        baseline, early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
+        rows = module.reminder.member_rows(
+            team_now,
+            plugin.store.day_record(team["team_id"], "2026-11-08")["done"],
+            today="2026-11-08",
+            credential_owners=plugin._credential_owners(team_now),
+            usable_credential_owners=plugin._usable_credential_owners(team_now),
+            baseline=baseline,
+        )
+        assert [
+            (r["member_id"], r["checkin_status"], r["source_label"]) for r in rows
+        ] == [
+            (
+                m["member_id"],
+                m["checkin_status"],
+                m["source_label"],
+            )
+            for m in overview["teams"][0]["members"]
+        ]
+        tmpl, card_data = module.reminder.compose_status_card(
+            team=team_now,
+            now=remind_time,
+            rows=rows,
+            member_labels={},
+            points=15,
+            settings=plugin.store.settings_snapshot(),
+            notes=[],
+            baseline_early=early,
+        )
+        body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
+        assert "本人资格" not in body
+        for expected in (
+            "已签 · 官方记录",
+            "已签 · 本人确认",
+            "已签 · 管理员确认",
+            "未签 · 积分推算",
+        ):
+            assert expected in body
+
+        # 2) 逐一核验五个「未知」原因分支，且管理页与群卡片一致
+        # - 11: 有可用本人凭证，但当日本人查询失败，且无基准无法积分推算 -> 查询失败
+        # - 22: 曾有本人凭证但已失效，且无基准 -> 凭证失效
+        # - 33: 无凭证，今日已同步但不在基准中 -> 今日无基准
+        # - 44: 无凭证，今日已同步、在基准中但 Δ=5 超出 0..3 -> 积分无法推算
+        unknown_team = {
+            **team_now,
+            "synced_at": "2026-11-08T10:00:00+08:00",
+            "gift_states": {
+                "11": {
+                    "status": "unknown",
+                    "checked_at": "2026-11-08T10:00:00+08:00",
+                    "month": "2026-11",
+                    "credential_revision": "a" * 32,
+                    "rewards": {},
+                    "checkin": "unknown",
+                },
+                "22": {
+                    "status": "claimed",
+                    "checked_at": "2026-11-07T10:00:00+08:00",
+                    "month": "2026-11",
+                    "credential_revision": None,
+                    "rewards": {"10": "claimed"},
+                    "checkin": "unknown",
+                },
+            },
+        }
+        unknown_team["activity_members"] = {
+            **unknown_team["activity_members"],
+            "44": {**unknown_team["activity_members"]["44"], "points": 6},
+        }
+        partial_baseline = {"44": 1}  # 11、22、33 均不在 baseline 中，44 Δ=5
+        unknown_rows = module.reminder.member_rows(
+            unknown_team,
+            {},
+            today="2026-11-08",
+            credential_owners={OWNER, CAPTAIN},
+            usable_credential_owners={OWNER},
+            baseline=partial_baseline,
+        )
+        unknown_by_id = {r["member_id"]: r for r in unknown_rows}
+        assert (unknown_by_id["11"]["checkin_status"], unknown_by_id["11"]["source_label"]) == (
+            "unknown",
+            "查询失败",
+        )
+        assert (unknown_by_id["22"]["checkin_status"], unknown_by_id["22"]["source_label"]) == (
+            "unknown",
+            "凭证失效",
+        )
+        assert (unknown_by_id["33"]["checkin_status"], unknown_by_id["33"]["source_label"]) == (
+            "unknown",
+            "今日无基准",
+        )
+        assert (unknown_by_id["44"]["checkin_status"], unknown_by_id["44"]["source_label"]) == (
+            "unknown",
+            "积分无法推算",
+        )
+
+        # - 无凭证且今天尚未同步过 -> 今日未同步
+        unsynced_rows = module.reminder.member_rows(
+            {**unknown_team, "synced_at": "2026-11-07T21:00:00+08:00"},
+            {},
+            today="2026-11-08",
+            credential_owners={OWNER, CAPTAIN},
+            usable_credential_owners={OWNER},
+            baseline=partial_baseline,
+        )
+        unsynced_by_id = {r["member_id"]: r for r in unsynced_rows}
+        assert (unsynced_by_id["11"]["checkin_status"], unsynced_by_id["11"]["source_label"]) == (
+            "unknown",
+            "查询失败",
+        )
+        assert (unsynced_by_id["22"]["checkin_status"], unsynced_by_id["22"]["source_label"]) == (
+            "unknown",
+            "凭证失效",
+        )
+        assert (unsynced_by_id["33"]["checkin_status"], unsynced_by_id["33"]["source_label"]) == (
+            "unknown",
+            "今日未同步",
+        )
+        assert (unsynced_by_id["44"]["checkin_status"], unsynced_by_id["44"]["source_label"]) == (
+            "unknown",
+            "今日未同步",
+        )
+
+        # 渲染包含全部未知原因的群卡片，验证卡片文本
+        combined_rows = [
+            unknown_by_id["11"],
+            unknown_by_id["22"],
+            unsynced_by_id["33"],
+            unknown_by_id["33"],
+            unknown_by_id["44"],
+        ]
+        u_tmpl, u_card_data = module.reminder.compose_status_card(
+            team=unknown_team,
+            now=remind_time,
+            rows=combined_rows,
+            member_labels={},
+            points=15,
+            settings=plugin.store.settings_snapshot(),
+            notes=[],
+        )
+        u_body = (
+            SandboxedEnvironment().from_string(u_tmpl).render(**u_card_data).split("<body>", 1)[1]
+        )
+        for expected in (
+            "未知 · 查询失败",
+            "未知 · 凭证失效",
+            "未知 · 今日未同步",
+            "未知 · 今日无基准",
+            "未知 · 积分无法推算",
+        ):
+            assert expected in u_body
 
     asyncio.run(scenario())

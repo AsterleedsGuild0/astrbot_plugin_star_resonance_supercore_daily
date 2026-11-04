@@ -35,7 +35,7 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 vm.runInContext(`
 state.overview = {activity: {active: true, days_left: 22}, schedule: {}};
-const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "本人资格", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
+const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "官方记录", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
 this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算", checkin_status: "pending", has_credential: false, has_usable_credential: false}, team);
@@ -54,7 +54,7 @@ this.fallbackHTML = memberRow({...member, group_label: ""}, team);
 this.manualHTML = memberRow({...member, done: true}, {...team, server_team_id: null});
 this.optedOutHTML = memberRow({...member, reminder_enabled: false}, team);
 this.pendingHTML = memberRow({...member, checkin_status: "pending"}, team);
-this.unknownHTML = memberRow({...member, done: true, checkin_status: "unknown"}, team);
+this.unknownHTML = memberRow({...member, done: false, checkin_status: "unknown", source: "", source_label: "查询失败"}, team);
 this.unknownChip = statusChip({...team, members: [{...member, checkin_status: "unknown"}]});
 this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "pending"}]});
 this.teamHTML = renderTeam(team);
@@ -74,7 +74,8 @@ const visible = (html) => html.replace(/<[^>]*>/g, "");
 for (const value of ["captain-crown", "群中小岚", "31"]) assert(context.memberHTML.includes(value), value);
 assert(visible(context.memberHTML).includes("1. 群中小岚"));
 assert(visible(context.memberHTML).includes("青岚"));
-assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 本人资格"));
+assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 官方记录"));
+assert(!visible(context.memberHTML).includes("本人资格"));
 assert(visible(context.deltaHTML).includes("未签 · 积分推算"));
 assert(visible(context.selfHTML).includes("已签 · 本人确认"));
 assert(visible(context.adminHTML).includes("已签 · 管理员确认"));
@@ -84,7 +85,7 @@ assert(context.deltaHTML.includes('data-action="member-checkin"') && context.del
 assert(context.selfHTML.includes('data-action="member-checkin"') && context.selfHTML.includes('data-done="false"') && visible(context.selfHTML).includes("撤销"));
 assert(context.adminHTML.includes('data-action="member-checkin"') && context.adminHTML.includes('data-done="false"') && visible(context.adminHTML).includes("撤销"));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
-assert(context.unknownHTML.includes('class="member-daily is-unknown"'));
+assert(context.unknownHTML.includes('class="member-daily is-unknown"') && visible(context.unknownHTML).includes("未知 · 查询失败"));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));
 assert(context.unknownChip.includes("chip-muted") && !context.unknownChip.includes("chip-ok"));
 assert(context.pendingChip.includes("chip-warn"));

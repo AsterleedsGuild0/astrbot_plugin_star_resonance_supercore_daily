@@ -64,6 +64,34 @@ def member_rows(
     for number, member in enumerate(ordered, 1):
         qq = member.get("reminder_qq")
         gift = (team.get("gift_states") or {}).get(member.get("member_id"), {})
+        uid = member.get("uid") or ""
+        has_cred = (
+            uid in credential_owners
+            if credential_owners is not None
+            else bool(
+                gift.get("checked_at")
+                or gift.get("status") in {"claimed", "pending"}
+                or any(
+                    v in {"claimed", "unclaimed"}
+                    for v in (gift.get("rewards") or {}).values()
+                )
+            )
+        )
+        has_usable_cred = (
+            uid in usable_credential_owners
+            if usable_credential_owners is not None
+            else (
+                has_cred
+                and bool(
+                    gift.get("credential_revision")
+                    or (
+                        credential_owners is None
+                        and str(gift.get("checked_at") or "")[:10] == today
+                        and gift.get("checkin") in {"done", "pending"}
+                    )
+                )
+            )
+        )
         if team.get("server_team_id"):
             checkin = (
                 gift.get("checkin")
@@ -72,7 +100,7 @@ def member_rows(
             )
             if checkin in {"done", "pending"}:
                 source = "server"
-                source_label = "本人资格"
+                source_label = "官方记录"
             else:
                 manual = done_map.get(qq) if qq else None
                 if isinstance(manual, dict) and manual.get("source") in {"self", "admin"}:
@@ -82,7 +110,6 @@ def member_rows(
                 else:
                     checkin = "unknown"
                     source = ""
-                    source_label = "未知"
                     synced_today = str(team.get("synced_at") or "")[:10] == today
                     member_id = member.get("member_id")
                     pts = member.get("points")
@@ -97,6 +124,18 @@ def member_rows(
                             checkin = "done" if delta % 2 == 1 else "pending"
                             source = "delta"
                             source_label = "积分推算"
+                        else:
+                            source_label = "积分无法推算"
+                    elif has_usable_cred:
+                        source_label = "查询失败"
+                    elif has_cred or uid in (team.get("pending_invalid_owners") or []):
+                        source_label = "凭证失效"
+                    elif not synced_today:
+                        source_label = "今日未同步"
+                    elif baseline is None or member_id not in baseline:
+                        source_label = "今日无基准"
+                    else:
+                        source_label = "积分无法推算"
             done = checkin == "done"
         else:
             manual = done_map.get(qq)
@@ -115,24 +154,6 @@ def member_rows(
                     else "手动"
                 )
             )
-        uid = member.get("uid") or ""
-        has_cred = (
-            uid in credential_owners
-            if credential_owners is not None
-            else bool(
-                gift.get("checked_at")
-                or gift.get("status") in {"claimed", "pending"}
-                or any(
-                    v in {"claimed", "unclaimed"}
-                    for v in (gift.get("rewards") or {}).values()
-                )
-            )
-        )
-        has_usable_cred = (
-            uid in usable_credential_owners
-            if usable_credential_owners is not None
-            else has_cred
-        )
         rows.append(
             {
                 "qq": qq,
@@ -315,9 +336,15 @@ def compose_status_card(
                 "group_initial": group_label[:1],
                 "group_avatar": row.get("group_avatar")
                 or (f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100" if qq else ""),
-                "source_note": row.get("source_label")
-                if source and source != "manual"
-                else "",
+                "source_note": (
+                    row.get("source_label") or ""
+                    if team.get("server_team_id")
+                    else (
+                        row.get("source_label")
+                        if source and source != "manual"
+                        else ""
+                    )
+                ),
             }
         )
     goal_points = (
@@ -443,10 +470,15 @@ def compose_monthly_summary_card(
     member_labels: dict[str, str],
     settings: dict[str, Any],
     credential_owners: set[str] | None = None,
+    usable_credential_owners: set[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Render the end-of-month summary card at 12:00 on the activity end day."""
     rows = member_rows(
-        team, {}, today=today, credential_owners=credential_owners
+        team,
+        {},
+        today=today,
+        credential_owners=credential_owners,
+        usable_credential_owners=usable_credential_owners,
     )
     try:
         now_dt = datetime.strptime(today, "%Y-%m-%d").replace(
