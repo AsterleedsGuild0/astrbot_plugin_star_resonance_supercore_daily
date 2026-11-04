@@ -6,7 +6,7 @@
     <title>超核签到管理</title>
     <link rel="stylesheet" href="./style.css" />
     <script>
-      // AstrBot 在页面地址上附带 ?theme=dark|light。首帧先按宿主主题着色，app.js 载入后再应用保存的偏好。
+      // AstrBot 通过地址参数 ?theme=dark|light 提供初始主题；app.js 会继续跟随宿主主题变化。
       (() => {
         const host = new URLSearchParams(location.search).get("theme");
         const light = host ? host === "light" : matchMedia("(prefers-color-scheme: light)").matches;
@@ -52,10 +52,7 @@
           <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
           <button class="tab" role="tab" id="tab-credentials" aria-controls="panel-credentials" aria-selected="false" tabindex="-1">凭证</button>
         </nav>
-        <button class="scheme-toggle" type="button" id="scheme-toggle" aria-label="切换为浅色" title="切换为浅色">
-          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" /></svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.5 14.6A7.8 7.8 0 1 1 9.4 4.5a6.2 6.2 0 0 0 10.1 10.1Z" /></svg>
-        </button>
+        <span class="theme-following">跟随 AstrBot 主题</span>
       </div>
 
       <div class="banner" id="banner" role="alert" hidden>

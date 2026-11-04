@@ -27,11 +27,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "flow_team_info": 522109,
     "flow_team_points": 522121,
     "flow_quota": 521971,
-    "panel_theme": "auto",
     "card_theme": "light",
 }
 
-PANEL_THEMES = ("auto", "light", "dark")
 CARD_THEMES = ("light", "dark")
 
 MAX_TEAM_MEMBERS = 5
@@ -161,8 +159,6 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         if merged[key] <= 0:
             raise SettingsError(f"{key} 必须是正整数")
 
-    if merged.get("panel_theme") not in PANEL_THEMES:
-        raise SettingsError("管理页面主题只能是 auto、light 或 dark")
     if merged.get("card_theme") not in CARD_THEMES:
         raise SettingsError("群卡片配色只能是 light 或 dark")
     return merged

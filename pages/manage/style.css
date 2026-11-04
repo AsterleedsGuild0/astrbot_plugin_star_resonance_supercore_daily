@@ -335,41 +335,12 @@ h1 {
   margin-left: 2px;
 }
 
-.scheme-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.theme-following {
   align-self: center;
-  width: 34px;
-  height: 34px;
   margin-left: auto;
-  padding: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: none;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: color 160ms ease-out, border-color 160ms ease-out;
-}
-
-.scheme-toggle:hover {
-  color: var(--ink);
-  border-color: var(--accent);
-}
-
-.scheme-toggle svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-[data-scheme="dark"] .scheme-toggle .icon-moon,
-[data-scheme="light"] .scheme-toggle .icon-sun {
-  display: none;
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------ 通用组件 */
@@ -1382,15 +1353,6 @@ h1 {
   box-shadow: var(--shadow);
 }
 
-[data-scheme="light"] .scheme-toggle {
-  width: 42px;
-  height: 42px;
-  border-color: transparent;
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-}
-
 [data-scheme="light"] .tab {
   padding: 7px 20px;
   border-radius: 999px;
@@ -1585,7 +1547,7 @@ h1 {
     padding: 7px 14px;
   }
 
-  /* 极窄屏放不下一行时，主题按钮换到标签下方，而不是挤压标签。 */
+  /* 极窄屏放不下一行时，主题说明换到标签下方，而不是挤压标签。 */
   .tabbar {
     flex-wrap: wrap;
     row-gap: 8px;

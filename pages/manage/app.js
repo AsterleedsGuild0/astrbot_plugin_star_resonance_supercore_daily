@@ -3,7 +3,7 @@ const bridge = window.AstrBotPluginPage;
 const TIERS = [10, 50, 100, 200, 300];
 const TZ = "Asia/Shanghai";
 const root = document.documentElement;
-// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；偏好为“跟随”时以宿主为准。
+// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；运行中继续跟随宿主主题。
 let hostScheme = root.dataset.scheme === "light" ? "light" : "dark";
 
 const state = {
@@ -18,8 +18,6 @@ const state = {
   refreshing: new Set(),
   mapping: null,
   times: [],
-  panelTheme: "auto",
-  schemeSaving: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -129,7 +127,6 @@ async function load() {
     const bound = state.overview.bindings[0]?.platform_id;
     state.selectedBot = bound || state.bots[0]?.platform_id || null;
   }
-  state.panelTheme = state.overview.settings.panel_theme || "auto";
   applyScheme();
   resetDraft();
   renderAll();
@@ -149,35 +146,11 @@ function resetDraft() {
 
 /* ------------------------------------------------------------------ 深浅色 */
 
-const SCHEME_NAMES = { dark: "深色", light: "浅色" };
-
-/** 应用当前偏好；返回配色是否变化，变化时小队卡片需要重绘（两种配色的积分组件不同）。 */
+/** 主题完全由 AstrBot 宿主决定；返回配色是否变化，变化时小队卡片需要重绘。 */
 function applyScheme() {
-  const scheme = state.panelTheme === "auto" ? hostScheme : state.panelTheme;
-  const label = `切换为${SCHEME_NAMES[scheme === "dark" ? "light" : "dark"]}`;
-  const toggle = $("scheme-toggle");
-  toggle.setAttribute("aria-label", label);
-  toggle.title = label;
-  if (root.dataset.scheme === scheme) return false;
-  root.dataset.scheme = scheme;
+  if (root.dataset.scheme === hostScheme) return false;
+  root.dataset.scheme = hostScheme;
   return true;
-}
-
-async function toggleScheme() {
-  if (state.schemeSaving) return;
-  const previous = state.panelTheme;
-  state.panelTheme = root.dataset.scheme === "dark" ? "light" : "dark";
-  if (applyScheme() && state.overview) renderTeams();
-  state.schemeSaving = true;
-  try {
-    await bridge.apiPost("panel/preferences", { panel_theme: state.panelTheme });
-  } catch (error) {
-    state.panelTheme = previous;
-    if (applyScheme() && state.overview) renderTeams();
-    showToast(error.message || "深浅色设置没有保存", "bad");
-  } finally {
-    state.schemeSaving = false;
-  }
 }
 
 /* ------------------------------------------------------------------ 页头 */
@@ -1121,9 +1094,6 @@ document.querySelector(".tabs").addEventListener("keydown", (event) => {
   }
 });
 
-
-$("scheme-toggle").addEventListener("click", toggleScheme);
-
 bridge.onContext((context) => {
   if (typeof context?.isDark !== "boolean") return;
   hostScheme = context.isDark ? "dark" : "light";
@@ -1132,5 +1102,9 @@ bridge.onContext((context) => {
 
 applyScheme();
 drawPattern();
-await bridge.ready();
+const initialContext = await bridge.ready();
+if (typeof initialContext?.isDark === "boolean") {
+  hostScheme = initialContext.isDark ? "dark" : "light";
+  applyScheme();
+}
 await load();

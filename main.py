@@ -67,7 +67,6 @@ class SupercoreCheckin(Star):
             ("bindings", self.panel_bindings, "POST"),
             ("groups/toggle", self.panel_toggle_group, "POST"),
             ("settings", self.panel_save_settings, "POST"),
-            ("preferences", self.panel_save_preferences, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/members", self.panel_team_members, "GET"),
@@ -1283,7 +1282,7 @@ class SupercoreCheckin(Star):
         payload = await request.json(default={})
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
-        payload = {key: value for key, value in payload.items() if key not in {"bindings", "panel_theme"}}
+        payload = {key: value for key, value in payload.items() if key != "bindings"}
         try:
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
@@ -1294,20 +1293,6 @@ class SupercoreCheckin(Star):
         self._congrats_scheduler.start()
         settings.pop("bindings", None)
         return json_response({"settings": settings})
-
-    async def panel_save_preferences(self):
-        """只保存管理页面自身的显示偏好，不重新调度提醒。"""
-        denied = self._panel_denied()
-        if denied is not None:
-            return denied
-        payload = await request.json(default={})
-        if not isinstance(payload, dict) or "panel_theme" not in payload:
-            return error_response("缺少 panel_theme", status_code=400)
-        try:
-            settings = self.store.update_settings({"panel_theme": payload["panel_theme"]})
-        except SettingsError as exc:
-            return error_response(str(exc), status_code=400)
-        return json_response({"panel_theme": settings["panel_theme"]})
 
     async def panel_delete_team(self, team_id: str):
         denied = self._panel_denied()

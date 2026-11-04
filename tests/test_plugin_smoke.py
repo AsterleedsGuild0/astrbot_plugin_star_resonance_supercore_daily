@@ -694,34 +694,10 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
         assert [action for scheduler, action in calls if scheduler == name] == ["stop", "start"]
 
 
-def test_panel_theme_preference_is_separate_from_settings(tmp_path):
-    module, plugin, _ = load_plugin(tmp_path)
-    calls = []
-
-    class Scheduler:
-        async def stop(self):
-            calls.append("stop")
-
-        def start(self):
-            calls.append("start")
-
-    plugin._scheduler = plugin._congrats_scheduler = Scheduler()
-    assert panel_call(module, plugin, "panel_save_preferences", body={"panel_theme": "light"}) == (
-        "json", {"panel_theme": "light"},
-    )
-    assert calls == []
-    for body in ({"panel_theme": "sky"}, {}, []):
-        result = panel_call(module, plugin, "panel_save_preferences", body=body)
-        assert result[0] == "error" and result[2] == 400
-    panel_call(module, plugin, "panel_save_settings", body={"panel_theme": "dark", "reminder_times": ["12:30"]})
-    assert plugin.store.settings_snapshot()["panel_theme"] == "light"
-
-
-
 @pytest.mark.parametrize("method,args", [
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
     ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
-    ("panel_save_preferences", ()), ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
+    ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
 ])
 @pytest.mark.parametrize("username", [None, ""])
 def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):
