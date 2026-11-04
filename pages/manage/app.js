@@ -363,11 +363,12 @@ function renderTeam(team) {
 }
 
 function groupHeading(platformId, groupId, name, extra) {
+  const label = (name || "").trim();
   return `<header class="group-head">
-    ${avatar(groupAvatar(groupId), name || groupId, "avatar-square")}
+    ${avatar(groupAvatar(groupId), label || groupId, "avatar-square")}
     <div class="group-title">
-      <h2>${esc(name || `群 ${groupId}`)}</h2>
-      <p class="group-meta"><span class="num">${esc(groupId)}</span> · ${esc(platformId)}</p>
+      <h2>${label ? esc(label) : `<span class="num">${esc(groupId)}</span>`}</h2>
+      <p class="group-meta">${label ? `<span class="num">${esc(groupId)}</span> · ` : ""}${esc(platformId)}</p>
     </div>
     ${extra}
   </header>`;
@@ -521,7 +522,7 @@ function renderBindingTable() {
         : `<button class="btn btn-danger-quiet" type="button" data-action="unbind" ${ids}>解除绑定</button>`;
       return `<tr>
         <td><span class="cell-group">${avatar(groupAvatar(row.group_id), row.group_name || row.group_id, "avatar-square")}
-          <span><span class="cell-title">${esc(row.group_name || `群 ${row.group_id}`)}</span><span class="cell-sub num">${esc(row.group_id)}</span></span></span></td>
+          <span><span class="cell-title">${row.group_name ? esc(row.group_name) : `<span class="num">${esc(row.group_id)}</span>`}</span>${row.group_name ? `<span class="cell-sub num">${esc(row.group_id)}</span>` : ""}</span></span></td>
         <td>${esc(row.platform_id)}</td>
         <td><button class="switch" type="button" role="switch" aria-checked="${row.enabled}" data-action="toggle" ${ids}>
           <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>

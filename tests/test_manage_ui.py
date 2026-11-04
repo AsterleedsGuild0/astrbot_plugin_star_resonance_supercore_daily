@@ -100,6 +100,12 @@ for (const [index, threshold, quantity, note] of [[0, 10, 2, "已达成"], [1, 5
   assert(text.includes(note));
 }
 assert(!context.rejectedRewardHTML.includes("<img"));
+const namedHead = vm.runInContext('groupHeading("bot-main", "100001", "示例群聊", "")', context);
+const bareHead = vm.runInContext('groupHeading("bot-main", "100001", "", "")', context);
+assert(visible(namedHead).includes("示例群聊") && !visible(namedHead).includes("群 100001"));
+assert.equal((visible(namedHead).match(/100001/g) || []).length, 1);
+assert(!visible(bareHead).includes("群 100001"));
+assert.equal((visible(bareHead).match(/100001/g) || []).length, 1);
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],

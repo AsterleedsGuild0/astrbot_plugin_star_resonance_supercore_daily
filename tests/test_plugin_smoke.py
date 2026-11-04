@@ -269,6 +269,13 @@ def install_stubs(tmp_path: Path) -> None:
                 if self.group_error:
                     raise RuntimeError("group list unavailable")
                 return self.groups
+            if action == "get_group_info":
+                if self.group_error:
+                    raise RuntimeError("group info unavailable")
+                return next(
+                    (group for group in self.groups if group["group_id"] == kwargs.get("group_id")),
+                    {},
+                )
             raise AssertionError(action)
 
     FAKE_PLATFORM = types.SimpleNamespace(
@@ -635,6 +642,21 @@ def test_panel_overview_survives_onebot_failures(tmp_path, monkeypatch):
     assert data["bindings"][0]["group_name"] is None
     assert data["teams"][0]["group_name"] is None
     assert data["teams"][0]["members"][0]["label"] != "1001"
+    FAKE_PLATFORM.bot.group_error = False
+    FAKE_PLATFORM.bot.groups = [{"group_id": 123456, "group_name": "", "member_count": 3}]
+    monkeypatch.setattr(
+        FAKE_PLATFORM.bot,
+        "call_action",
+        lambda action, **kw: asyncio.sleep(
+            0,
+            result={"group_name": "回退群名"}
+            if action == "get_group_info"
+            else [{"group_id": 123456, "group_name": ""}],
+        ),
+    )
+    _, fallback = panel_call(module, plugin, "panel_overview")
+    assert fallback["bindings"][0]["group_name"] == "回退群名"
+    assert fallback["teams"][0]["group_name"] == "回退群名"
 
 
 def test_panel_bot_and_group_contract(tmp_path):

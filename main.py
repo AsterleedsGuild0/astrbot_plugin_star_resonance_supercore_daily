@@ -1081,16 +1081,16 @@ class SupercoreCheckin(Star):
             for item in self.store.settings_snapshot()["bindings"]
         ]
 
-    async def _group_names(self, platform_ids: set[str]) -> dict[tuple[str, str], str]:
-        """每个 Bot 调一次 get_group_list；失败的 Bot 不提供群名。"""
+    async def _group_names(self, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """先按平台调 get_group_list，未拿到群名的群再单独调 get_group_info。"""
         names: dict[tuple[str, str], str] = {}
         platforms = self._platforms()
-        for platform_id in sorted(platform_ids):
+        for platform_id in sorted({platform_id for platform_id, _ in pairs}):
             inst = platforms.get(platform_id)
             if inst is None:
                 continue
             try:
-                groups = await asyncio.wait_for(inst.bot.call_action("get_group_list"), timeout=5)
+                groups = await asyncio.wait_for(inst.bot.call_action("get_group_list"), timeout=10)
             except Exception:
                 logger.debug("[超核签到] panel_group_names_failed")
                 continue
@@ -1098,7 +1098,25 @@ class SupercoreCheckin(Star):
                 groups = groups.get("data")
             for group in groups if isinstance(groups, list) else []:
                 if isinstance(group, dict) and group.get("group_id") is not None:
-                    names[(platform_id, str(group["group_id"]))] = str(group.get("group_name") or "")
+                    name = str(group.get("group_name") or "").strip()
+                    if name:
+                        names[(platform_id, str(group["group_id"]))] = name
+        for platform_id, group_id in sorted(pairs):
+            if names.get((platform_id, group_id)) or platform_id not in platforms:
+                continue
+            try:
+                info = await asyncio.wait_for(
+                    platforms[platform_id].bot.call_action("get_group_info", group_id=int(group_id)),
+                    timeout=5,
+                )
+            except Exception:
+                continue
+            if isinstance(info, dict) and "data" in info:
+                info = info.get("data")
+            if isinstance(info, dict):
+                name = str(info.get("group_name") or "").strip()
+                if name:
+                    names[(platform_id, group_id)] = name
         return names
 
     async def panel_overview(self):
@@ -1114,7 +1132,8 @@ class SupercoreCheckin(Star):
         all_teams = self.store.teams()
         bindings = self._binding_rows()
         names = await self._group_names(
-            {item["platform_id"] for item in bindings} | {team["platform_id"] for team in all_teams}
+            {(item["platform_id"], item["group_id"]) for item in bindings}
+            | {(team["platform_id"], team["group_id"]) for team in all_teams}
         )
         labels: dict[tuple[str, str], dict[str, str]] = {}
         for pair in {(team["platform_id"], team["group_id"]) for team in all_teams}:
