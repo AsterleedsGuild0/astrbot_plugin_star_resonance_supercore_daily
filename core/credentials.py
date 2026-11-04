@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import aiohttp
+from astrbot.api import logger
 from cryptography.fernet import Fernet
 
 
@@ -39,21 +40,6 @@ CONSENT_SECTIONS = (
     ),
 )
 CONSENT_TEXT = "\n\n".join(f"{title}\n{text}" for title, text in CONSENT_SECTIONS)
-
-
-# #region agent log
-_DEBUG_LOG = Path(__file__).resolve().parent.parent / "debug-agent.log"
-
-
-def _debug_log(log_id: str, location: str, data: dict) -> None:
-    try:
-        with _DEBUG_LOG.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"id": log_id, "loc": location, "data": data}, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-
-
-# #endregion
 
 
 _MESSAGES = {
@@ -214,11 +200,6 @@ def _atomic_write(path: Path, content: bytes) -> None:
     """The temporary file contains only ciphertext (or a standalone key)."""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        _debug_log("A", "credentials.atomic_write.before_private_mode", {
-            "target_name": path.name,
-            "fchmod_available": hasattr(os, "fchmod"),
-            "os_name": os.name,
-        })
         with os.fdopen(descriptor, "wb") as handle:
             _set_private_mode(temporary, handle.fileno())
             handle.write(content)
@@ -260,15 +241,15 @@ class CredentialStore:
                 if migrated:
                     self._persist(records)
         except Exception as error:
-            _debug_log("B", "credentials.store_init.exception", {
-                "error_type": type(error).__name__,
-                "fchmod_available": hasattr(os, "fchmod"),
-                "os_name": os.name,
-                "key_exists": self.key_path.exists(),
-                "data_exists": self.data_path.exists(),
-                "key_is_symlink": self.key_path.is_symlink(),
-                "data_is_symlink": self.data_path.is_symlink(),
-            })
+            logger.warning(
+                "[超核签到] 凭证存储初始化失败 "
+                f"error={type(error).__name__} os={os.name} "
+                f"fchmod={hasattr(os, 'fchmod')} "
+                f"key_exists={self.key_path.exists()} "
+                f"data_exists={self.data_path.exists()} "
+                f"key_symlink={self.key_path.is_symlink()} "
+                f"data_symlink={self.data_path.is_symlink()}"
+            )
             raise CredentialError("activity", "storage") from None
 
     @staticmethod
