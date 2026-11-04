@@ -231,11 +231,11 @@ function renderGifts(team) {
     const image = safeArt(item.image);
     return `<li class="gift-item">
       <span class="reward-art-well">${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}</span>
-      <div class="reward-description"><h5 class="reward-name">${esc(item.name)}</h5><span class="reward-quantity">× ${esc(item.quantity)}</span>${claimedAvatars(claimed)}</div>
+      <div class="reward-description"><h5 class="reward-name">${esc(item.name)}</h5><span class="reward-quantity">× ${esc(item.quantity)}</span></div>
     </li>`;
   }).join("");
   return `<div class="reward-row gift-row">
-    <div class="reward-row-head"><h5>小队成行礼</h5><span class="reward-row-note">每月 8 日开放领取</span></div>
+    <div class="reward-row-head"><h5>小队成行礼</h5><span class="reward-row-note">每月 8 日开放领取</span>${claimedAvatars(claimed)}</div>
     <ul class="gift-items" aria-label="小队成行礼">${items}</ul>
   </div>`;
 }
@@ -871,27 +871,6 @@ function renderAll() {
   fillSettings();
 }
 
-function drawPattern() {
-  const svg = document.querySelector(".masthead-pattern");
-  const width = 1200;
-  const height = 132;
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("preserveAspectRatio", "xMidYMid slice");
-  const paths = [];
-  for (let line = 0; line < 16; line += 1) {
-    const amplitude = 18 + 7 * Math.sin(line * 0.6);
-    const phase = line * 0.42;
-    let d = "";
-    for (let x = 0; x <= width; x += 6) {
-      const k = (Math.PI * 2 * x) / 300;
-      const y = height / 2 + amplitude * Math.sin(k + phase) + amplitude * 0.38 * Math.sin(k * 2.5 - phase * 1.7);
-      d += `${x === 0 ? "M" : "L"}${x} ${y.toFixed(2)}`;
-    }
-    paths.push(`<path d="${d}"/>`);
-  }
-  svg.innerHTML = paths.join("");
-}
-
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action], [data-goto], [data-bot], .time-remove");
   if (!target) return;
@@ -1120,7 +1099,6 @@ bridge.onContext((context) => {
 });
 
 applyScheme();
-drawPattern();
 const initialContext = await bridge.ready();
 if (typeof initialContext?.isDark === "boolean") {
   hostScheme = initialContext.isDark ? "dark" : "light";

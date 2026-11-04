@@ -81,7 +81,7 @@ assert(context.unmappedHTML.includes("未对应"));
 assert(context.unmappedHTML.includes("不提醒"));
 assert(!context.teamHTML.includes('class="claim-table"'));
 assert(visible(context.giftHTML).includes("小队成行礼") && visible(context.giftHTML).includes("家园币袋子") && visible(context.giftHTML).includes("× 66"));
-assert.equal((context.giftHTML.match(/title="群中小岚 已领取"/g) || []).length, 3);
+assert.equal((context.giftHTML.match(/title="群中小岚 已领取"/g) || []).length, 1);
 assert(!context.giftHTML.includes("浮光"));
 assert(!context.unmappedHTML.includes('src="https://example.invalid/group.jpg"'));
 assert(visible(context.fallbackHTML).includes("1. 群成员"));
