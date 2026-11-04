@@ -813,6 +813,300 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) closeCredentialForm();
 });
 
+/* ------------------------------------------------------------------ 设置控件 */
+
+const pad2 = (value) => String(value).padStart(2, "0");
+const localNow = () => {
+  const now = new Date();
+  return {
+    year: now.getFullYear(), month: now.getMonth(), day: now.getDate(),
+    hour: now.getHours(), minute: now.getMinutes(),
+  };
+};
+
+function parseLocalDateTime(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || "");
+  if (!match) return null;
+  return {
+    year: Number(match[1]), month: Number(match[2]) - 1, day: Number(match[3]),
+    hour: Number(match[4]), minute: Number(match[5]),
+  };
+}
+
+function dispatchPickerChange(input) {
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function closePickerMenus(except = null) {
+  document.querySelectorAll(".select-menu, .picker-popover").forEach((menu) => {
+    if (menu !== except) menu.hidden = true;
+  });
+  document.querySelectorAll(".select-trigger[aria-expanded='true'], .picker-trigger[aria-expanded='true']")
+    .forEach((trigger) => {
+      if (!except || trigger.getAttribute("aria-controls") !== except.id) trigger.setAttribute("aria-expanded", "false");
+    });
+}
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".custom-select, .picker-shell")) closePickerMenus();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closePickerMenus();
+});
+
+function enhanceSelect(select) {
+  if (!select || select.dataset.customized) return;
+  select.dataset.customized = "true";
+  const wrapper = document.createElement("span");
+  wrapper.className = "custom-select";
+  select.parentNode.insertBefore(wrapper, select);
+  wrapper.append(select);
+  select.classList.add("custom-select-native");
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "select-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  const menu = document.createElement("div");
+  menu.className = "select-menu";
+  menu.id = `${select.id}-menu`;
+  menu.hidden = true;
+  menu.setAttribute("role", "listbox");
+  trigger.setAttribute("aria-controls", menu.id);
+  wrapper.prepend(trigger, menu);
+
+  const render = () => {
+    const selected = select.options[select.selectedIndex];
+    trigger.innerHTML = `<span>${esc(selected?.textContent || "请选择")}</span><span class="select-chevron" aria-hidden="true"></span>`;
+    menu.innerHTML = [...select.options].map((option) => `<button type="button" class="select-option${option.selected ? " is-selected" : ""}" role="option" aria-selected="${option.selected}" data-value="${esc(option.value)}">${esc(option.textContent)}</button>`).join("");
+  };
+  const setOpen = (open) => {
+    if (open) closePickerMenus(menu);
+    menu.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+    if (open) menu.querySelector(".is-selected")?.focus();
+  };
+  trigger.addEventListener("click", () => setOpen(menu.hidden));
+  trigger.addEventListener("keydown", (event) => {
+    if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      setOpen(true);
+    }
+  });
+  menu.addEventListener("click", (event) => {
+    const option = event.target.closest(".select-option");
+    if (!option) return;
+    select.value = option.dataset.value;
+    dispatchPickerChange(select);
+    render();
+    setOpen(false);
+    trigger.focus();
+  });
+  menu.addEventListener("keydown", (event) => {
+    const options = [...menu.querySelectorAll(".select-option")];
+    const index = options.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+      trigger.focus();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length]?.focus();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      options[event.key === "Home" ? 0 : options.length - 1]?.focus();
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      document.activeElement?.click();
+    }
+  });
+  select.addEventListener("change", render);
+  select._syncPicker = render;
+  render();
+}
+
+function createPickerShell(input, className, label) {
+  if (!input || input.dataset.customized) return null;
+  input.dataset.customized = "true";
+  const wrapper = document.createElement("span");
+  wrapper.className = `picker-shell ${className}`;
+  input.parentNode.insertBefore(wrapper, input);
+  wrapper.append(input);
+  input.classList.add("picker-native");
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "picker-trigger";
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-label", label);
+  trigger.setAttribute("aria-expanded", "false");
+  const popover = document.createElement("div");
+  popover.className = "picker-popover";
+  popover.id = `${input.id}-popover`;
+  popover.hidden = true;
+  trigger.setAttribute("aria-controls", popover.id);
+  wrapper.prepend(trigger, popover);
+  return { wrapper, input, trigger, popover };
+}
+
+function formatDateTime(value) {
+  const parts = parseLocalDateTime(value);
+  if (!parts) return "不限时间";
+  return `${parts.year}年${parts.month + 1}月${parts.day}日 ${pad2(parts.hour)}:${pad2(parts.minute)}`;
+}
+
+function createDateTimePicker(input, label) {
+  const shell = createPickerShell(input, "datetime-picker", label);
+  if (!shell) return;
+  const { trigger, popover } = shell;
+  const draft = { value: "", year: 0, month: 0, day: 0, hour: 0, minute: 0, viewYear: 0, viewMonth: 0 };
+  const updateTrigger = () => {
+    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${esc(formatDateTime(input.value))}</span><span class="picker-chevron" aria-hidden="true"></span>`;
+    trigger.classList.toggle("is-empty", !input.value);
+  };
+  const currentParts = () => parseLocalDateTime(input.value) || localNow();
+  const render = () => {
+    const first = new Date(draft.viewYear, draft.viewMonth, 1);
+    const leading = first.getDay();
+    const days = new Date(draft.viewYear, draft.viewMonth + 1, 0).getDate();
+    const today = localNow();
+    const monthLabel = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(first);
+    const cells = [];
+    for (let index = 0; index < leading; index += 1) cells.push('<span class="calendar-empty" aria-hidden="true"></span>');
+    for (let day = 1; day <= days; day += 1) {
+      const selected = draft.year === draft.viewYear && draft.month === draft.viewMonth && draft.day === day;
+      const isToday = today.year === draft.viewYear && today.month === draft.viewMonth && today.day === day;
+      cells.push(`<button type="button" class="calendar-day${selected ? " is-selected" : ""}${isToday ? " is-today" : ""}" data-day="${day}">${day}</button>`);
+    }
+    popover.innerHTML = `<div class="picker-head"><button type="button" class="picker-nav" data-month="-1" aria-label="上个月">‹</button><strong>${esc(monthLabel)}</strong><button type="button" class="picker-nav" data-month="1" aria-label="下个月">›</button></div>
+      <div class="calendar-weekdays"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+      <div class="calendar-grid">${cells.join("")}</div>
+      <div class="picker-time-row"><span>时间</span><label><span class="visually-hidden">小时</span><input class="picker-number" data-part="hour" inputmode="numeric" maxlength="2" value="${pad2(draft.hour)}" /></label><b>:</b><label><span class="visually-hidden">分钟</span><input class="picker-number" data-part="minute" inputmode="numeric" maxlength="2" value="${pad2(draft.minute)}" /></label></div>
+      <div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">清除</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">完成</button></div>`;
+  };
+  const open = () => {
+    const parts = currentParts();
+    Object.assign(draft, parts, { viewYear: parts.year, viewMonth: parts.month });
+    render();
+    closePickerMenus(popover);
+    popover.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    popover.querySelector(".picker-number")?.focus();
+  };
+  const close = () => {
+    popover.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+  };
+  const commit = () => {
+    const hour = Math.min(23, Math.max(0, Number(draft.hour) || 0));
+    const minute = Math.min(59, Math.max(0, Number(draft.minute) || 0));
+    input.value = `${draft.year}-${pad2(draft.month + 1)}-${pad2(draft.day)}T${pad2(hour)}:${pad2(minute)}`;
+    dispatchPickerChange(input);
+    updateTrigger();
+    close();
+    trigger.focus();
+  };
+  trigger.addEventListener("click", () => (popover.hidden ? open() : close()));
+  popover.addEventListener("click", (event) => {
+    const monthButton = event.target.closest("[data-month]");
+    if (monthButton) {
+      draft.viewMonth += Number(monthButton.dataset.month);
+      if (draft.viewMonth < 0) { draft.viewMonth = 11; draft.viewYear -= 1; }
+      if (draft.viewMonth > 11) { draft.viewMonth = 0; draft.viewYear += 1; }
+      render();
+      return;
+    }
+    const dayButton = event.target.closest("[data-day]");
+    if (dayButton) {
+      draft.day = Number(dayButton.dataset.day);
+      draft.year = draft.viewYear;
+      draft.month = draft.viewMonth;
+      render();
+      return;
+    }
+    const action = event.target.closest("[data-picker-action]")?.dataset.pickerAction;
+    if (action === "clear") {
+      input.value = "";
+      dispatchPickerChange(input);
+      updateTrigger();
+      close();
+      trigger.focus();
+    } else if (action === "done") commit();
+  });
+  popover.addEventListener("input", (event) => {
+    const part = event.target.dataset.part;
+    if (!part) return;
+    const value = String(event.target.value).replace(/\D/g, "").slice(0, 2);
+    draft[part] = Number(value || 0);
+    event.target.value = value;
+  });
+  input._syncPicker = updateTrigger;
+  input.addEventListener("change", updateTrigger);
+  updateTrigger();
+}
+
+function createTimePicker(input, label) {
+  const shell = createPickerShell(input, "time-picker", label);
+  if (!shell) return;
+  const { trigger, popover } = shell;
+  const draft = { hour: 0, minute: 0 };
+  const updateTrigger = () => {
+    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : "选择提醒时刻"}</span><span class="picker-chevron" aria-hidden="true"></span>`;
+    trigger.classList.toggle("is-empty", !input.value);
+  };
+  const render = () => {
+    const hours = Array.from({ length: 24 }, (_, hour) => `<button type="button" class="time-option${draft.hour === hour ? " is-selected" : ""}" data-hour="${hour}">${pad2(hour)}</button>`).join("");
+    const minutes = Array.from({ length: 60 }, (_, minute) => `<button type="button" class="time-option${draft.minute === minute ? " is-selected" : ""}" data-minute="${minute}">${pad2(minute)}</button>`).join("");
+    popover.innerHTML = `<div class="time-picker-title">选择提醒时刻</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">清除</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">完成</button></div>`;
+  };
+  const open = () => {
+    const match = /^(\d{2}):(\d{2})$/.exec(input.value);
+    draft.hour = match ? Number(match[1]) : 12;
+    draft.minute = match ? Number(match[2]) : 0;
+    render();
+    closePickerMenus(popover);
+    popover.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+  };
+  const close = () => {
+    popover.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+  };
+  trigger.addEventListener("click", () => (popover.hidden ? open() : close()));
+  popover.addEventListener("click", (event) => {
+    const hour = event.target.closest("[data-hour]")?.dataset.hour;
+    const minute = event.target.closest("[data-minute]")?.dataset.minute;
+    if (hour != null) { draft.hour = Number(hour); render(); }
+    if (minute != null) { draft.minute = Number(minute); render(); }
+    const action = event.target.closest("[data-picker-action]")?.dataset.pickerAction;
+    if (action === "clear") {
+      input.value = "";
+      dispatchPickerChange(input);
+      updateTrigger();
+      close();
+      trigger.focus();
+    } else if (action === "done") {
+      input.value = `${pad2(draft.hour)}:${pad2(draft.minute)}`;
+      dispatchPickerChange(input);
+      updateTrigger();
+      close();
+      trigger.focus();
+    }
+  });
+  input._syncPicker = updateTrigger;
+  input.addEventListener("change", updateTrigger);
+  updateTrigger();
+}
+
+function setupCustomSettingsControls() {
+  enhanceSelect($("card-theme"));
+  createTimePicker($("time-input"), "新增提醒时刻");
+  createDateTimePicker($("activity-start"), "活动开始时间");
+  createDateTimePicker($("activity-end"), "活动结束时间");
+}
+
 /* ------------------------------------------------------------------ 设置 */
 
 const toLocal = (text) => (text ? text.replace(" ", "T") : "");
@@ -831,12 +1125,16 @@ function fillSettings() {
   renderTimes();
   $("activity-start").value = toLocal(settings.activity_start);
   $("activity-end").value = toLocal(settings.activity_end);
+  $("activity-start")._syncPicker?.();
+  $("activity-end")._syncPicker?.();
+  $("time-input")._syncPicker?.();
   $("activity-url").value = settings.activity_url || "";
   $("act-id").value = settings.act_id ?? "";
   $("flow-team-info").value = settings.flow_team_info ?? "";
   $("flow-team-points").value = settings.flow_team_points ?? "";
   $("flow-quota").value = settings.flow_quota ?? "";
   $("card-theme").value = settings.card_theme || "light";
+  $("card-theme")._syncPicker?.();
   $("private-login-enabled").checked = settings.private_login_enabled !== false;
   $("group-login-enabled").checked = settings.group_login_enabled !== false;
   $("settings-error").textContent = "";
@@ -1177,6 +1475,7 @@ bridge.onContext((context) => {
 });
 
 applyScheme();
+setupCustomSettingsControls();
 const initialContext = await bridge.ready();
 if (typeof initialContext?.isDark === "boolean") {
   hostScheme = initialContext.isDark ? "dark" : "light";
