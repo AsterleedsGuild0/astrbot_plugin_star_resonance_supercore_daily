@@ -73,23 +73,29 @@ def member_rows(
                 source = "server"
                 source_label = "本人资格"
             else:
-                checkin = "unknown"
-                source = ""
-                source_label = "未知"
-                synced_today = str(team.get("synced_at") or "")[:10] == today
-                member_id = member.get("member_id")
-                pts = member.get("points")
-                if (
-                    synced_today
-                    and baseline is not None
-                    and member_id in baseline
-                    and pts is not None
-                ):
-                    delta = int(pts) - int(baseline[member_id])
-                    if delta in {0, 1, 2, 3}:
-                        checkin = "done" if delta % 2 == 1 else "pending"
-                        source = "delta"
-                        source_label = "积分推算"
+                manual = done_map.get(qq) if qq else None
+                if isinstance(manual, dict) and manual.get("source") == "self":
+                    checkin = "done"
+                    source = "self"
+                    source_label = "本人确认"
+                else:
+                    checkin = "unknown"
+                    source = ""
+                    source_label = "未知"
+                    synced_today = str(team.get("synced_at") or "")[:10] == today
+                    member_id = member.get("member_id")
+                    pts = member.get("points")
+                    if (
+                        synced_today
+                        and baseline is not None
+                        and member_id in baseline
+                        and pts is not None
+                    ):
+                        delta = int(pts) - int(baseline[member_id])
+                        if delta in {0, 1, 2, 3}:
+                            checkin = "done" if delta % 2 == 1 else "pending"
+                            source = "delta"
+                            source_label = "积分推算"
             done = checkin == "done"
         else:
             manual = done_map.get(qq)

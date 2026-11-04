@@ -952,7 +952,7 @@ class Store:
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
-            if team.get("server_team_id") is not None:
+            if team.get("server_team_id") is not None and source != "self":
                 raise TeamError("服务器签到状态只能通过活动查询更新")
             bucket = self._day_bucket(team_id)
             bucket["done"][qq] = {
@@ -964,11 +964,14 @@ class Store:
     def unmark_done(self, team_id: str, qq: str) -> bool:
         with self._locked():
             team = self.state["teams"].get(team_id)
-            if team and team.get("server_team_id") is not None:
-                return False
             bucket = self._day_bucket(team_id)
             entry = bucket["done"].get(qq)
-            if not entry or entry.get("source") != "manual":
+            allowed_source = (
+                "self"
+                if team and team.get("server_team_id") is not None
+                else "manual"
+            )
+            if not entry or entry.get("source") != allowed_source:
                 return False
             bucket["done"].pop(qq, None)
             self._save_state()

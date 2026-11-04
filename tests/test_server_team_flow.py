@@ -1350,3 +1350,128 @@ def test_issue17_reminder_title_newline_and_card_omits_source_label_and_splits_g
         assert panel_members["22"]["source_label"] == "积分推算"
 
     asyncio.run(scenario())
+
+
+def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
+    tmp_path, monkeypatch
+):
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        # 00:05 记录基准积分（11:3, 22:7, 33:2, 44:1）
+        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
+        plugin.store._clock = lambda: base_time
+        plugin.activity.clock = lambda: base_time
+        team = await create(plugin)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        await plugin._run_baseline()
+
+        remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
+        plugin.store._clock = lambda: remind_time
+        plugin.activity.clock = lambda: remind_time
+        # 11(OWNER，有本人凭证，521971 pending)
+        # 22(CAPTAIN，无凭证，Δ=0 -> pending · 积分推算)
+        # 33(CROSS，无凭证，Δ=0 -> pending · 积分推算)
+        # 44(WX，无凭证，Δ=1 -> done · 积分推算)
+        http.claimed.add(OWNER)
+        http.scores = "3,7,2,2"
+
+        # 1) 有本人凭证的 OWNER 发送 超核 已签：只触发同步，状态以 521971 为准（pending），且不能手动撤销
+        calls_before = len(http.calls)
+        res_owner_mark = await collect(plugin.cmd_mark(FakeEvent(sender=OWNER)))
+        assert "活动服务器显示今天尚未签到" in res_owner_mark[0].payload[1]
+        assert len(http.calls) > calls_before
+        assert OWNER not in plugin.store.day_record(team["team_id"], "2026-11-08")["done"]
+        res_owner_unmark = await collect(plugin.cmd_unmark(FakeEvent(sender=OWNER)))
+        assert "服务器签到状态不能手动撤销" in res_owner_unmark[0].payload[1]
+
+        # 2) 无本人凭证的 CAPTAIN 发送 超核 已签，CROSS 回复提醒“已签”：
+        #    记为当天已签（本人确认），优先于积分推算（Δ=0），不发网络请求，不改变积分
+        calls_before = len(http.calls)
+        points_before = plugin.store.points(plugin.store.get_team(team["team_id"]))
+        res_cap_mark = await collect(plugin.cmd_mark(FakeEvent(sender=CAPTAIN)))
+        assert "已记录：今天已签到（本人确认）" in res_cap_mark[0].payload[1]
+        reply_event = FakeEvent(
+            sender=CROSS,
+            text="已签",
+            message=[
+                module.Comp.Reply(
+                    sender_id="42", message_str=module.reminder.REMINDER_MARKER
+                )
+            ],
+        )
+        res_cross_reply = await collect(plugin.on_group_message(reply_event))
+        assert "已记录：今天已签到（本人确认）" in res_cross_reply[0].payload[1]
+        assert len(http.calls) == calls_before
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == points_before
+        assert plugin.store.member_checkin_days(team["team_id"]) == {"44": 1}
+
+        # 提醒不 @ 已本人确认的 CAPTAIN 与 CROSS，只 @ 未签的 OWNER
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
+
+        # 管理页显示来源“本人确认”，群卡片只显示状态“已签”不显示“本人确认”
+        module.request.username = "admin"
+        _, overview = await plugin.panel_overview()
+        panel_members = {
+            m["member_id"]: m for m in overview["teams"][0]["members"]
+        }
+        assert (panel_members["22"]["checkin_status"], panel_members["22"]["source_label"]) == (
+            "done",
+            "本人确认",
+        )
+        assert (panel_members["33"]["checkin_status"], panel_members["33"]["source_label"]) == (
+            "done",
+            "本人确认",
+        )
+        team_now = plugin.store.get_team(team["team_id"])
+        baseline, early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
+        rows = module.reminder.member_rows(
+            team_now,
+            plugin.store.day_record(team["team_id"], "2026-11-08")["done"],
+            today="2026-11-08",
+            credential_owners=plugin._credential_owners(team_now),
+            baseline=baseline,
+        )
+        tmpl, card_data = module.reminder.compose_status_card(
+            team=team_now,
+            now=remind_time,
+            rows=rows,
+            member_labels={},
+            points=points_before,
+            settings=plugin.store.settings_snapshot(),
+            notes=[],
+            baseline_early=early,
+        )
+        card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
+        assert "本人确认" not in card_body
+
+        # 3) 超核 撤销 后恢复为积分推算未签，下一条提醒重新 @ CAPTAIN
+        res_cap_unmark = await collect(plugin.cmd_unmark(FakeEvent(sender=CAPTAIN)))
+        assert "已撤销今天的本人确认" in res_cap_unmark[0].payload[1]
+        res_cap_unmark_again = await collect(plugin.cmd_unmark(FakeEvent(sender=CAPTAIN)))
+        assert "今天没有可撤销的本人确认" in res_cap_unmark_again[0].payload[1]
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert mentions(module, context.sent[-1][1]) == [CAPTAIN, OWNER]
+
+        # 4) 次日自然失效：CROSS 在 11-08 的本人确认不会带到 11-09
+        next_day = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: next_day)
+        plugin.store._clock = lambda: next_day
+        plugin.activity.clock = lambda: next_day
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert CROSS in mentions(module, context.sent[-1][1])
+
+    asyncio.run(scenario())

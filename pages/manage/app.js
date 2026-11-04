@@ -357,7 +357,7 @@ function memberRow(member, team) {
     : avatar(member.activity_avatar, name, "identity-front");
   const daily = ["done", "pending"].includes(member.checkin_status) ? member.checkin_status : "unknown";
   const dailyLabels = {done: "已签", pending: "未签", unknown: "未知"};
-  const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "server" ? "本人资格" : "");
+  const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "self" ? "本人确认" : member.source === "server" ? "本人资格" : "");
   const dailyText = daily !== "unknown" && sourceLabel ? `${dailyLabels[daily]} · ${sourceLabel}` : dailyLabels[daily];
   return `<li class="member activity-member">
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>

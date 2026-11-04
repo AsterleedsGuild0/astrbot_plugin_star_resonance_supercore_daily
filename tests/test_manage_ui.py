@@ -39,6 +39,7 @@ const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "�
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
 this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算"}, team);
+this.selfHTML = memberRow({...member, source: "self", source_label: ""}, team);
 this.caption = progressCaption(team);
 const pendingMember = {...member, member_id: "fictional-pending", number: 2, qq: "1003", label: "晚星", group_label: "群中晚星", leader: false, points: 20, gift_status: "pending", reward_claims: {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"}};
 const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
@@ -74,6 +75,7 @@ assert(visible(context.memberHTML).includes("1. 群中小岚"));
 assert(visible(context.memberHTML).includes("青岚"));
 assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 本人资格"));
 assert(visible(context.deltaHTML).includes("已签 · 积分推算"));
+assert(visible(context.selfHTML).includes("已签 · 本人确认"));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
 assert(context.unknownHTML.includes('class="member-daily is-unknown"'));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));

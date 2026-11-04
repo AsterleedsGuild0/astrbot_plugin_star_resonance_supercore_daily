@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.8"
+PLUGIN_VERSION = "v0.7.9"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -1200,20 +1200,41 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 指令：签到
 
+    def _has_usable_member_credential(self, team: dict[str, Any], qq: str) -> bool:
+        server_team_id = team.get("server_team_id")
+        if server_team_id is None:
+            return False
+        mate = next(
+            (
+                item
+                for item in (team.get("activity_members") or {}).values()
+                if item.get("reminder_qq") == qq or item.get("uid") == qq
+            ),
+            None,
+        )
+        if not mate or not mate.get("uid"):
+            return False
+        record = self.credentials.usable(mate["uid"])
+        return bool(record and str(record.get("team_id")) == str(server_team_id))
+
     async def _confirm_checkin(self, team, sender):
         if team.get("server_team_id") is None:
             self.store.mark_done(team["team_id"], sender, "manual")
             return "已记录：今天已签到"
+        if not self._has_usable_member_credential(team, sender):
+            self.store.mark_done(team["team_id"], sender, "self")
+            return "已记录：今天已签到（本人确认），今天的提醒不再 @ 你。"
         members = await group_members(
             self.context, team["platform_id"], team["group_id"]
         )
         team, _ = await self._refresh_team(team, members)
         team = await self._refresh_gifts(team)
         today = timeutil.today()
+        day = self.store.day_record(team["team_id"], today)
         baseline, _ = self.store.baseline_for_day(team["team_id"], today)
         rows = reminder.member_rows(
             team,
-            {},
+            day["done"],
             today=today,
             credential_owners=self._credential_owners(team),
             baseline=baseline,
@@ -1224,7 +1245,6 @@ class SupercoreCheckin(Star):
             "pending": "活动服务器显示今天尚未签到，请先在活动页完成签到。",
             "unknown": "今天的活动签到状态未知，请本人登录后重试刷新。",
         }[row.get("checkin_status", "unknown")]
-
     @supercore.command("已签", priority=HANDLER_PRIORITY)
     async def cmd_mark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -1295,7 +1315,13 @@ class SupercoreCheckin(Star):
             yield event.plain_result("仅超核小队成员可用")
             return
         if team.get("server_team_id") is not None:
-            yield event.plain_result("服务器签到状态不能手动撤销，请刷新活动状态。")
+            if self.store.unmark_done(team["team_id"], sender):
+                yield event.plain_result("已撤销今天的本人确认")
+                return
+            if self._has_usable_member_credential(team, sender):
+                yield event.plain_result("服务器签到状态不能手动撤销，请刷新活动状态。")
+                return
+            yield event.plain_result("今天没有可撤销的本人确认")
             return
         if not self.store.unmark_done(team["team_id"], sender):
             yield event.plain_result("今天没有可撤销的手动标记")
