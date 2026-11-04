@@ -373,11 +373,16 @@ def test_panel_mapping_validates_current_group_and_authentication(
     async def scenario():
         team = await create(plugin)
         module.request.username = None
-        assert (await plugin.panel_team_members(team["team_id"]))[2] == 401
+        assert (await plugin.panel_map_member(team["team_id"]))[2] == 401
         module.request.username = "admin"
+        for invalid in ("not-digits", "1234", "012345678"):
+            module.request.body = {"member_id": "33", "qq": invalid}
+            res = await plugin.panel_map_member(team["team_id"])
+            assert res[0] == "error" and res[2] == 400
         module.request.body = {"member_id": "33", "qq": "990000088"}
-        assert (await plugin.panel_map_member(team["team_id"]))[0] == "error"
-        module.request.body = {"member_id": "33", "qq": CROSS}
+        res = await plugin.panel_map_member(team["team_id"])
+        assert res[0] == "error" and res[2] == 400 and "本群" in res[1]
+        module.request.body = {"member_id": "33", "qq": f" {CROSS} "}
         assert (await plugin.panel_map_member(team["team_id"])) == (
             "json",
             {"mapped": True},

@@ -41,7 +41,7 @@ this.unknownHTML = memberRow({...member, done: true, checkin_status: "unknown"},
 this.unknownChip = statusChip({...team, members: [{...member, checkin_status: "unknown"}]});
 this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "pending"}]});
 this.teamHTML = renderTeam(team);
-state.mapping = {team: team.team_id, member: "fictional-other", loading: false, items: [{qq: "2003", label: "晨星"}]};
+state.mapping = {team: team.team_id, member: "fictional-other", qq: "", error: "只能对应本群成员"};
 this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
 this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
 this.rewardHTML = renderTiles({...team, rewards: [
@@ -84,8 +84,8 @@ assert(!context.unmappedHTML.includes('src="https://example.invalid/group.jpg"')
 assert(visible(context.fallbackHTML).includes("1. 群成员"));
 assert(visible(context.manualHTML).includes("青岚"));
 assert(context.unmappedHTML.includes('data-member="fictional-other"'));
-assert(context.mappingHTML.includes('value="2003"'));
-assert(!context.mappingHTML.replace(/<[^>]*>/g, "").includes("2003"));
+assert(context.mappingHTML.includes('name="qq"') && !context.mappingHTML.includes("<select"));
+assert(visible(context.mappingHTML).includes("浮光") && visible(context.mappingHTML).includes("只能对应本群成员"));
 assert(context.sourceNote.includes("09:00"));
 assert.equal((context.rewardHTML.match(/class="milestone is-/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/<img /g) || []).length, 5);

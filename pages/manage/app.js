@@ -253,20 +253,16 @@ function mappingEditor(team) {
   if (editor?.team !== team.team_id) return "";
   const member = team.members.find((item) => item.member_id === editor.member);
   if (!member) return "";
-  let content;
-  if (editor.loading) {
-    content = '<p class="mapping-status" role="status">正在获取当前群成员…</p>';
-  } else if (editor.error) {
-    content = `<div class="mapping-editor"><p class="form-error" role="alert">${esc(editor.error)}</p><button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">重新获取</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>`;
-  } else if (!editor.items.length) {
-    content = '<div class="mapping-editor"><p>当前群没有可对应的成员，请刷新群成员后重试。</p><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map">取消</button></div>';
-  } else {
-    content = `<form class="mapping-form" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}">
-      <label class="field"><span>序号 ${esc(member.number)} 对应的群成员</span><select name="qq" required ${editor.saving ? "disabled" : ""}><option value="">请选择群成员</option>${editor.items.map((item) => `<option value="${esc(item.qq)}" ${item.qq === member.qq ? "selected" : ""}>${esc(item.label || "群成员")}</option>`).join("")}</select></label>
-      <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button><button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
-      <small>只改变提醒对象，不转移凭证。自动对应不可修改。</small></form>`;
-  }
-  return `<div class="mapping-surface" id="mapping-${esc(team.team_id)}" aria-label="队员对应">${content}</div>`;
+  return `<div class="mapping-surface" id="mapping-${esc(team.team_id)}" aria-label="队员对应">
+    <form class="mapping-form" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" novalidate>
+      <label class="field"><span>序号 ${esc(member.number)}（${esc(member.label || "队员")}）的群内提醒 QQ 号</span>
+        <input name="qq" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="填写本群成员 QQ 号" value="${esc(editor.qq || "")}" required ${editor.saving ? "disabled" : ""} /></label>
+      <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button>
+      <button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
+      ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
+      <small>保存前会核对该 QQ 在本群。只改变提醒对象，不转移凭证；自动对应不可修改。</small>
+    </form>
+  </div>`;
 }
 
 function memberRow(member, team) {
@@ -915,21 +911,9 @@ document.addEventListener("click", async (event) => {
     }
   } else if (action === "map") {
     if (state.mapping?.saving) return;
-    const editor = { team: target.dataset.team, member: target.dataset.member, loading: true, items: [] };
-    state.mapping = editor;
+    state.mapping = { team: target.dataset.team, member: target.dataset.member, qq: "", error: "" };
     renderTeams();
-    try {
-      const data = await bridge.apiGet(`panel/teams/${encodeURIComponent(editor.team)}/members`);
-      editor.items = data.members || [];
-    } catch (error) {
-      editor.error = error.message || "群成员获取失败，请重试";
-    } finally {
-      editor.loading = false;
-      if (state.mapping === editor) {
-        renderTeams();
-        document.querySelector(".mapping-form select")?.focus();
-      }
-    }
+    document.querySelector(".mapping-form input")?.focus();
   } else if (action === "cancel-map") {
     if (state.mapping?.saving) return;
     state.mapping = null;
@@ -1038,8 +1022,16 @@ document.addEventListener("submit", async (event) => {
   if (!form) return;
   event.preventDefault();
   const editor = state.mapping;
-  const qq = new FormData(form).get("qq");
-  if (!qq || !editor || editor.saving) return;
+  if (!editor || editor.saving) return;
+  const qq = String(new FormData(form).get("qq") || "").trim();
+  editor.qq = qq;
+  if (!/^[1-9]\d{4,11}$/.test(qq)) {
+    editor.error = "请填写 5 到 12 位的群内提醒 QQ 号";
+    renderTeams();
+    document.querySelector(".mapping-form input")?.focus();
+    return;
+  }
+  editor.error = "";
   editor.saving = true;
   renderTeams();
   try {
@@ -1049,11 +1041,14 @@ document.addEventListener("submit", async (event) => {
     renderAll();
     showToast("提醒对象已对应，凭证所有者未改变");
   } catch (error) {
-    showToast(error.message || "对应失败，请重新选择群成员", "bad");
-  } finally {
     editor.saving = false;
+    editor.error = error.message || "对应失败，请核对 QQ 号是否在本群";
     renderTeams();
+    document.querySelector(".mapping-form input")?.select();
+    return;
   }
+  editor.saving = false;
+  renderTeams();
 });
 
 document.addEventListener("submit", async (event) => {

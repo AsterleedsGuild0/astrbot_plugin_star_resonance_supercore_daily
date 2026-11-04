@@ -69,7 +69,6 @@ class SupercoreCheckin(Star):
             ("settings", self.panel_save_settings, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
-            ("teams/<team_id>/members", self.panel_team_members, "GET"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
@@ -1359,30 +1358,6 @@ class SupercoreCheckin(Star):
             }
         )
 
-    async def panel_team_members(self, team_id: str):
-        denied = self._panel_denied()
-        if denied is not None:
-            return denied
-        team = self.store.get_team(team_id)
-        if team is None:
-            return error_response("小队不存在", status_code=404)
-        if not self.store.is_bound(team["platform_id"], team["group_id"]):
-            return error_response("该群未绑定", status_code=400)
-        members = await group_members(
-            self.context, team["platform_id"], team["group_id"]
-        )
-        if members is None:
-            return error_response("群成员读取失败", status_code=502)
-        labels = self._member_labels(members)
-        return json_response(
-            {
-                "members": [
-                    {"qq": qq, "label": label if label != qq else "群成员"}
-                    for qq, label in labels.items()
-                ]
-            }
-        )
-
     async def panel_map_member(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:
@@ -1396,14 +1371,17 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict) or not all(
             isinstance(payload.get(key), str) for key in ("member_id", "qq")
         ):
-            return error_response("请指定活动成员和群成员", status_code=400)
+            return error_response("请指定活动成员并填写群内提醒 QQ 号", status_code=400)
+        qq = payload["qq"].strip()
+        if not re.fullmatch(r"[1-9]\d{4,11}", qq):
+            return error_response("请填写 5 到 12 位的群内提醒 QQ 号", status_code=400)
         members = await group_members(
             self.context, team["platform_id"], team["group_id"]
         )
         if members is None:
             return error_response("群成员读取失败，未修改对应关系", status_code=502)
         try:
-            self.store.map_member(team_id, payload["member_id"], payload["qq"], members)
+            self.store.map_member(team_id, payload["member_id"], qq, members)
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
         return json_response({"mapped": True})
