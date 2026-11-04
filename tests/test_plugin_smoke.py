@@ -541,9 +541,8 @@ def test_bound_disabled_group_sends_nothing(tmp_path, monkeypatch):
     make_team(plugin, points=100)
     consume(plugin.cmd_disable(FakeEvent(admin=True)))
     run(plugin._run_reminders())
-    run(plugin._run_congrats())
+    run(plugin._run_monthly_summary())
     assert context.sent == []
-
 
 def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)
@@ -566,21 +565,13 @@ def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
     assert "昵称乙" in rendered[0]
 
 
-@pytest.mark.parametrize("points,expected", [(0, 0), (99, 0), (100, 1), (101, 1)])
-def test_congrats_threshold_once_and_persisted_restart(tmp_path, monkeypatch, points, expected):
+def test_legacy_end_congrats_removed_and_manual_team_skipped_in_monthly_summary(tmp_path, monkeypatch):
     module, plugin, context = load_plugin(tmp_path)
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
-    team = make_team(plugin, points)
-    run(plugin._run_congrats())
-    run(plugin._run_congrats())
-    assert len(context.sent) == expected
-    assert bool(plugin.store.get_team(team["team_id"])["congrats_sent"]) is bool(expected)
-    restarted_module, restarted, restarted_context = load_plugin(tmp_path)
-    monkeypatch.setattr(restarted_module.timeutil, "now", lambda: FIXED)
-    run(restarted._run_congrats())
-    assert restarted_context.sent == []
-    assert bool(restarted.store.get_team(team["team_id"])["congrats_sent"]) is bool(expected)
-
+    assert not hasattr(plugin, "_run_congrats")
+    make_team(plugin, 100)
+    run(plugin._run_monthly_summary())
+    assert context.sent == []
 
 @pytest.mark.parametrize("prefix,expected", [
     (["/"], "/"), (["!"], "!"), ([], ""), ([""], ""),
@@ -726,6 +717,7 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
     ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
     ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
+    ("panel_set_goal", ("missing",)),
 ])
 @pytest.mark.parametrize("username", [None, ""])
 def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):

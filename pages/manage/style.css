@@ -749,7 +749,52 @@ h1 {
   color: var(--ink-3);
 }
 
+.goal-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
 
+.goal-label {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.goal-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.goal-option {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.goal-option:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.goal-option.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  cursor: default;
+}
 .team-foot {
   display: flex;
   align-items: center;

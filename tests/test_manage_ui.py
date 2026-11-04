@@ -82,6 +82,7 @@ assert(context.pendingChip.includes("chip-warn"));
 assert(context.teamHTML.indexOf('class="roster-block"') < context.teamHTML.indexOf('class="progress-block"'));
 assert(context.teamHTML.indexOf('class="progress-block"') < context.teamHTML.indexOf('class="reward-block"'));
 assert(context.teamHTML.includes('data-action="sync"') && context.teamHTML.includes('data-action="delete"'));
+assert(context.teamHTML.includes('data-action="set-goal"') && visible(context.teamHTML).includes("奖励目标 100 分"));
 assert(visible(context.teamHTML).includes("小队积分档位奖励") && !visible(context.teamHTML).includes("个人领取情况"));
 assert(context.memberHTML.indexOf('src="https://example.invalid/group.jpg"') < context.memberHTML.indexOf('src="https://example.invalid/activity.jpg"'));
 assert(context.memberHTML.includes('data-action="map"'));

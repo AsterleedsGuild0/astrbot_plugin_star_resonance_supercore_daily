@@ -352,27 +352,39 @@ def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
     assert store.state["teams"] == store.state["days"] == {}
 
 
-def test_congrats_sent_defaults_and_persists(tmp_path):
+def test_goal_tier_congrats_and_monthly_summary_defaults_and_persist(tmp_path):
     store, clock = make_store(tmp_path)
     team = create(store)
-    assert team["congrats_sent"] is False
-    restored = Store(tmp_path, clock=clock)
-    assert restored.get_team(team["team_id"])["congrats_sent"] is False
-    restored.update_team(team["team_id"], congrats_sent=True)
-    assert Store(tmp_path, clock=clock).get_team(team["team_id"])["congrats_sent"] is True
+    assert "congrats_sent" not in team
+    assert team["goal_points"] == 100
+    assert team["tier_congrats_sent"] == []
+    assert team["monthly_summary_sent"] is False
+    with pytest.raises(TeamError):
+        store.set_goal(team["team_id"], 80)
+    store.set_goal(team["team_id"], 200)
+    store.mark_tier_congrats_sent(team["team_id"], [10, 50])
+    store.mark_monthly_summary_sent(team["team_id"])
+    restored = Store(tmp_path, clock=clock).get_team(team["team_id"])
+    assert restored["goal_points"] == 200
+    assert restored["tier_congrats_sent"] == [10, 50]
+    assert restored["monthly_summary_sent"] is True
 
 
-def test_existing_team_gets_persisted_congrats_default(tmp_path):
+def test_legacy_congrats_sent_stripped_and_new_fields_migrated(tmp_path):
     store, clock = make_store(tmp_path)
     team = create(store)
     state = json.loads(store.state_path.read_text(encoding="utf-8"))
-    del state["teams"][team["team_id"]]["congrats_sent"]
+    state["teams"][team["team_id"]]["congrats_sent"] = True
+    state["teams"][team["team_id"]].pop("goal_points", None)
+    state["teams"][team["team_id"]].pop("tier_congrats_sent", None)
+    state["teams"][team["team_id"]].pop("monthly_summary_sent", None)
     store.state_path.write_text(json.dumps(state), encoding="utf-8")
     restored = Store(tmp_path, clock=clock)
-    assert restored.get_team(team["team_id"])["congrats_sent"] is False
-    persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
-    assert persisted["teams"][team["team_id"]]["congrats_sent"] is False
-
+    saved = restored.get_team(team["team_id"])
+    assert "congrats_sent" not in saved
+    assert saved["goal_points"] == 100
+    assert saved["tier_congrats_sent"] == []
+    assert saved["monthly_summary_sent"] is False
 
 def test_legacy_team_link_is_stripped_on_load_and_activity_url_rejects_query(tmp_path):
     store, clock = make_store(tmp_path)

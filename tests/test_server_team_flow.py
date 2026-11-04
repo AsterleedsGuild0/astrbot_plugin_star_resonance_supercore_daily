@@ -796,19 +796,25 @@ def test_reward_thresholds_require_known_personal_unclaimed_quota(
     }
 
     async def scenario():
-        await create(plugin)
+        team = await create(plugin)
+        plugin.store.set_goal(team["team_id"], 300)
+        plugin.store.mark_tier_congrats_sent(
+            team["team_id"], [10, 50, 100, 200, 300]
+        )
         await plugin._run_reminders()
-        message = context.sent[-1][1]
         expected = [
             tier
             for tier in (10, 50, 100, 200, 300)
             if points >= tier and claim == "unclaimed"
         ]
-        assert mentions(module, message) == ([OWNER] if expected else [])
-        text = texts(module, message)
-        for tier in (10, 50, 100, 200, 300):
-            assert (f"{tier} 分档礼包" in text) is (tier in expected)
-
+        if points >= 300 and not expected:
+            assert context.sent == []
+        else:
+            message = context.sent[-1][1]
+            assert mentions(module, message) == ([OWNER] if expected else [])
+            text = texts(module, message)
+            for tier in (10, 50, 100, 200, 300):
+                assert (f"{tier} 分档礼包" in text) is (tier in expected)
     asyncio.run(scenario())
 
 
@@ -990,5 +996,150 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
             baseline=base_10,
         )
         assert all(r["checkin_status"] == "unknown" for r in rows_10)
+
+    asyncio.run(scenario())
+
+
+def test_issue12_tier_congrats_single_and_multiple_tiers_once_per_month(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=7)
+
+    async def scenario():
+        http.scores = "2,3,1,1"  # total 7
+        team = await create(plugin)
+        http.daily_done.add(OWNER)
+        await plugin._run_reminders()
+        # 仅发送普通提醒，无档位恭喜卡
+        assert len(context.sent) == 1
+        assert "恭喜" not in texts(module, context.sent[-1][1])
+
+        # 1) 跨过单个档位（10 分）：发送一张恭喜卡，@ 尚未确认领取该档的成员（OWNER 未领、CAPTAIN 无凭证未确认）
+        context.sent.clear()
+        t2 = datetime(2026, 11, 7, 17, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t2)
+        plugin.store._clock = lambda: t2
+        plugin.activity.clock = lambda: t2
+        http.scores = "5,5,1,1"  # total 12
+        await plugin._run_reminders()
+        congrats_chain = context.sent[0][1]
+        assert "恭喜 示例远帆 的小队 达成 10 分档" in texts(module, congrats_chain)
+        assert mentions(module, congrats_chain) == [OWNER, CAPTAIN]
+        assert plugin.store.get_team(team["team_id"])["tier_congrats_sent"] == [10]
+
+        # 同一档位本月不重复发送
+        context.sent.clear()
+        t3 = datetime(2026, 11, 7, 17, 30, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t3)
+        plugin.store._clock = lambda: t3
+        plugin.activity.clock = lambda: t3
+        await plugin._run_reminders()
+        assert all("恭喜" not in texts(module, c) for _, c in context.sent)
+
+        # 2) 一次跨过多个档位（50 分与 100 分，总分 105）：合并为一张恭喜卡片；
+        #    OWNER 已领取 50 与 100 分档，因此恭喜卡只 @ 未确认领取的 CAPTAIN
+        context.sent.clear()
+        t4 = datetime(2026, 11, 7, 21, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t4)
+        plugin.store._clock = lambda: t4
+        plugin.activity.clock = lambda: t4
+        http.scores = "35,40,20,10"  # total 105
+        http.claimed.add(OWNER)
+        http.reward_remains = {"522116": 0, "522117": 0, "522118": 0}
+        await plugin._run_reminders()
+        congrats2 = context.sent[0][1]
+        assert "恭喜 示例远帆 的小队 达成 50 / 100 分档" in texts(module, congrats2)
+        assert mentions(module, congrats2) == [CAPTAIN]
+        assert plugin.store.get_team(team["team_id"])["tier_congrats_sent"] == [
+            10,
+            50,
+            100,
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_issue12_reward_goal_controls_reminders_and_unclaimed_notices(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        http.scores = "20,20,10,5"  # total 55
+        team = await create(plugin)
+        plugin.store.mark_tier_congrats_sent(team["team_id"], [10, 50])
+        assert team["goal_points"] == 100
+
+        # 1) 非法目标积分被拒绝
+        bad = await collect(plugin.cmd_goal(FakeEvent(sender=OWNER), goal=80))
+        assert "10、50、100、200 或 300" in bad[0].payload[1]
+        module.request.username = "admin"
+        module.request.body = {"goal_points": 80}
+        assert (await plugin.panel_set_goal(team["team_id"]))[2] == 400
+
+        # 2) 调到不高于当前积分（50 分）立即视为达标；OWNER 已领完奖励，CAPTAIN 无可用凭证 -> 达标后不发签到提醒
+        ok = await collect(plugin.cmd_goal(FakeEvent(sender=OWNER), goal=50))
+        assert "已达标" in ok[0].payload[1]
+        http.claimed.add(OWNER)
+        http.reward_remains = {"522116": 0, "522117": 0}
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert context.sent == []
+
+        # 3) 达标后若有成员本人凭证可用且查询到有可领未领的奖励（OWNER 50 分档未领），仍在原提醒时刻发提醒，只 @ OWNER，不 @ 无凭证的 CAPTAIN
+        http.claimed.clear()
+        http.reward_remains = {"522116": 0, "522117": 1}
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        msg = context.sent[-1][1]
+        assert mentions(module, msg) == [OWNER]
+        assert "尚未签到" not in texts(module, msg)
+        assert "50 分档礼包" in texts(module, msg)
+
+        # 4) 目标调高（200 分）后恢复签到提醒；管理面板也可修改目标
+        module.request.body = {"goal_points": 200}
+        res = await plugin.panel_set_goal(team["team_id"])
+        assert res == ("json", {"goal_points": 200, "goal_reached": False})
+        http.claimed.add(OWNER)
+        http.reward_remains = {"522116": 0, "522117": 0}
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        assert "今天尚未签到" in texts(module, context.sent[-1][1])
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
+
+        # 5) 达标后自动签到（#4）照常运行且不发群消息
+        plugin.store.set_goal(team["team_id"], 50)
+        context.sent.clear()
+        await plugin._run_claims()
+        assert context.sent == []
+        assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
+
+    asyncio.run(scenario())
+
+
+def test_issue12_monthly_summary_at_end_day_noon_once_per_server_team(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=30)
+    http.scores = "15,25,10,8"  # total 58 (< 100, still receives monthly summary)
+
+    async def scenario():
+        team = await create(plugin)
+        # 验证 _next_summary 计算为活动结束日 12:00
+        morning = datetime(2026, 11, 30, 10, 0, tzinfo=TZ)
+        assert plugin._next_summary(morning) == datetime(2026, 11, 30, 12, 0, tzinfo=TZ)
+        afternoon = datetime(2026, 11, 30, 12, 1, tzinfo=TZ)
+        assert plugin._next_summary(afternoon) is None
+
+        await plugin._run_monthly_summary()
+        assert len(context.sent) == 1
+        text = texts(module, context.sent[-1][1])
+        assert "本月集结助力总结：总积分 58 分（达成 10 / 50 分档）" in text
+        assert plugin.store.get_team(team["team_id"])["monthly_summary_sent"] is True
+
+        # 每个小队只发一次
+        await plugin._run_monthly_summary()
+        assert len(context.sent) == 1
 
     asyncio.run(scenario())

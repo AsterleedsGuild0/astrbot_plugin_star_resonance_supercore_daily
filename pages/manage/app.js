@@ -16,6 +16,7 @@ const state = {
   confirming: null,
   syncing: null,
   refreshing: new Set(),
+  savingGoal: new Set(),
   mapping: null,
   times: [],
 };
@@ -190,7 +191,13 @@ function projection(team) {
 }
 
 function progressCaption(team) {
-  const lines = [];
+  const goal = TIERS.includes(Number(team.goal_points)) ? Number(team.goal_points) : 100;
+  const goalReached = team.goal_reached ?? Number(team.points || 0) >= goal;
+  const lines = [
+    goalReached
+      ? `奖励目标 <span class="num">${goal}</span> 分（已达标 · 暂停签到提醒）`
+      : `奖励目标 <span class="num">${goal}</span> 分（还差 <span class="num">${goal - Number(team.points || 0)}</span> 分）`,
+  ];
   if (team.next_tier) {
     lines.push(`下一档 <span class="num">${team.next_tier}</span> 分，还差 <span class="num">${team.next_tier - team.points}</span> 分`);
   } else {
@@ -200,6 +207,16 @@ function progressCaption(team) {
     lines.push(`全勤到活动结束约 <span class="num">${projection(team)}</span> 分`);
   }
   return `<p class="progress-caption">${lines.join('<span class="sep" aria-hidden="true">·</span>')}</p>`;
+}
+
+function goalControl(team) {
+  const goal = TIERS.includes(Number(team.goal_points)) ? Number(team.goal_points) : 100;
+  const saving = state.savingGoal.has(team.team_id);
+  const buttons = TIERS.map((tier) => {
+    const active = tier === goal;
+    return `<button class="goal-option${active ? " is-active" : ""}" type="button" data-action="set-goal" data-team="${esc(team.team_id)}" data-goal="${tier}" aria-pressed="${active}" ${saving || active ? "disabled" : ""}><span class="num">${tier}</span> 分</button>`;
+  }).join("");
+  return `<div class="goal-control" role="group" aria-label="小队奖励目标"><span class="goal-label">奖励目标</span><div class="goal-options">${buttons}</div></div>`;
 }
 
 
@@ -284,9 +301,14 @@ function renderTiles(team) {
 }
 
 function statusChip(team) {
+  const goal = TIERS.includes(Number(team.goal_points)) ? Number(team.goal_points) : 100;
+  const goalReached = team.goal_reached ?? Number(team.points || 0) >= goal;
   const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && (team.server_team_id ? member.checkin_status === "pending" : !member.done)).length;
   if (!team.bound) return `<span class="chip chip-muted">${ICONS.bellOff}群已解除绑定</span>`;
   if (!team.enabled) return `<span class="chip chip-muted">${ICONS.bellOff}提醒未开启</span>`;
+  if (goalReached) {
+    return `<span class="chip chip-ok">${ICONS.check}目标 <span class="num">${goal}</span> 分已达标</span>`;
+  }
   if (pending === 0) {
     const unknown = team.server_team_id && team.members.some((member) => !["done", "pending"].includes(member.checkin_status));
     return `<span class="chip ${unknown ? "chip-muted" : "chip-ok"}">${unknown ? ICONS.dot : ICONS.check}${unknown ? "签到状态待核实" : team.server_team_id ? "今日无需签到提醒" : "今日全员已签"}</span>`;
@@ -397,6 +419,7 @@ function renderTeam(team) {
           ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}" ${state.refreshing.has(team.team_id) ? "disabled" : ""}>${state.refreshing.has(team.team_id) ? "正在刷新…" : team.server_team_id ? "从活动服务器刷新" : "同步积分"}</button>`}</div>
         ${syncForm(team)}
         ${progressCaption(team)}
+        ${goalControl(team)}
       </div>
       <section class="reward-block">
         <h4>活动奖品</h4>
@@ -1263,6 +1286,23 @@ document.addEventListener("click", async (event) => {
     if (state.mapping?.saving) return;
     state.mapping = null;
     renderTeams();
+  } else if (action === "set-goal") {
+    const id = target.dataset.team;
+    const goal = Number(target.dataset.goal);
+    if (!id || !TIERS.includes(goal) || state.savingGoal.has(id)) return;
+    state.savingGoal.add(id);
+    renderTeams();
+    try {
+      const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/goal`, { goal_points: goal });
+      await loadOverview();
+      renderAll();
+      showToast(res?.goal_reached ? `已将奖励目标设为 ${goal} 分（已达标，暂停签到提醒）` : `已将奖励目标设为 ${goal} 分`);
+    } catch (error) {
+      showToast(error.message || "目标设置失败", "bad");
+    } finally {
+      state.savingGoal.delete(id);
+      renderTeams();
+    }
   } else if (action === "sync") {
     const id = target.dataset.team;
     const team = state.overview.teams.find((item) => item.team_id === id);

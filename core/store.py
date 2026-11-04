@@ -15,9 +15,10 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
-from . import timeutil
+from . import rewards, timeutil
 
 STATE_SCHEMA_VERSION = 1
+DEFAULT_GOAL_POINTS = 100
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
@@ -227,8 +228,24 @@ class Store:
                 if "link" in team:
                     team.pop("link", None)
                     changed = True
-                if "congrats_sent" not in team:
-                    team["congrats_sent"] = False
+                if "congrats_sent" in team:
+                    team.pop("congrats_sent", None)
+                    changed = True
+                if team.get("goal_points") not in rewards.TIER_VALUES:
+                    team["goal_points"] = DEFAULT_GOAL_POINTS
+                    changed = True
+                if not isinstance(team.get("tier_congrats_sent"), list):
+                    initial_pts = int(
+                        team.get("server_points")
+                        if team.get("server_team_id") is not None
+                        else (team.get("calibrate") or {}).get("points") or 0
+                    )
+                    team["tier_congrats_sent"] = [
+                        t for t in rewards.TIER_VALUES if initial_pts >= t
+                    ]
+                    changed = True
+                if "monthly_summary_sent" not in team:
+                    team["monthly_summary_sent"] = False
                     changed = True
                 calibrate = team.get("calibrate") or {}
                 if "date" in calibrate and "at" not in calibrate:
@@ -389,7 +406,11 @@ class Store:
                 "captain_qq": None,
                 "server_team_id": None,
                 "opted_out": [],
-                "congrats_sent": False,
+                "goal_points": DEFAULT_GOAL_POINTS,
+                "tier_congrats_sent": [
+                    t for t in rewards.TIER_VALUES if max(0, int(points)) >= t
+                ],
+                "monthly_summary_sent": False,
                 "created_at": now_dt.isoformat(timespec="seconds"),
             }
             if activity is not None:
@@ -402,6 +423,11 @@ class Store:
                 )
                 if registrant not in team["members"]:
                     raise TeamError("建队人未对应到当前群成员，请稍后重试")
+                team["tier_congrats_sent"] = [
+                    t
+                    for t in rewards.TIER_VALUES
+                    if int(team.get("server_points") or 0) >= t
+                ]
                 self._record_points_snapshot(team_id, team)
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
@@ -555,6 +581,7 @@ class Store:
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
+            was_manual = current.get("server_team_id") is None
             previous_days = copy.deepcopy(self.state["days"])
             team = self._activity_team(
                 team_id,
@@ -563,6 +590,12 @@ class Store:
                 group_members,
                 initial_mappings=initial_mappings,
             )
+            if was_manual:
+                team["tier_congrats_sent"] = [
+                    t
+                    for t in rewards.TIER_VALUES
+                    if int(team.get("server_points") or 0) >= t
+                ]
             self._record_points_snapshot(
                 team_id, team, as_baseline=as_baseline
             )
@@ -766,12 +799,36 @@ class Store:
             if team is None:
                 raise TeamError("小队不存在")
             for key, value in changes.items():
-                if key in {"members", "umo", "created_at", "link"}:
+                if key in {"members", "umo", "created_at", "link", "congrats_sent"}:
                     raise TeamError(f"不允许修改 {key}")
                 team[key] = value
             self._save_state()
             return {"team_id": team_id, **copy.deepcopy(team)}
 
+    def set_goal(self, team_id: str, goal_points: int) -> dict[str, Any]:
+        with self._locked():
+            if type(goal_points) is not int or goal_points not in rewards.TIER_VALUES:
+                raise TeamError("目标积分只能是 10、50、100、200 或 300")
+            return self.update_team(team_id, goal_points=goal_points)
+
+    def mark_tier_congrats_sent(self, team_id: str, tiers: list[int]) -> dict[str, Any]:
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                raise TeamError("小队不存在")
+            existing = {
+                int(v)
+                for v in (current.get("tier_congrats_sent") or [])
+                if type(v) in (int, str) and str(v).isdigit() and int(v) in rewards.TIER_VALUES
+            }
+            merged = sorted(
+                existing | {int(t) for t in tiers if int(t) in rewards.TIER_VALUES}
+            )
+            return self.update_team(team_id, tier_congrats_sent=merged)
+
+    def mark_monthly_summary_sent(self, team_id: str) -> dict[str, Any]:
+        with self._locked():
+            return self.update_team(team_id, monthly_summary_sent=True)
     def calibrate(self, team_id: str, points: int) -> dict[str, Any]:
         """把小队积分同步为活动页上的数字；此后记录到的签到在此基础上累加。"""
         with self._locked():

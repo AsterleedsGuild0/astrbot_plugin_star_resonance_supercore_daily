@@ -307,8 +307,24 @@ def compose_status_card(
                 else "",
             }
         )
+    goal_points = (
+        int(team.get("goal_points") or 100)
+        if team.get("goal_points") in rewards.TIER_VALUES
+        else 100
+    )
+    goal_reached = points >= goal_points
     next_tier = next((tier for tier in rewards.TIER_VALUES if points < tier), None)
-    caption = f"下一档 {next_tier} 分，还差 {next_tier - points} 分" if next_tier else "已达到全部档位"
+    tier_part = (
+        f"下一档 {next_tier} 分，还差 {next_tier - points} 分"
+        if next_tier
+        else "已达到全部档位"
+    )
+    goal_part = (
+        f"目标 {goal_points} 分（已达标）"
+        if goal_reached
+        else f"目标 {goal_points} 分（差 {goal_points - points} 分）"
+    )
+    caption = f"{goal_part} · {tier_part}"
     projection = ""
     if projected is not None:
         projection = f"全勤到活动结束约 {projected} 分"
@@ -346,6 +362,8 @@ def compose_status_card(
         "total": len(rows),
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
+        "goal_points": goal_points,
+        "goal_reached": goal_reached,
         "gifts": gifts,
         "gift_claimers": gift_claimers,
         "tiers": tiers,
@@ -359,7 +377,50 @@ def compose_status_card(
     }
 
 
-def compose_congrats_card(
+def compose_tier_congrats_card(
+    *,
+    team: dict[str, Any],
+    now: datetime,
+    rows: list[dict[str, Any]],
+    member_labels: dict[str, str],
+    points: int,
+    crossed_tiers: list[int],
+    settings: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Render a milestone congratulations card when crossing one or more tiers."""
+    _, status = compose_status_card(
+        team=team,
+        now=now,
+        rows=rows,
+        member_labels=member_labels,
+        points=points,
+        settings=settings,
+        notes=[],
+    )
+    ordered = sorted(int(t) for t in crossed_tiers if int(t) in rewards.TIER_VALUES)
+    if not ordered:
+        ordered = [max(tiers_reached(points), default=10)]
+    crossed_label = f"{' / '.join(str(t) for t in ordered)} 分档"
+    return cards.TIER_CONGRATS_TEMPLATES[card_theme(settings)], {
+        "team_name": status["team_name"],
+        "date_label": status["date_label"],
+        "points": points,
+        "goal_points": status["goal_points"],
+        "goal_reached": status["goal_reached"],
+        "crossed_tiers": ordered,
+        "crossed_label": crossed_label,
+        "top_crossed": max(ordered),
+        "caption": status["caption"],
+        "gifts": status["gifts"],
+        "gift_claimers": status["gift_claimers"],
+        "tiers": status["tiers"],
+        "members": status["members"],
+        "server_mode": status["server_mode"],
+        "source_note": status["source_note"],
+    }
+
+
+def compose_monthly_summary_card(
     *,
     team: dict[str, Any],
     today: str,
@@ -369,7 +430,7 @@ def compose_congrats_card(
     settings: dict[str, Any],
     credential_owners: set[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """服务器小队统计已核实的成员 ID 记录；旧小队沿用 QQ 手动记录。"""
+    """Render the end-of-month summary card at 12:00 on the activity end day."""
     rows = member_rows(
         team, {}, today=today, credential_owners=credential_owners
     )
@@ -398,11 +459,21 @@ def compose_congrats_card(
         }
         for row in status["members"]
     ]
-    return cards.CONGRATS_TEMPLATES[card_theme(settings)], {
+    reached = tiers_reached(points)
+    tiers_reached_label = (
+        f"已达成 {' / '.join(str(t) for t in reached)} 分档"
+        if reached
+        else "尚未达成积分档位"
+    )
+    return cards.MONTHLY_SUMMARY_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
         "points": points,
-        "top_tier": max(tiers_reached(points), default=0),
+        "goal_points": status["goal_points"],
+        "goal_reached": status["goal_reached"],
+        "top_tier": max(reached, default=0),
+        "tiers_reached": reached,
+        "tiers_reached_label": tiers_reached_label,
         "gifts": status["gifts"],
         "gift_claimers": status["gift_claimers"],
         "tiers": status["tiers"],

@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.4"
+PLUGIN_VERSION = "v0.7.5"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -70,7 +70,11 @@ class SupercoreCheckin(Star):
                     lambda now: timeutil.next_fire(now, ["00:05"]),
                     self._run_baseline,
                 ),
-                ScheduledTask("congrats", self._next_end, self._run_congrats),
+                ScheduledTask(
+                    "monthly_summary",
+                    self._next_summary,
+                    self._run_monthly_summary,
+                ),
             ]
         )
         for route, handler, method in (
@@ -83,6 +87,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
+            ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -110,9 +115,16 @@ class SupercoreCheckin(Star):
     def _claim_times(self) -> list[str]:
         return timeutil.derive_claim_times(self._reminder_times())
 
-    def _next_end(self, now):
-        end = timeutil.parse_datetime(self.store.settings_snapshot()["activity_end"])
-        return end if end and end > now else None
+    def _next_summary(self, now: datetime) -> datetime | None:
+        end = timeutil.parse_datetime(
+            self.store.settings_snapshot().get("activity_end") or ""
+        )
+        if end is None:
+            return None
+        target = end.astimezone(timeutil.TZ).replace(
+            hour=12, minute=0, second=0, microsecond=0
+        )
+        return target if target > now else None
 
     def _bound_event(self, event) -> bool:
         return bool(event.get_group_id()) and self.store.is_bound(
@@ -1032,6 +1044,31 @@ class SupercoreCheckin(Star):
         yield event.plain_result(
             f"已从活动服务器刷新，小队积分 {self.store.points(team)} 分。"
         )
+    @supercore.command("目标", priority=HANDLER_PRIORITY)
+    async def cmd_goal(self, event: AstrMessageEvent, goal: int = -1):
+        umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
+        if not group_id or not self._enabled(umo):
+            yield event.plain_result("本群未开启超核签到")
+            return
+        team = self._team_for(umo, sender)
+        if team is None:
+            yield event.plain_result("仅超核小队成员可用")
+            return
+        if goal not in rewards.TIER_VALUES:
+            yield event.plain_result("目标积分只能是 10、50、100、200 或 300")
+            return
+        updated = self.store.set_goal(team["team_id"], int(goal))
+        points = self.store.points(updated)
+        if points >= goal:
+            yield event.plain_result(
+                f"已将小队奖励目标设为 {goal} 分（当前 {points} 分，已达标，本月暂停签到提醒）。"
+            )
+        else:
+            yield event.plain_result(
+                f"已将小队奖励目标设为 {goal} 分（当前 {points} 分，还差 {goal - points} 分）。"
+            )
 
     @supercore.command("对应", priority=HANDLER_PRIORITY)
     async def cmd_map_member(self, event: AstrMessageEvent, number: int = 0):
@@ -1481,6 +1518,37 @@ class SupercoreCheckin(Star):
         )
         pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
         points = self.store.points(team)
+        goal_points = (
+            int(team.get("goal_points") or 100)
+            if team.get("goal_points") in rewards.TIER_VALUES
+            else 100
+        )
+        goal_reached = points >= goal_points
+        sent_tiers = {
+            int(v)
+            for v in (team.get("tier_congrats_sent") or [])
+            if type(v) in (int, str)
+            and str(v).isdigit()
+            and int(v) in rewards.TIER_VALUES
+        }
+        crossed_tiers = [
+            tier
+            for tier in rewards.TIER_VALUES
+            if points >= tier and tier not in sent_tiers
+        ]
+        if crossed_tiers:
+            await self._send_tier_congrats(
+                team=team,
+                members=members,
+                present_ids=present_ids,
+                now_dt=now_dt,
+                today=today,
+                rows=rows,
+                points=points,
+                crossed_tiers=crossed_tiers,
+                settings=settings,
+            )
+            team = self.store.get_team(team["team_id"]) or team
         reward_notices = []
         if team.get("server_team_id") is not None:
             for member_id, mate in team.get("activity_members", {}).items():
@@ -1511,6 +1579,47 @@ class SupercoreCheckin(Star):
                         eligible.append(f"{tier} 分档礼包")
                 if eligible:
                     reward_notices.append((qq, eligible))
+        if goal_reached:
+            if not reward_notices:
+                return
+            card_url = await self._render_card(
+                reminder.compose_status_card(
+                    team=team,
+                    now=now_dt,
+                    rows=rows,
+                    points=points,
+                    settings=settings,
+                    notes=[],
+                    baseline_early=baseline_early,
+                    member_labels=self._member_labels(members),
+                )
+            )
+            chain: list[Any] = [
+                Comp.Plain(
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 已达成本月奖励目标（{goal_points} 分）"
+                )
+            ]
+            for qq, eligible in reward_notices:
+                chain.append(Comp.Plain("\n"))
+                chain.append(Comp.At(qq=qq))
+                chain.append(
+                    Comp.Plain(
+                        " " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"
+                    )
+                )
+            chain.append(Comp.Plain("\n"))
+            if card_url:
+                chain.append(
+                    Comp.Image.fromURL(card_url)
+                    if card_url.startswith("http")
+                    else Comp.Image.fromFileSystem(card_url)
+                )
+            activity_url = (settings.get("activity_url") or "").strip()
+            if activity_url:
+                chain.append(Comp.Plain("\n" + activity_url))
+            if await self._send_chain(team["umo"], chain):
+                self.store.mark_reminder_sent(team["team_id"], today)
+            return
         all_done = bool(rows) and all(row["done"] for row in rows)
         if (
             day["all_done_sent"]
@@ -1531,7 +1640,7 @@ class SupercoreCheckin(Star):
                 member_labels=self._member_labels(members),
             )
         )
-        chain: list[Any] = []
+        chain = []
         if all_done and not day["all_done_sent"]:
             chain.append(
                 Comp.Plain(
@@ -1612,32 +1721,120 @@ class SupercoreCheckin(Star):
             if invalid_owners:
                 self.store.acknowledge_invalid_owners(team["team_id"], invalid_owners)
 
-    async def _run_congrats(self) -> None:
+    async def _send_tier_congrats(
+        self,
+        *,
+        team: dict[str, Any],
+        members: list[dict[str, Any]] | None,
+        present_ids: set[str],
+        now_dt: datetime,
+        today: str,
+        rows: list[dict[str, Any]],
+        points: int,
+        crossed_tiers: list[int],
+        settings: dict[str, Any],
+    ) -> None:
+        unconfirmed: list[str] = []
+        if team.get("server_team_id") is not None:
+            for member_id in team.get("activity_order", []):
+                mate = team.get("activity_members", {}).get(member_id, {})
+                qq = mate.get("reminder_qq")
+                if (
+                    not qq
+                    or qq not in present_ids
+                    or qq not in team["members"]
+                    or qq in team.get("opted_out", [])
+                ):
+                    continue
+                state = team.get("gift_states", {}).get(member_id, {})
+                claims = state.get("rewards") or {}
+                if any(claims.get(str(tier)) != "claimed" for tier in crossed_tiers):
+                    if qq not in unconfirmed:
+                        unconfirmed.append(qq)
+        else:
+            for qq in team.get("members", []):
+                if qq in present_ids and qq not in unconfirmed:
+                    unconfirmed.append(qq)
+        card_url = await self._render_card(
+            reminder.compose_tier_congrats_card(
+                team=team,
+                now=now_dt,
+                rows=rows,
+                member_labels=self._member_labels(members),
+                points=points,
+                crossed_tiers=crossed_tiers,
+                settings=settings,
+            )
+        )
+        crossed_label = " / ".join(str(t) for t in crossed_tiers)
+        chain: list[Any] = [
+            Comp.Plain(
+                f"{reminder.REMINDER_MARKER}恭喜 {team.get('name') or '小队'} 达成 {crossed_label} 分档！"
+            )
+        ]
+        if unconfirmed:
+            chain.append(Comp.Plain("\n请尚未领取该档奖励的队员前往活动页领取："))
+            chain.extend(Comp.At(qq=qq) for qq in unconfirmed)
+        chain.append(Comp.Plain("\n"))
+        if card_url:
+            chain.append(
+                Comp.Image.fromURL(card_url)
+                if card_url.startswith("http")
+                else Comp.Image.fromFileSystem(card_url)
+            )
+        activity_url = (settings.get("activity_url") or "").strip()
+        if activity_url:
+            chain.append(Comp.Plain("\n" + activity_url))
+        if await self._send_chain(team["umo"], chain):
+            self.store.mark_tier_congrats_sent(team["team_id"], crossed_tiers)
+
+    async def _run_monthly_summary(self) -> None:
         for team in self.store.teams():
-            if not self.store.is_bound(team["platform_id"], team["group_id"]) or not self._enabled(team["umo"]):
+            if (
+                team.get("server_team_id") is None
+                or team.get("monthly_summary_sent")
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
                 continue
-            points = self.store.points(team)
-            if team.get("congrats_sent") or points < 100:
-                continue
-            members = await group_members(self.context, team["platform_id"], team["group_id"])
+            members = await group_members(
+                self.context, team["platform_id"], team["group_id"]
+            )
             self_id = await bot_self_id(self.context, team["platform_id"])
             if not membership_check(members, self_id, team)[0]:
                 continue
-            if team.get("server_team_id") is not None:
-                team = await self._refresh_gifts(team)
-            card = await self._render_card(reminder.compose_congrats_card(
-                team=team, today=timeutil.today(), points=points,
-                member_days=self.store.member_checkin_days(team["team_id"]),
-                member_labels=self._member_labels(members),
-                settings=self.store.settings_snapshot(),
-                credential_owners=self._credential_owners(team),
-            ))
-            chain = [Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 本月集结助力达到 {points} 分")]
+            team, _ = await self._refresh_team(team, members)
+            team = await self._refresh_gifts(team, reuse_today_claim=True)
+            points = self.store.points(team)
+            card = await self._render_card(
+                reminder.compose_monthly_summary_card(
+                    team=team,
+                    today=timeutil.today(),
+                    points=points,
+                    member_days=self.store.member_checkin_days(team["team_id"]),
+                    member_labels=self._member_labels(members),
+                    settings=self.store.settings_snapshot(),
+                    credential_owners=self._credential_owners(team),
+                )
+            )
+            reached = reminder.tiers_reached(points)
+            reached_text = (
+                f"达成 {' / '.join(str(t) for t in reached)} 分档"
+                if reached
+                else "未达成积分档位"
+            )
+            chain: list[Any] = [
+                Comp.Plain(
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 本月集结助力总结：总积分 {points} 分（{reached_text}）\n"
+                )
+            ]
             if card:
-                chain.append(Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card))
+                chain.append(
+                    Comp.Image.fromURL(card)
+                    if card.startswith("http")
+                    else Comp.Image.fromFileSystem(card)
+                )
             if await self._send_chain(team["umo"], chain):
-                self.store.update_team(team["team_id"], congrats_sent=True)
-
+                self.store.mark_monthly_summary_sent(team["team_id"])
     # ---------------------------------------------------------------- 管理面板
 
     @staticmethod
@@ -1803,6 +2000,17 @@ class SupercoreCheckin(Star):
                     "baseline_early": bool(
                         baseline_early and any(m.get("source") == "delta" for m in members)
                     ),
+                    "goal_points": (
+                        int(team.get("goal_points") or 100)
+                        if team.get("goal_points") in rewards.TIER_VALUES
+                        else 100
+                    ),
+                    "goal_reached": points
+                    >= (
+                        int(team.get("goal_points") or 100)
+                        if team.get("goal_points") in rewards.TIER_VALUES
+                        else 100
+                    ),
                     "tiers_reached": reminder.tiers_reached(points),
                     "next_tier": next(
                         (tier for tier in rewards.TIER_VALUES if points < tier), None
@@ -1810,7 +2018,7 @@ class SupercoreCheckin(Star):
                     "members": members,
                     "done_today": sum(member["done"] for member in members),
                     "member_count": len(members),
-                    "congrats_sent": bool(team.get("congrats_sent")),
+                    "monthly_summary_sent": bool(team.get("monthly_summary_sent")),
                 }
             )
         for item in bindings:
@@ -1999,6 +2207,28 @@ class SupercoreCheckin(Star):
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
         return json_response({"mapped": True})
+
+    async def panel_set_goal(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or type(payload.get("goal_points")) is not int:
+            return error_response("目标积分只能是 10、50、100、200 或 300", status_code=400)
+        try:
+            updated = self.store.set_goal(team_id, payload["goal_points"])
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        points = self.store.points(updated)
+        return json_response(
+            {
+                "goal_points": updated["goal_points"],
+                "goal_reached": points >= updated["goal_points"],
+            }
+        )
 
     async def panel_credentials(self):
         denied = self._panel_denied()

@@ -243,8 +243,8 @@ def test_milestone_progress_uses_current_threshold_interval(points, fills):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("congrats", [False, True])
-def test_cards_render_flat_milestones_without_personal_claim_details(theme, congrats):
+@pytest.mark.parametrize("summary", [False, True])
+def test_cards_render_flat_milestones_without_personal_claim_details(theme, summary):
     member = {
         "label": "活动<昵称>",
         "group_label": "群内<昵称>",
@@ -281,7 +281,10 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "projection": "",
         "source_note": "服务器",
         "monthly_checkins": 3,
+        "goal_points": 100,
+        "goal_reached": True,
         "top_tier": 100,
+        "tiers_reached_label": "已达成 10 / 50 / 100 分档",
         "gifts": rewards.gift_metadata(embedded=True),
         "gift_claimers": [
             {"name": "群内<昵称>", "initial": "群", "avatar_data": "data:image/jpeg;base64,YQ==", "state": "claimed"},
@@ -290,7 +293,7 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "tiers": tiers,
         "notes": ["GENERIC_CLAIM_ADVICE_SENTINEL"],
     }
-    templates = cards.CONGRATS_TEMPLATES if congrats else cards.STATUS_TEMPLATES
+    templates = cards.MONTHLY_SUMMARY_TEMPLATES if summary else cards.STATUS_TEMPLATES
     html = SandboxedEnvironment().from_string(templates[theme]).render(**data)
     body = html.split("<body>", 1)[1]
     rows = re.findall(r'<li class="milestone is-([^"]+)"[^>]*>(.*?)</li>', body, re.S)
@@ -334,8 +337,8 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
     assert body.index('class="avatar group-avatar"') < body.index(
         'class="avatar activity-avatar"'
     )
-    assert ('class="daily-status is-done"' in body) is not congrats
-    assert ('class="member-days">3</span>' in body) is congrats
+    assert ('class="daily-status is-done"' in body) is not summary
+    assert ('class="member-days">3</span>' in body) is summary
 
 
 @pytest.mark.parametrize("status", ["done", "pending", "unknown"])

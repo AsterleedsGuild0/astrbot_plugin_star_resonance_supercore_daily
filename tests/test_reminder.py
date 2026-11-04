@@ -126,12 +126,12 @@ def test_status_card_member_label_precedence():
     assert [member["label"] for member in data["members"]] == ["登记名", "队员", "群名片"]
 
 
-def test_congrats_card_uses_constant_escaped_template():
-    template, data = reminder.compose_congrats_card(
+def test_monthly_summary_and_tier_congrats_cards_use_constant_escaped_templates():
+    template, data = reminder.compose_monthly_summary_card(
         team=team(name=LITERAL), today=LITERAL, points=300,
         member_days={"1001": 3}, member_labels={"1001": LITERAL}, settings={},
     )
-    other_template, _ = reminder.compose_congrats_card(
+    other_template, _ = reminder.compose_monthly_summary_card(
         team=team(), today="2026-11-30", points=500, member_days={}, member_labels={}, settings={},
     )
     assert template is other_template
@@ -140,9 +140,16 @@ def test_congrats_card_uses_constant_escaped_template():
     assert ESCAPED in html
     assert "<b>" not in html
 
+    tc_tmpl, tc_data = reminder.compose_tier_congrats_card(
+        team=team(name=LITERAL), now=at(11, 8), rows=[],
+        member_labels={}, points=62, crossed_tiers=[10, 50], settings={},
+    )
+    tc_html = render(tc_tmpl, tc_data)
+    assert ESCAPED in tc_html and "10 / 50 分档" in tc_html
 
-def test_congrats_card_lists_current_members_and_counts_everyone():
-    _, data = reminder.compose_congrats_card(
+
+def test_monthly_summary_card_lists_current_members_and_counts_everyone():
+    _, data = reminder.compose_monthly_summary_card(
         team=team(member_labels={"1003": "登记名"}), today="2026-11-30", points=120,
         member_days={"1001": 20, "1003": 18, "9999": 2}, member_labels={"1001": "群名片"}, settings={},
     )
@@ -152,7 +159,7 @@ def test_congrats_card_lists_current_members_and_counts_everyone():
     # 已退出的 9999 不在名单里，但本月签到人次照算。
     assert data["monthly_checkins"] == 40
     assert data["top_tier"] == 100
-
+    assert data["tiers_reached"] == [10, 50, 100]
 
 def test_status_card_empty_members_and_constant_template():
     template, data = status_card(settings={})
@@ -302,8 +309,8 @@ def test_yesterdays_daily_status_never_becomes_today_done_or_pending():
         assert reminder.pending_members(rows) == []
 
 
-def test_server_congrats_history_uses_activity_identity_not_reminder_qq():
-    _, data = reminder.compose_congrats_card(
+def test_server_monthly_summary_history_uses_activity_identity_not_reminder_qq():
+    _, data = reminder.compose_monthly_summary_card(
         team=server_team(),
         today="2026-11-30",
         points=100,
