@@ -179,7 +179,6 @@ class Harness:
             platform_id="adapter",
             group_id="991",
             registrant=owner,
-            name="虚构本地小队",
             link=LINK,
             group_members=GROUP if group is None else group,
         )
@@ -214,7 +213,6 @@ def test_create_requires_usable_credentials_without_http_or_partial_team(harness
                     platform_id="adapter",
                     group_id="991",
                     registrant=OWNER,
-                    name="虚构小队",
                     link=LINK,
                     group_members=GROUP,
                 )
@@ -230,7 +228,7 @@ def test_create_decodes_nested_string_and_maps_points_before_display_sort(harnes
     team = asyncio.run(harness.create())
     assert team["server_team_id"] == SERVER_ID
     assert team["team_id"] != SERVER_ID
-    assert team["name"] == "虚构本地小队"
+    assert team["name"] == "虚构晨光 的小队"
     assert team["formed_on"] == "2026-11-01"
     assert team["captain_qq"] == CAPTAIN
     assert team["members"] == [CAPTAIN, OWNER]
@@ -275,7 +273,6 @@ def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
                 platform_id="adapter",
                 group_id="992",
                 registrant=CAPTAIN,
-                name="虚构重复队",
                 link=LINK,
                 group_members=GROUP,
             )
@@ -311,7 +308,6 @@ def test_create_is_atomic_when_second_response_fails(harness, failure):
                 platform_id="adapter",
                 group_id="991",
                 registrant=OWNER,
-                name="虚构小队",
                 link=LINK,
                 group_members=GROUP,
             )
@@ -332,7 +328,6 @@ def test_flat_sdk_team_shape_is_not_mistaken_for_raw_nested_shape(harness):
                 platform_id="adapter",
                 group_id="991",
                 registrant=OWNER,
-                name="虚构小队",
                 link=LINK,
                 group_members=GROUP,
             )
@@ -1064,5 +1059,23 @@ def test_invalid_daily_quota_is_unknown_not_cumulative_points(harness, remain):
         team = await harness.service.refresh_gifts(team["team_id"])
         assert team["gift_states"]["403"]["checkin"] == "unknown"
         assert harness.store.member_checkin_days(team["team_id"]) == {}
+
+    asyncio.run(run())
+
+
+def test_server_team_name_follows_leader_across_refresh_and_reload(harness, tmp_path):
+    async def run():
+        team = await harness.create()
+        assert team["name"] == "虚构晨光 的小队"
+        updated = mates()
+        updated[1]["name"] = "虚构新队长"
+        harness.client.responses.extend([info(members=updated), points()])
+        refreshed = await harness.service.refresh(team["team_id"], GROUP)
+        assert refreshed["name"] == "虚构新队长 的小队"
+        raw = json.loads(harness.store.state_path.read_text(encoding="utf-8"))
+        raw["teams"][team["team_id"]]["name"] = "旧登记人 的小队"
+        harness.store.state_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        reloaded = Store(tmp_path, clock=harness.clock)
+        assert reloaded.get_team(team["team_id"])["name"] == "虚构新队长 的小队"
 
     asyncio.run(run())

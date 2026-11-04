@@ -534,7 +534,6 @@ class SupercoreCheckin(Star):
                 platform_id=platform_id,
                 group_id=group_id,
                 registrant=sender,
-                name=f"{event.get_sender_name() or '超核队员'} 的小队",
                 link=link,
                 group_members=members,
             )

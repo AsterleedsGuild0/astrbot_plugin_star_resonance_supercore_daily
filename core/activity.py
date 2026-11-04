@@ -314,7 +314,7 @@ class ActivityService:
         platform_id: str,
         group_id: str,
         registrant: str,
-        name: str,
+        name: str = "",
         link: str,
         group_members: list[dict],
     ) -> dict:

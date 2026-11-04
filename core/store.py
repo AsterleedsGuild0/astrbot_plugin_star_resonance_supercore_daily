@@ -91,6 +91,11 @@ def _empty_state(month: str) -> dict[str, Any]:
         "days": {},
     }
 
+def _leader_team_name(members: dict[str, Any]) -> str | None:
+    leader = next((item for item in members.values() if item.get("leader")), None)
+    name = str((leader or {}).get("name") or "").strip()
+    return f"{name} 的小队" if name else None
+
 
 def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """合并并校验设置，非法值抛 SettingsError。"""
@@ -193,6 +198,11 @@ class Store:
                         "at": f"{calibrate['date']}T00:00:00+08:00",
                     }
                     changed = True
+                if team.get("server_team_id") is not None:
+                    leader_name = _leader_team_name(team.get("activity_members") or {})
+                    if leader_name and team.get("name") != leader_name:
+                        team["name"] = leader_name
+                        changed = True
             if changed:
                 self._save_state()
 
@@ -430,6 +440,7 @@ class Store:
             (member["reminder_qq"] for member in members.values() if member["leader"]),
             None,
         )
+        team["name"] = _leader_team_name(members) or team.get("name") or "活动小队"
         now_dt = self._clock()
         month = timeutil.month_of(now_dt)
         previous_gifts = team.get("gift_states", {})

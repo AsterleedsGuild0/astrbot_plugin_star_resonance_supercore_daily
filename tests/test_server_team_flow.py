@@ -358,6 +358,7 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
         team = plugin.store.get_team(legacy["team_id"])
         assert str(team["server_team_id"]) == "8123"
         assert plugin.store.points(team) == 13
+        assert team["name"] == "示例远帆 的小队"
         assert plugin.credentials.rows()[0]["owner_qq"] == OWNER
         assert [flow for flow, _ in http.calls] == [522109, 522121, 521971]
 
