@@ -26,7 +26,7 @@ from .core.scheduler import ReminderScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.5.0"
+PLUGIN_VERSION = "v0.6.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -56,6 +56,7 @@ class SupercoreCheckin(Star):
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
         binding.consent_pending = self._consent_pending
+        binding.session_active = self._session_active
         self._scheduler = ReminderScheduler(
             lambda now: timeutil.next_fire(now, self._reminder_times()), self._run_reminders
         )
@@ -90,7 +91,7 @@ class SupercoreCheckin(Star):
             await self._cancel_login(owner)
         self._member_cache.clear()
         binding.consent_pending = lambda platform, sender: False
-
+        binding.session_active = lambda platform, sender, group_id="": False
     # ---------------------------------------------------------------- 通用
 
     def _reminder_times(self) -> list[str]:
@@ -156,6 +157,39 @@ class SupercoreCheckin(Star):
     def _cmd(self, umo: str, sub: str) -> str:
         return f"{self._wake_prefix(umo)}{COMMAND_GROUP} {sub}"
 
+    def _login_prompt(self, umo: str = "", *, relogin: bool = False) -> str:
+        settings = self.store.settings_snapshot()
+        private_on = bool(settings.get("private_login_enabled", True))
+        group_on = bool(settings.get("group_login_enabled", True))
+        cmd = self._cmd(umo, "登录") if umo else "超核 登录"
+        if relogin:
+            if private_on and group_on:
+                return f"在本群或私聊 Bot 发送「{cmd}」"
+            if group_on:
+                return f"在本群发送「{cmd}」"
+            if private_on:
+                return "重新私聊 Bot 发送「超核 登录」"
+            return "在管理页面重新录入凭证"
+        if private_on and group_on:
+            return f"先在本群或私聊 Bot 发送 {cmd}"
+        if group_on:
+            return f"先在本群发送 {cmd}"
+        if private_on:
+            return "先私聊 Bot 发送 超核 登录"
+        return "请先由管理员在管理页面录入凭证"
+
+    def _mode_disabled_reply(self, is_group: bool, umo: str = "") -> str:
+        settings = self.store.settings_snapshot()
+        private_on = bool(settings.get("private_login_enabled", True))
+        group_on = bool(settings.get("group_login_enabled", True))
+        if is_group:
+            if private_on:
+                return "群聊扫码登录未开启，请私聊 Bot 发送「超核 登录」或在管理页面录入凭证。"
+            return "群聊和私聊扫码登录均未开启，请由管理员在管理页面录入凭证。"
+        if group_on:
+            cmd = self._cmd(umo, "登录") if umo else "超核 登录"
+            return f"私聊扫码登录未开启，请在已绑定的群里发送「{cmd}」或在管理页面录入凭证。"
+        return "私聊和群聊扫码登录均未开启，请由管理员在管理页面录入凭证。"
     def _event_ids(self, event: AstrMessageEvent) -> tuple[str, str, str, str]:
         # AstrBot 开启 unique_session 时群消息的 UMO 会按发送者拆分，小队数据统一用群级 UMO。
         platform_id = str(event.get_platform_id() or "")
@@ -214,8 +248,12 @@ class SupercoreCheckin(Star):
         except (ActivityError, TeamError) as exc:
             code = exc.code if isinstance(exc, ActivityError) else "team_conflict"
             logger.info("[超核签到] stage=team_refresh code=%s success=false", code)
-            return self.store.get_team(team["team_id"]) or team, str(exc)
-
+            message = str(exc)
+            if isinstance(exc, ActivityError) and exc.code == "no_credential":
+                message = f"{self._login_prompt(team.get('umo', ''))}，再刷新或建队。"
+            elif isinstance(exc, ActivityError) and exc.code == "invalid_credential":
+                message = f"活动凭证已失效，请{self._login_prompt(team.get('umo', ''), relogin=True)}。"
+            return self.store.get_team(team["team_id"]) or team, message
     async def _refresh_gifts(self, team):
         try:
             return await self.activity.refresh_gifts(team["team_id"])
@@ -226,8 +264,15 @@ class SupercoreCheckin(Star):
             return {**current, "gift_states": {}}
 
     async def _refresh_after_login(
-        self, owner: str, platform_id: str | None = None
+        self,
+        owner: str,
+        platform_id: str | None = None,
+        *,
+        initiator: str | None = None,
     ) -> None:
+        targets = {owner}
+        if initiator:
+            targets.add(initiator)
         team = next(
             (
                 candidate
@@ -235,10 +280,11 @@ class SupercoreCheckin(Star):
                 if (
                     any(
                         mate.get("uid") == owner
+                        or mate.get("reminder_qq") in targets
                         for mate in candidate.get("activity_members", {}).values()
                     )
                     if candidate.get("server_team_id") is not None
-                    else owner in candidate.get("members", [])
+                    else bool(targets & set(candidate.get("members", [])))
                 )
                 and (platform_id is None or candidate["platform_id"] == platform_id)
             ),
@@ -251,9 +297,10 @@ class SupercoreCheckin(Star):
         members = await group_members(
             self.context, team["platform_id"], team["group_id"]
         )
-        if members is None or owner not in {
-            str(item.get("user_id")) for item in members
-        }:
+        if members is None:
+            return
+        present = {str(item.get("user_id")) for item in members}
+        if not (targets & present):
             return
         team, _ = await self._refresh_team(team, members, owner_qq=owner)
         await self._refresh_gifts(team)
@@ -263,10 +310,129 @@ class SupercoreCheckin(Star):
     def _consent_pending(self, platform_id: str, owner: str) -> bool:
         session = self._login_sessions.get(owner)
         return bool(
-            session and session["platform_id"] == platform_id
-            and session["notice_ready"] and session["task"] is None
+            session
+            and session["platform_id"] == platform_id
+            and session["notice_ready"]
+            and session["task"] is None
             and session["expires"] > time.monotonic()
         )
+
+    def _session_active(
+        self, platform_id: str, owner: str, group_id: str = ""
+    ) -> bool:
+        session = self._login_sessions.get(owner)
+        if not session or session["platform_id"] != platform_id:
+            return False
+        if session.get("group_id", "") != group_id:
+            return False
+        return bool(
+            session["notice_ready"] and session["expires"] > time.monotonic()
+        )
+
+    def _is_reply_to_session(
+        self, event: AstrMessageEvent, session: dict[str, Any]
+    ) -> bool:
+        self_id = str(event.get_self_id() or "")
+        recorded_ids = session.get("message_ids") or set()
+        for component in getattr(event.message_obj, "message", []) or []:
+            if not isinstance(component, Comp.Reply):
+                continue
+            reply_id = str(getattr(component, "id", "") or "").strip()
+            if recorded_ids:
+                if reply_id and reply_id in recorded_ids:
+                    return True
+                return False
+            sender_id = str(getattr(component, "sender_id", "") or "")
+            if sender_id and sender_id != "0" and sender_id != self_id:
+                return False
+            reply_time = getattr(component, "time", 0) or 0
+            text = (getattr(component, "message_str", "") or "").strip()
+            if reply_time and reply_time >= int(session.get("started_wall", 0)):
+                return sender_id == self_id
+            if any(
+                marker in text
+                for marker in (
+                    "愿意提交的话",
+                    "这次会做什么",
+                    "请用加入活动时使用的 QQ 扫码",
+                    "二维码已过期",
+                )
+            ):
+                return not sender_id or sender_id == "0" or sender_id == self_id
+            return False
+        return False
+
+    async def _send_login_chain(
+        self,
+        event: AstrMessageEvent,
+        session: dict[str, Any],
+        chain: list[Any],
+    ) -> None:
+        group_id = session.get("group_id", "")
+        if group_id:
+            prefix = [Comp.At(qq=session["initiator_qq"]), Comp.Plain(" ")]
+            full_chain = prefix + list(chain)
+            platform = self.context.get_platform_inst(session["platform_id"])
+            bot = getattr(platform, "bot", None) if platform else None
+            action = getattr(bot, "call_action", None)
+            if callable(action):
+                segments = []
+                for seg in full_chain:
+                    if isinstance(seg, Comp.At):
+                        segments.append(
+                            {"type": "at", "data": {"qq": str(seg.qq)}}
+                        )
+                        segments.append({"type": "text", "data": {"text": " "}})
+                    elif isinstance(seg, Comp.Plain):
+                        text = getattr(seg, "text", "")
+                        if text and text.strip():
+                            segments.append(
+                                {"type": "text", "data": {"text": text}}
+                            )
+                    elif isinstance(seg, Comp.Image):
+                        file_val = getattr(seg, "file", None) or getattr(
+                            seg, "value", None
+                        )
+                        if isinstance(file_val, (bytes, bytearray)):
+                            import base64
+
+                            file_val = "base64://" + base64.b64encode(
+                                file_val
+                            ).decode("ascii")
+                        segments.append(
+                            {
+                                "type": "image",
+                                "data": {"file": str(file_val or "")},
+                            }
+                        )
+                try:
+                    resp = await action(
+                        "send_group_msg",
+                        group_id=int(group_id),
+                        message=segments,
+                    )
+                    if isinstance(resp, dict) and "data" in resp and isinstance(
+                        resp["data"], dict
+                    ):
+                        resp = resp["data"]
+                    msg_id = (
+                        resp.get("message_id")
+                        if isinstance(resp, dict)
+                        else None
+                    )
+                    if msg_id is not None and str(msg_id).strip():
+                        session.setdefault("message_ids", set()).add(
+                            str(msg_id).strip()
+                        )
+                        return
+                except AssertionError:
+                    pass
+            await event.send(event.chain_result(full_chain))
+            return
+        if len(chain) == 1 and isinstance(chain[0], Comp.Plain):
+            await event.send(event.plain_result(chain[0].text))
+        else:
+            await event.send(event.chain_result(chain))
 
     async def _login_allowed(self, event) -> bool:
         if event.get_group_id():
@@ -281,9 +447,13 @@ class SupercoreCheckin(Star):
             if item["platform_id"] == platform_id
         }
         # 解绑后不保留旧名单；提醒仍调用实时 group_members，不读此缓存。
-        bound = {(item["platform_id"], item["group_id"])
-                 for item in self.store.settings_snapshot()["bindings"]}
-        self._member_cache = {key: value for key, value in self._member_cache.items() if key in bound}
+        bound = {
+            (item["platform_id"], item["group_id"])
+            for item in self.store.settings_snapshot()["bindings"]
+        }
+        self._member_cache = {
+            key: value for key, value in self._member_cache.items() if key in bound
+        }
         for pair in sorted(pairs):
             cached = self._member_cache.get(pair)
             if cached and cached[0] > time.monotonic() and owner in cached[1]:
@@ -293,7 +463,11 @@ class SupercoreCheckin(Star):
             if members is None:
                 self._member_cache.pop(pair, None)
                 return False
-            ids = {str(item["user_id"]) for item in members if item.get("user_id") is not None}
+            ids = {
+                str(item["user_id"])
+                for item in members
+                if item.get("user_id") is not None
+            }
             self._member_cache[pair] = (time.monotonic() + 600, ids)
             if owner in ids:
                 return True
@@ -309,68 +483,264 @@ class SupercoreCheckin(Star):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    def _apply_scanned_team_check(
+        self,
+        initiator: str,
+        metadata: dict[str, Any],
+        group_members_list: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        scanned_uid = metadata.get("owner_qq") or initiator
+        server_team_id = str(metadata["team_id"])
+        registered = next(
+            (
+                team
+                for team in self.store.teams()
+                if team.get("server_team_id") is not None
+                and str(team.get("server_team_id")) == server_team_id
+            ),
+            None,
+        )
+        if registered is None:
+            return None
+        mate = next(
+            (
+                item
+                for item in registered.get("activity_members", {}).values()
+                if item.get("uid") == scanned_uid
+            ),
+            None,
+        )
+        if mate is not None:
+            mapped_qq = mate.get("reminder_qq")
+            if mapped_qq is None and scanned_uid == initiator:
+                mapped_qq = initiator
+            if mapped_qq == initiator:
+                return None
+            if mapped_qq is not None and mapped_qq != initiator:
+                raise CredentialError("identity", "mapped_other")
+            members = list(group_members_list or [])
+            if not any(str(item.get("user_id")) == initiator for item in members):
+                members.append({"user_id": initiator})
+            try:
+                self.store.map_member(
+                    registered["team_id"],
+                    mate["member_id"],
+                    initiator,
+                    members,
+                )
+            except TeamError:
+                raise CredentialError("identity", "mapped_other") from None
+            return metadata.get("self_name") or mate.get("name") or scanned_uid
+        if scanned_uid == initiator:
+            return None
+        return metadata.get("self_name") or scanned_uid
+
     @filter.custom_filter(CredentialMessageFilter, False)
     @filter.event_message_type(filter.EventMessageType.ALL, priority=HANDLER_PRIORITY)
     async def credential_message(self, event: AstrMessageEvent):
-        """拦截群内凭证，或接收本次私聊登录的明确同意。"""
-        if event.get_group_id():
-            if binding.suspected_credential(event.get_message_str()):
-                event.stop_event()
-                yield event.plain_result("疑似账号凭证，请发送者立即撤回。群内不接收、不保存凭证，请使用私聊扫码或管理页面。")
+        """拦截群内凭证，或处理进行中登录会话的同意、刷新二维码与放弃登录。"""
+        group_id = str(event.get_group_id() or "")
+        text = (event.get_message_str() or "").strip()
+        if group_id and binding.suspected_credential(text):
+            event.stop_event()
+            yield event.plain_result(
+                "疑似账号凭证，请发送者立即撤回。群内不接收、不保存凭证，请使用扫码登录或管理页面。"
+            )
             return
         owner = str(event.get_sender_id() or "")
         platform_id = str(event.get_platform_id() or "")
-        if event.get_message_str().strip() != "同意" or not self._consent_pending(platform_id, owner):
+        if text not in binding.LOGIN_ACTIONS:
             return
+        session = self._login_sessions.get(owner)
+        if (
+            not session
+            or session["platform_id"] != platform_id
+            or session.get("group_id", "") != group_id
+            or not session["notice_ready"]
+            or session["expires"] <= time.monotonic()
+        ):
+            return
+        if group_id:
+            umo = f"{platform_id}:GroupMessage:{group_id}"
+            if not self._bound_event(event) or not self._enabled(umo):
+                return
+            if not self._is_reply_to_session(event, session):
+                return
         event.stop_event()
-        if not await self._login_allowed(event):
+        if not group_id and not await self._login_allowed(event):
             await self._cancel_login(owner)
             return
-        # 成员查询期间可能收到第二个同意或删除请求，再核对会话。
-        if not self._consent_pending(platform_id, owner):
+        if self._login_sessions.get(owner) is not session:
             return
-        session = self._login_sessions[owner]
-        session["consent_at"] = timeutil.now().isoformat()
-        session["expiry"].cancel()
-        session["task"] = asyncio.create_task(self._complete_login(event, owner, session))
-
-    async def _complete_login(self, event, owner: str, session: dict[str, Any]) -> None:
-        async def exchange():
-            async with QRLogin() as login:
-                png = await login.start()
-                # OneBot 的内存 base64 图片，不经过渲染、临时文件或主动投递入口。
-                await event.send(event.chain_result([Comp.Image.fromBytes(png)]))
-                del png
-                headers, metadata = await login.finish(owner)
-                self.credentials.save(
-                    owner, headers, consent_at=session["consent_at"], **metadata
+        if text == "放弃登录":
+            await self._cancel_login(owner)
+            await self._send_login_chain(
+                event, session, [Comp.Plain("已放弃本次登录。")]
+            )
+            return
+        if text == "同意":
+            if session["task"] is not None:
+                return
+            session["consent_at"] = timeutil.now().isoformat()
+            session["event"] = event
+            session["task"] = asyncio.create_task(
+                self._complete_login(event, owner, session)
+            )
+            return
+        if text == "刷新二维码":
+            if not session.get("consent_at"):
+                return
+            session["event"] = event
+            task = session.get("task")
+            if task is not None and not task.done():
+                refresh_event = session.get("refresh_event")
+                if refresh_event is not None:
+                    refresh_event.set()
+            else:
+                session["task"] = asyncio.create_task(
+                    self._complete_login(event, owner, session)
                 )
-                headers.clear()
-            await self._refresh_after_login(owner, session["platform_id"])
-            await event.send(event.plain_result("凭证已加密保存，身份已核对。可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"))
+
+    async def _complete_login(
+        self, event, owner: str, session: dict[str, Any]
+    ) -> None:
+        qr_prompt = (
+            "请用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
+            "如需换一张可回复「刷新二维码」，取消请回复「放弃登录」。"
+        )
+        refresh_event = asyncio.Event()
+        session["refresh_event"] = refresh_event
+
+        async def exchange():
+            while True:
+                refresh_event.clear()
+                current_event = session.get("event", event)
+                async with QRLogin() as login:
+                    png = await login.start()
+                    await self._send_login_chain(
+                        current_event,
+                        session,
+                        [Comp.Image.fromBytes(png), Comp.Plain(qr_prompt)],
+                    )
+                    del png
+                    finish_task = asyncio.create_task(login.finish(owner))
+                    refresh_wait = asyncio.create_task(refresh_event.wait())
+                    done, pending = await asyncio.wait(
+                        {finish_task, refresh_wait},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    if refresh_wait in done and refresh_event.is_set():
+                        continue
+                    headers, metadata = finish_task.result()
+                    scanned_owner = metadata.get("owner_qq") or owner
+                    clean_meta = {
+                        key: metadata[key]
+                        for key in ("verified", "team_id", "team_name")
+                        if key in metadata
+                    }
+                    group_members_list = None
+                    registered = next(
+                        (
+                            team
+                            for team in self.store.teams()
+                            if team.get("server_team_id") is not None
+                            and str(team.get("server_team_id"))
+                            == str(metadata["team_id"])
+                        ),
+                        None,
+                    )
+                    if registered is not None:
+                        group_members_list = await group_members(
+                            self.context,
+                            registered["platform_id"],
+                            registered["group_id"],
+                        )
+                    mapped_name = self._apply_scanned_team_check(
+                        owner, metadata, group_members_list
+                    )
+                    self.credentials.save(
+                        scanned_owner,
+                        headers,
+                        consent_at=session["consent_at"],
+                        initiator_qq=owner,
+                        **clean_meta,
+                    )
+                    headers.clear()
+                await self._refresh_after_login(
+                    scanned_owner, session["platform_id"], initiator=owner
+                )
+                reply_text = (
+                    "凭证已加密保存，身份已核对。"
+                    + (
+                        f"已将游戏账号 {mapped_name} 对应到你。"
+                        if mapped_name
+                        else ""
+                    )
+                    + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
+                )
+                await self._send_login_chain(
+                    session.get("event", current_event),
+                    session,
+                    [Comp.Plain(reply_text)],
+                )
+                return
 
         try:
-            await asyncio.wait_for(exchange(), timeout=600)
+            remaining = max(
+                0.1, session.get("expires", time.monotonic() + 600) - time.monotonic()
+            )
+            await asyncio.wait_for(exchange(), timeout=remaining)
         except CredentialError as exc:
             logger.info(
                 "[超核签到] credential_stage=%s status=%s success=false",
                 exc.stage,
                 exc.status,
             )
-            await self._login_reply(event, str(exc))
+            await self._login_reply(
+                session.get("event", event), str(exc), session=session
+            )
+            if (
+                exc.reason == "expired"
+                and session.get("group_id")
+                and session.get("expires", 0) > time.monotonic()
+            ):
+                session["task"] = None
+                return
         except asyncio.TimeoutError:
-            await self._login_reply(event, "扫码等待超时，请重新发送 超核 登录；也可改用管理面板录入。")
+            await self._login_reply(
+                session.get("event", event),
+                f"登录会话已超时，请重新发送 {self._cmd(session.get('umo', ''), '登录') if session.get('group_id') else '超核 登录'}；也可改用管理面板录入。",
+                session=session,
+            )
+        except asyncio.CancelledError:
+            raise
         except Exception:
             logger.info("[超核签到] credential_stage=delivery success=false")
-            await self._login_reply(event, "登录流程未完成，请重新发送 超核 登录，或改用管理面板录入。")
+            await self._login_reply(
+                session.get("event", event),
+                "登录流程未完成，请重新发送 超核 登录，或改用管理面板录入。",
+                session=session,
+            )
         finally:
-            if self._login_sessions.get(owner) is session:
-                self._login_sessions.pop(owner, None)
-
-    @staticmethod
-    async def _login_reply(event, message: str) -> None:
+            if session.get("task") is not None:
+                expiry = session.get("expiry")
+                if expiry is not None:
+                    expiry.cancel()
+                if self._login_sessions.get(owner) is session:
+                    self._login_sessions.pop(owner, None)
+    async def _login_reply(
+        self, event, message: str, *, session: dict[str, Any] | None = None
+    ) -> None:
         try:
-            await event.send(event.plain_result(message))
+            if session is not None and session.get("group_id"):
+                await self._send_login_chain(
+                    event, session, [Comp.Plain(message)]
+                )
+            else:
+                await event.send(event.plain_result(message))
         except Exception:
             logger.info("[超核签到] credential_stage=delivery success=false")
 
@@ -381,34 +751,75 @@ class SupercoreCheckin(Star):
 
     @supercore.command("登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent):
-        """仅在已绑定 Bot 的群成员主动私聊时开始登录。"""
-        membership_started = time.monotonic()
-        if not await self._login_allowed(event):
-            return
-        membership_elapsed = time.monotonic() - membership_started
-        logger.info(
-            "[超核签到] stage=consent_membership success=true over_2s=%s over_10s=%s",
-            str(membership_elapsed > 2).lower(),
-            str(membership_elapsed > 10).lower(),
-        )
-        event.stop_event()
-        owner = str(event.get_sender_id())
+        """在已开启群聊或已绑定 Bot 的群成员私聊时开始扫码登录。"""
+        umo, platform_id, group_id, owner = self._event_ids(event)
+        settings = self.store.settings_snapshot()
+        if group_id:
+            if not self._bound_event(event):
+                return
+            if not self._enabled(umo):
+                yield event.plain_result("本群未开启超核签到")
+                return
+            event.stop_event()
+            if not settings.get("group_login_enabled", True):
+                yield event.plain_result(self._mode_disabled_reply(True, umo))
+                return
+        else:
+            membership_started = time.monotonic()
+            if not await self._login_allowed(event):
+                return
+            membership_elapsed = time.monotonic() - membership_started
+            logger.info(
+                "[超核签到] stage=consent_membership success=true over_2s=%s over_10s=%s",
+                str(membership_elapsed > 2).lower(),
+                str(membership_elapsed > 10).lower(),
+            )
+            event.stop_event()
+            if not settings.get("private_login_enabled", True):
+                yield event.plain_result(self._mode_disabled_reply(False))
+                return
         if owner in self._login_sessions:
-            yield event.plain_result("已有进行中的登录，请在原私聊完成同意或扫码；也可发送 超核 删除凭证 取消。")
+            existing = self._login_sessions[owner]
+            where = "原群聊" if existing.get("group_id") else "原私聊"
+            yield event.plain_result(
+                f"已有进行中的登录，请在{where}完成同意或扫码；也可回复「放弃登录」或私聊发送 超核 删除凭证 取消。"
+            )
             return
         session = {
-            "platform_id": str(event.get_platform_id()),
-            "expires": time.monotonic() + 600, "task": None, "notice_ready": False,
+            "platform_id": platform_id,
+            "group_id": group_id,
+            "umo": umo,
+            "initiator_qq": owner,
+            "started_wall": int(time.time()),
+            "expires": time.monotonic() + 600,
+            "task": None,
+            "notice_ready": False,
+            "message_ids": set(),
+            "event": event,
         }
         self._login_sessions[owner] = session
 
-        def expire_consent():
-            if self._login_sessions.get(owner) is session and session["task"] is None:
+        def expire_session():
+            if self._login_sessions.get(owner) is session:
                 self._login_sessions.pop(owner, None)
+                task = session.get("task")
+                if task and not task.done():
+                    task.cancel()
+                asyncio.create_task(
+                    self._login_reply(
+                        session.get("event", event),
+                        f"登录会话已超时，请重新发送 {self._cmd(umo, '登录') if group_id else '超核 登录'}；也可改用管理面板录入。",
+                        session=session,
+                    )
+                )
 
-        session["expiry"] = asyncio.get_running_loop().call_later(600, expire_consent)
-        theme = self.store.settings_snapshot().get("card_theme", "light")
-        template = cards.CONSENT_TEMPLATES.get(theme, cards.CONSENT_TEMPLATES["light"])
+        session["expiry"] = asyncio.get_running_loop().call_later(
+            600, expire_session
+        )
+        theme = settings.get("card_theme", "light")
+        template = cards.CONSENT_TEMPLATES.get(
+            theme, cards.CONSENT_TEMPLATES["light"]
+        )
         render_started = time.monotonic()
         card = await self._render_card((template, {"sections": CONSENT_SECTIONS}))
         render_elapsed = time.monotonic() - render_started
@@ -420,25 +831,63 @@ class SupercoreCheckin(Star):
         )
         if self._login_sessions.get(owner) is not session:
             return
-        instruction = "愿意提交的话，请在 10 分钟内回复「同意」，再用当前 QQ 扫码。"
+        if group_id:
+            instruction = (
+                "愿意提交的话，请在 10 分钟内引用回复本条消息并发送「同意」，"
+                "再用加入活动时使用的 QQ 扫码（不一定是群里这个账号）；回复「放弃登录」可取消。"
+            )
+        else:
+            instruction = (
+                "愿意提交的话，请在 10 分钟内回复「同意」，"
+                "再用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
+            )
         # 停止传播后框架可能不再恢复生成器；发布回复前必须提交待确认状态。
         session["notice_ready"] = True
+        if group_id:
+            if card:
+                image = (
+                    Comp.Image.fromURL(card)
+                    if card.startswith("http")
+                    else Comp.Image.fromFileSystem(card)
+                )
+                await self._send_login_chain(
+                    event, session, [image, Comp.Plain(instruction)]
+                )
+            else:
+                await self._send_login_chain(
+                    event,
+                    session,
+                    [Comp.Plain(CONSENT_TEXT + "\n\n" + instruction)],
+                )
+            return
         if card:
-            image = Comp.Image.fromURL(card) if card.startswith("http") else Comp.Image.fromFileSystem(card)
+            image = (
+                Comp.Image.fromURL(card)
+                if card.startswith("http")
+                else Comp.Image.fromFileSystem(card)
+            )
             yield event.chain_result([image, Comp.Plain(instruction)])
         else:
             yield event.plain_result(CONSENT_TEXT + "\n\n" + instruction)
 
     async def _delete_credential(self, owner: str) -> bool:
         await self._cancel_login(owner)
+        targets = {owner}
+        for row in self.credentials.rows():
+            if row.get("owner_qq") == owner or row.get("initiator_qq") == owner:
+                targets.add(str(row["owner_qq"]))
         deleted = self.credentials.delete(owner)
         for team in self.store.teams():
-            self.store.clear_owner_observations(team["team_id"], owner)
+            for target in targets:
+                self.store.clear_owner_observations(team["team_id"], target)
         return deleted
 
     @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):
-        if event.get_group_id() or str(event.get_platform_id()) not in self._platforms():
+        if (
+            event.get_group_id()
+            or str(event.get_platform_id()) not in self._platforms()
+        ):
             return
         # 删除是所有者的撤回权，不因离群或解绑而剥夺。
         event.stop_event()
@@ -448,7 +897,9 @@ class SupercoreCheckin(Star):
         except CredentialError:
             yield event.plain_result("凭证删除失败，请联系管理员。")
             return
-        yield event.plain_result("已删除本人的插件凭证并取消进行中的登录。要撤销应用授权，请在 QQ 授权管理中取消对应用 101813972 的授权。")
+        yield event.plain_result(
+            "已删除本人的插件凭证并取消进行中的登录。要撤销应用授权，请在 QQ 授权管理中取消对应用 101813972 的授权。"
+        )
 
     @supercore.command("开启", priority=HANDLER_PRIORITY)
     async def cmd_enable(self, event: AstrMessageEvent):
@@ -460,9 +911,8 @@ class SupercoreCheckin(Star):
             return
         self.store.set_group(umo, platform_id, group_id, True)
         yield event.plain_result(
-            f"已开启超核签到提醒。队员先私聊 Bot 登录，再发送 {self._cmd(umo, '建队 <小队链接>')} 登记小队"
+            f"已开启超核签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队 <小队链接>')} 登记小队"
         )
-
     @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
         umo, _, group_id, _ = self._event_ids(event)
@@ -519,9 +969,9 @@ class SupercoreCheckin(Star):
         if error:
             yield event.plain_result(error)
             return
-        credential = self.credentials.get(sender)
-        if not credential or credential["invalid"] or not credential["verified"]:
-            yield event.plain_result("先私聊 Bot 发送 超核 登录")
+        credential = self.credentials.usable_for_initiator(sender)
+        if not credential:
+            yield event.plain_result(self._login_prompt(umo))
             return
         members = await group_members(self.context, platform_id, group_id)
         if members is None:
@@ -996,8 +1446,23 @@ class SupercoreCheckin(Star):
             chain.append(Comp.At(qq=qq))
             chain.append(Comp.Plain(" " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"))
         if invalid_owners:
+            mapped_owners = [
+                mate.get("reminder_qq") or owner_id
+                for owner_id in invalid_owners
+                for mate in [
+                    next(
+                        (
+                            item
+                            for item in team.get("activity_members", {}).values()
+                            if item.get("uid") == owner_id
+                        ),
+                        {},
+                    )
+                ]
+            ]
             targets = dict.fromkeys(
                 [
+                    *mapped_owners,
                     *invalid_owners,
                     team.get("captain_qq"),
                     team.get("registrant"),
@@ -1005,7 +1470,7 @@ class SupercoreCheckin(Star):
             )
             chain.append(
                 Comp.Plain(
-                    "\n活动凭证已失效，请凭证所有者重新私聊 Bot 发送 超核 登录。"
+                    f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}。"
                 )
             )
             chain.extend(Comp.At(qq=qq) for qq in targets if qq in present_ids)

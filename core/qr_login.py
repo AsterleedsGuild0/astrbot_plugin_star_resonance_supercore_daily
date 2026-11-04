@@ -687,7 +687,7 @@ class QRLogin:
         finally:
             params.clear()
 
-    async def _exchange(self, owner_qq: str) -> tuple[dict, str]:
+    async def _exchange(self, owner_qq: str | None = None) -> tuple[dict, str]:
         """Keep tickets/response bodies out of the post-exchange coroutine frame."""
         category = "authorization"
         try:
@@ -696,8 +696,6 @@ class QRLogin:
             query = _query(success)
             scanned = query.get("uin", "")
             if not re.fullmatch(r"[1-9]\d{4,11}", scanned) or not query.get("ptsigx"):
-                raise CredentialError("identity")
-            if scanned != owner_qq:
                 raise CredentialError("identity")
             await self._page(
                 success, {CHECK_SIG, LOGIN_JUMP}, LOGIN_JUMP, referer=self._xlogin_url
@@ -783,7 +781,7 @@ class QRLogin:
         finally:
             self._discard()
 
-    async def finish(self, owner_qq: str) -> tuple[dict, dict]:
+    async def finish(self, owner_qq: str | None = None) -> tuple[dict, dict]:
         if not self._started or self._finishing or self._closed:
             raise CredentialError("scan")
         self._finishing = True
@@ -805,8 +803,10 @@ class QRLogin:
             ):
                 raise CredentialError("authorization")
             metadata = await verify_owner(
-                headers, owner_qq, scanned_qq=scanned, client=self._session
+                headers, None, scanned_qq=scanned, client=self._session
             )
+            if owner_qq is None or metadata.get("owner_qq") == owner_qq:
+                metadata.pop("owner_qq", None)
             return headers, metadata
         except (ValueError, KeyError, TypeError, UnicodeError):
             raise CredentialError("authorization", "fallback") from None

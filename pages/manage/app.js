@@ -414,9 +414,16 @@ function renderTeams() {
     const reminder = binding.enabled
       ? `<span class="chip chip-quiet">${ICONS.bell}提醒已开启</span>`
       : `<span class="chip chip-muted">${ICONS.bellOff}提醒未开启</span>`;
+    const pOn = ov.settings?.private_login_enabled !== false;
+    const gOn = ov.settings?.group_login_enabled !== false;
+    const loginHint = pOn && gOn
+      ? "先在群里或私聊 Bot 发送“超核 登录”"
+      : gOn ? "先在群里发送“超核 登录”"
+      : pOn ? "先私聊 Bot 发送“超核 登录”"
+      : "先在管理页面录入凭证";
     const body = own.length
       ? own.map(renderTeam).join("")
-      : `<p class="group-empty">这个群还没有小队。先私聊 Bot 发送“超核 登录”，再在群里发送“超核 建队 &lt;小队链接&gt;”；未对应的活动队员可由管理员对应群成员。</p>`;
+      : `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队 &lt;小队链接&gt;”；未对应的活动队员可由管理员对应群成员。</p>`;
     return `<section class="group">${groupHeading(binding.platform_id, binding.group_id, binding.group_name, reminder)}${body}</section>`;
   });
   const orphans = teams.filter((team) => !team.bound);
@@ -604,7 +611,7 @@ function renderCredentials() {
     return;
   }
   if (!credentials.rows.length) {
-    list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可私聊 Bot 发送“超核 登录”；扫码不可用时，管理员可在此录入。</p>';
+    list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可在群里或私聊 Bot 发送“超核 登录”；扫码不可用时，管理员可在此录入。</p>';
     return;
   }
   const groups = new Map();
@@ -619,12 +626,14 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">所有者 QQ</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq);
+          const initiator = String(row.initiator_qq || row.owner_qq);
           const confirming = credentials.confirming === owner;
           return `<tr>
             <th scope="row" class="num credential-owner">${esc(owner)}</th>
+            <td class="num">${esc(initiator)}</td>
             <td>${row.verified === true ? "已核对" : "未核对"}</td>
             <td class="num">${esc(credentialTime(row.last_used_at))}</td>
             <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
@@ -811,6 +820,8 @@ function fillSettings() {
   $("flow-team-points").value = settings.flow_team_points ?? "";
   $("flow-quota").value = settings.flow_quota ?? "";
   $("card-theme").value = settings.card_theme || "light";
+  $("private-login-enabled").checked = settings.private_login_enabled !== false;
+  $("group-login-enabled").checked = settings.group_login_enabled !== false;
   $("settings-error").textContent = "";
 }
 
@@ -826,6 +837,8 @@ async function saveSettings(event) {
     flow_team_points: Number($("flow-team-points").value),
     flow_quota: Number($("flow-quota").value),
     card_theme: $("card-theme").value,
+    private_login_enabled: $("private-login-enabled").checked,
+    group_login_enabled: $("group-login-enabled").checked,
   };
   const button = $("settings-save");
   button.disabled = true;

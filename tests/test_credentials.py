@@ -115,6 +115,7 @@ def test_entire_record_encrypted_reopen_modes_and_no_logs(tmp_path, caplog):
     row = reopened.rows()[0]
     assert set(row) == {
         "owner_qq",
+        "initiator_qq",
         "team_id",
         "team_name",
         "verified",

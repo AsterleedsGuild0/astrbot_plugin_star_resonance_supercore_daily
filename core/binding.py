@@ -9,7 +9,9 @@ from .store import Store
 
 store: Store | None = None
 consent_pending: Callable[[str, str], bool] = lambda platform, sender: False
+session_active: Callable[..., bool] = lambda platform, sender, group_id="": False
 
+LOGIN_ACTIONS = {"同意", "刷新二维码", "放弃登录"}
 
 def suspected_credential(text: str) -> bool:
     return any(
@@ -39,9 +41,18 @@ class BoundGroupFilter(filter.CustomFilter):
 
 class CredentialMessageFilter(filter.CustomFilter):
     def filter(self, event, cfg) -> bool:
-        text = event.get_message_str().strip()
-        if event.get_group_id():
-            return suspected_credential(text)
-        return text == "同意" and consent_pending(
-            str(event.get_platform_id() or ""), str(event.get_sender_id() or "")
+        text = (event.get_message_str() or "").strip()
+        group_id = str(event.get_group_id() or "")
+        platform_id = str(event.get_platform_id() or "")
+        sender_id = str(event.get_sender_id() or "")
+        if group_id:
+            if suspected_credential(text):
+                return True
+            return text in LOGIN_ACTIONS and (
+                session_active(platform_id, sender_id, group_id)
+                or consent_pending(platform_id, sender_id)
+            )
+        return text in LOGIN_ACTIONS and (
+            consent_pending(platform_id, sender_id)
+            or session_active(platform_id, sender_id, "")
         )

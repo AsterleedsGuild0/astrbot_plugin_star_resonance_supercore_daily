@@ -141,6 +141,21 @@
             </fieldset>
 
             <fieldset class="field-group">
+              <legend>扫码登录模式</legend>
+              <p class="section-note">控制队员发送“超核 登录”时允许的扫码方式；都关闭时只能在此管理页面备用录入凭证。</p>
+              <div class="field-row">
+                <label class="credential-confirm" for="private-login-enabled">
+                  <input type="checkbox" id="private-login-enabled" checked />
+                  <span>允许私聊扫码登录（需在已绑定群内）</span>
+                </label>
+                <label class="credential-confirm" for="group-login-enabled">
+                  <input type="checkbox" id="group-login-enabled" checked />
+                  <span>允许群聊扫码登录（需在已绑定且开启的群内引用回复确认）</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group">
               <legend>群卡片</legend>
               <p class="section-note">提醒和“超核 状态”发到群里的卡片配色，与本页面的配色互不影响。</p>
               <div class="field-row">
@@ -152,7 +167,6 @@
                 </label>
               </div>
             </fieldset>
-
             <div class="form-foot">
               <span class="form-error" id="settings-error" role="alert"></span>
               <button class="btn btn-primary" type="submit" id="settings-save">保存设置</button>
@@ -164,7 +178,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">凭证录入与管理已开放；凭证建队、积分同步仍待 #2 接入。每个 QQ 只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">展示扫码或备用录入的活动凭证元数据（所有者为扫码账号，同时显示关联的群成员）。每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

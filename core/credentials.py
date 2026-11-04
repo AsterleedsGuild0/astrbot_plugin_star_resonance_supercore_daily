@@ -48,18 +48,19 @@ _MESSAGES = {
     "authorization": "登录授权校验失败，请重新登录。",
     "exchange": "活动凭证兑换失败，请重新登录。",
     "activity": "活动凭证无效或业务校验失败，请重新提交。",
-    "identity": "身份核对失败，请确认所有者、扫码账号和小队本人一致。",
+    "identity": "扫码登录的账号不在活动小队内",
 }
 _REASONS = {
-    "expired": "二维码已过期，请重新发送“登录”。",
+    "expired": "二维码已过期，可回复「刷新二维码」重新生成，或重新发送「超核 登录」。",
     "fallback": "登录暂时不可用，请重试或改用管理面板录入凭证。",
     "storage": "凭证存储不可用，请联系管理员检查加密文件与密钥。",
     "headers": "请提供完整且有效的四项活动请求头。",
-    "no_team": "凭证所属账号尚无小队，无法保存凭证。",
-    "missing_self": "小队中未找到凭证所属的本人项，无法保存凭证。",
-    "multiple_self": "小队中存在多个本人项，无法核对身份。",
-    "malformed_identity": "小队或身份字段格式异常，无法核对身份。",
-    "mismatch": "凭证本人、扫码账号或所有者不一致，无法保存凭证。",
+    "no_team": "扫码登录的账号不在活动小队内",
+    "missing_self": "扫码登录的账号不在活动小队内",
+    "multiple_self": "扫码登录的账号不在活动小队内",
+    "malformed_identity": "扫码登录的账号不在活动小队内",
+    "mismatch": "扫码登录的账号不在活动小队内",
+    "mapped_other": "该游戏账号已对应其他群成员",
 }
 
 
@@ -237,6 +238,9 @@ class CredentialStore:
                     if "revision" not in record:
                         record["revision"] = uuid.uuid4().hex
                         migrated = True
+                    if "initiator_qq" not in record:
+                        record["initiator_qq"] = owner
+                        migrated = True
                 self._records = records
                 if migrated:
                     self._persist(records)
@@ -264,12 +268,16 @@ class CredentialStore:
             "last_used_at",
             "invalid",
         }
+        optional = {"revision", "initiator_qq"}
         if (
             not _qq(owner)
             or not isinstance(record, dict)
-            or set(record) not in (fields, fields | {"revision"})
+            or not fields.issubset(set(record))
+            or not set(record).issubset(fields | optional)
             or record["owner_qq"] != owner
         ):
+            raise CredentialError("identity")
+        if "initiator_qq" in record and not _qq(record["initiator_qq"]):
             raise CredentialError("identity")
         if "revision" in record and (
             not isinstance(record["revision"], str)
@@ -330,9 +338,11 @@ class CredentialStore:
         consent_at: str,
         team_id=None,
         team_name=None,
+        initiator_qq: str | None = None,
     ) -> None:
         record = {
             "owner_qq": owner_qq,
+            "initiator_qq": owner_qq if initiator_qq is None else initiator_qq,
             "headers": _headers(headers),
             "verified": verified,
             "consent_at": consent_at,
@@ -344,16 +354,30 @@ class CredentialStore:
         }
         self._validate_record(owner_qq, record)
         records = dict(self._records)
+        for existing_owner, existing in list(records.items()):
+            if (
+                existing_owner != owner_qq
+                and existing.get("initiator_qq", existing_owner)
+                == record["initiator_qq"]
+                and existing.get("initiator_qq") != existing_owner
+            ):
+                del records[existing_owner]
         records[owner_qq] = record
         self._persist(records)
 
     def delete(self, owner_qq: str) -> bool:
         if not _qq(owner_qq):
             raise CredentialError("identity")
-        if owner_qq not in self._records:
+        removed = [
+            key
+            for key, record in self._records.items()
+            if key == owner_qq or record.get("initiator_qq") == owner_qq
+        ]
+        if not removed:
             return False
         records = dict(self._records)
-        del records[owner_qq]
+        for key in removed:
+            del records[key]
         self._persist(records)
         return True
 
@@ -368,7 +392,8 @@ class CredentialStore:
         ]
 
     def get(self, owner_qq: str) -> dict | None:
-        return copy.deepcopy(self._records.get(owner_qq))
+        record = self._records.get(owner_qq)
+        return copy.deepcopy(record) if record else None
 
     def usable(self, owner_qq: str) -> dict | None:
         """Only the verified owner identity can authorize activity reads."""
@@ -376,6 +401,23 @@ class CredentialStore:
         if not record or not record["verified"] or record["invalid"]:
             return None
         return record
+
+    def usable_for_initiator(self, initiator_qq: str) -> dict | None:
+        """Find a usable verified credential belonging to or initiated by initiator_qq."""
+        direct = self.usable(initiator_qq)
+        if direct is not None:
+            return direct
+        matches = [
+            copy.deepcopy(record)
+            for record in self._records.values()
+            if record.get("initiator_qq") == initiator_qq
+            and record.get("verified")
+            and not record.get("invalid")
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda item: item.get("last_used_at", ""))
+        return matches[-1]
 
     def mark_invalid(
         self, owner_qq: str, *, expected_headers: dict | None = None
@@ -454,10 +496,14 @@ def _verify_payload(
         raise CredentialError("identity", "missing_self")
     if len(selves) > 1:
         raise CredentialError("identity", "multiple_self")
-    uid = selves[0]["uid"]
+    self_mate = selves[0]
+    uid = self_mate["uid"]
     verified = False
     if _qq(uid):
-        if uid != owner_qq or scanned_qq is not None and uid != scanned_qq:
+        if scanned_qq is not None:
+            if uid != scanned_qq or (owner_qq and uid != owner_qq):
+                raise CredentialError("identity", "mismatch")
+        elif uid != owner_qq:
             raise CredentialError("identity", "mismatch")
         verified = True
     elif (
@@ -470,28 +516,51 @@ def _verify_payload(
     team_id, team_name = team.get("team_id"), team.get("team_name")
     if not _team_id(team_id) or not isinstance(team_name, str) or len(team_name) > 512:
         raise CredentialError("identity", "malformed_identity")
+    self_name = self_mate.get("name")
+    if self_name is not None and (
+        not isinstance(self_name, str) or len(self_name) > 512
+    ):
+        raise CredentialError("identity", "malformed_identity")
+    self_member_id = self_mate.get("Member_id")
+    if self_member_id is not None and not _team_id(self_member_id):
+        raise CredentialError("identity", "malformed_identity")
     # Remote display metadata must not echo credentials into dashboard responses.
     if any(
         secret in str(value)
-        for value in (team_id, team_name)
+        for value in (team_id, team_name, self_name, self_member_id)
+        if value is not None
         for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
     ):
         raise CredentialError("identity", "malformed_identity")
-    return {"verified": verified, "team_id": team_id, "team_name": team_name}
+    result = {"verified": verified, "team_id": team_id, "team_name": team_name}
+    if scanned_qq is not None and not owner_qq:
+        result["owner_qq"] = uid
+        if self_name:
+            result["self_name"] = self_name.strip()
+        if self_member_id is not None:
+            result["self_member_id"] = str(self_member_id)
+    elif scanned_qq is not None and self_name:
+        result["self_name"] = self_name.strip()
+    return result
 
 
 async def verify_owner(
-    headers: dict, owner_qq: str, *, scanned_qq: str | None = None, client=None
+    headers: dict,
+    owner_qq: str | None = None,
+    *,
+    scanned_qq: str | None = None,
+    client=None,
 ) -> dict:
     headers = _headers(headers)
-    if not _qq(owner_qq) or scanned_qq is not None and not _qq(scanned_qq):
+    if scanned_qq is not None:
+        if not _qq(scanned_qq) or (owner_qq is not None and not _qq(owner_qq)):
+            raise CredentialError("identity", "malformed_identity")
+        if owner_qq is not None and scanned_qq != owner_qq:
+            raise CredentialError("identity", "mismatch")
+    elif not _qq(owner_qq):
         raise CredentialError("identity", "malformed_identity")
-    if scanned_qq is not None and scanned_qq != owner_qq:
-        raise CredentialError("identity", "mismatch")
     payload = await request_activity(headers, 522109, client=client)
-    return _verify_payload(payload, owner_qq, scanned_qq, headers)
-
-
+    return _verify_payload(payload, owner_qq or "", scanned_qq, headers)
 async def request_activity(headers: dict, flow_id: int, *, client=None) -> object:
     """Use only the three read-only business flows; never forward server errors."""
     if flow_id not in (522109, 522121, 521971):

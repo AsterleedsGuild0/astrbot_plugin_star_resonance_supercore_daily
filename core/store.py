@@ -28,8 +28,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "flow_team_points": 522121,
     "flow_quota": 521971,
     "card_theme": "light",
+    "private_login_enabled": True,
+    "group_login_enabled": True,
 }
-
 CARD_THEMES = ("light", "dark")
 
 MAX_TEAM_MEMBERS = 5
@@ -166,8 +167,10 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
 
     if merged.get("card_theme") not in CARD_THEMES:
         raise SettingsError("群卡片配色只能是 light 或 dark")
+    for key in ("private_login_enabled", "group_login_enabled"):
+        if type(merged.get(key)) is not bool:
+            raise SettingsError(f"{key} 必须是布尔值")
     return merged
-
 
 class Store:
     def __init__(self, data_dir: str | Path, clock: Callable[[], datetime] = timeutil.now):
@@ -331,6 +334,7 @@ class Store:
         points: int = 0,
         activity: dict[str, Any] | None = None,
         group_members: list[dict[str, Any]] | None = None,
+        initial_mappings: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._locked():
             if self.team_with_member(registrant):
@@ -354,7 +358,13 @@ class Store:
                 "created_at": now_dt.isoformat(timespec="seconds"),
             }
             if activity is not None:
-                team = self._activity_team(team_id, team, activity, group_members or [])
+                team = self._activity_team(
+                    team_id,
+                    team,
+                    activity,
+                    group_members or [],
+                    initial_mappings=initial_mappings,
+                )
                 if registrant not in team["members"]:
                     raise TeamError("建队人未对应到当前群成员，请稍后重试")
             self._replace_team(team_id, team)
@@ -379,6 +389,8 @@ class Store:
         current: dict[str, Any],
         snapshot: dict[str, Any],
         group_members: list[dict[str, Any]],
+        *,
+        initial_mappings: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         server_id = snapshot["server_team_id"]
         if current.get("server_team_id") not in (None, server_id):
@@ -429,6 +441,18 @@ class Store:
             ):
                 member.update(reminder_qq=qq, mapping_source="manual")
                 used.add(qq)
+        if initial_mappings:
+            for member_id in team["activity_order"]:
+                member = members[member_id]
+                target = initial_mappings.get(member["uid"])
+                if (
+                    member["reminder_qq"] is None
+                    and target
+                    and target in present
+                    and available(target)
+                ):
+                    member.update(reminder_qq=target, mapping_source="manual")
+                    used.add(target)
         opted_out = set(team.get("opted_out", []))
         team["members"] = [
             members[member_id]["reminder_qq"]
@@ -466,12 +490,20 @@ class Store:
         team_id: str,
         snapshot: dict[str, Any],
         group_members: list[dict[str, Any]],
+        *,
+        initial_mappings: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._locked():
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
-            team = self._activity_team(team_id, current, snapshot, group_members)
+            team = self._activity_team(
+                team_id,
+                current,
+                snapshot,
+                group_members,
+                initial_mappings=initial_mappings,
+            )
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 

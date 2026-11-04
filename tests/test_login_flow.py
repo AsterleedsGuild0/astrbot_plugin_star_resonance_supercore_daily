@@ -41,7 +41,7 @@ def test_login_gates_are_completely_silent(tmp_path, case):
     elif case == "outsider":
         event = private(owner=OTHER)
     elif case == "group":
-        event = FakeEvent(sender=OWNER, text="超核 登录")
+        event = FakeEvent(sender=OWNER, group_id="999999", text="超核 登录")
     else:
 
         async def fail(*args, **kwargs):
@@ -535,9 +535,13 @@ def test_real_protocol_through_private_handler(tmp_path, monkeypatch, failure):
             str(item.payload) for item in consent.sent if item.payload[0] == "plain"
         ]
         listed = await plugin.panel_credentials()
-        # Owner QQ is intentionally exposed only in authenticated credential metadata.
+        # Owner and initiator QQ are intentionally exposed only in authenticated credential metadata.
         listed[1]["credentials"] = [
-            {key: value for key, value in row.items() if key != "owner_qq"}
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"owner_qq", "initiator_qq"}
+            }
             for row in listed[1]["credentials"]
         ]
         public.extend([json.dumps(listed), *captured])
@@ -557,3 +561,438 @@ def test_real_protocol_through_private_handler(tmp_path, monkeypatch, failure):
         assert not context.sent
 
     asyncio.run(scenario_run())
+
+
+# ---------------------------------------------------------------- Issue #9 验收测试
+
+
+@pytest.mark.parametrize(
+    "private_on,group_on",
+    [(True, True), (True, False), (False, True), (False, False)],
+)
+def test_issue9_ac1_login_mode_switches_and_defaults(tmp_path, private_on, group_on):
+    module, plugin, _, bot = setup(tmp_path)
+    bot.members = [
+        {"user_id": OWNER, "card": "虚构大号"},
+        {"user_id": OTHER, "card": "虚构群友"},
+        {"user_id": "42", "card": "虚构机器人"},
+    ]
+    defaults = plugin.store.settings_snapshot()
+    assert defaults["private_login_enabled"] is True
+    assert defaults["group_login_enabled"] is True
+    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    plugin.store.update_settings(
+        {"private_login_enabled": private_on, "group_login_enabled": group_on}
+    )
+
+    async def scenario():
+        # 1) 私聊超核登录
+        priv_event = private("超核 登录", owner=OWNER)
+        priv_res = await collect(plugin.cmd_login(priv_event))
+        assert len(priv_res) == 1
+        if private_on:
+            assert OWNER in plugin._login_sessions
+            await plugin._cancel_login(OWNER)
+        else:
+            assert OWNER not in plugin._login_sessions
+            text = priv_res[0].payload[1]
+            assert "私聊" in text and "未开启" in text
+            assert ("在已绑定的群里发送" in text) is group_on
+            assert "管理页面" in text
+
+        # 2) 群聊超核登录
+        grp_event = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        grp_res = await collect(plugin.cmd_login(grp_event))
+        if group_on:
+            assert OWNER in plugin._login_sessions
+            assert len(grp_event.sent) == 1
+            await plugin._cancel_login(OWNER)
+        else:
+            assert OWNER not in plugin._login_sessions
+            assert len(grp_res) == 1
+            text = grp_res[0].payload[1]
+            assert "群聊" in text and "未开启" in text
+            assert ("请私聊 Bot 发送" in text) is private_on
+            assert "管理页面" in text
+
+    asyncio.run(scenario())
+
+
+def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, bot = setup(tmp_path)
+    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    bot.members = [
+        {"user_id": OWNER, "card": "虚构大号"},
+        {"user_id": OTHER, "card": "虚构群友"},
+        {"user_id": "42", "card": "虚构机器人"},
+    ]
+    sent_group_msgs = []
+    original_call = bot.call_action
+
+    async def call_action(action, **kwargs):
+        if action == "send_group_msg":
+            msg_id = str(7000 + len(sent_group_msgs) + 1)
+            sent_group_msgs.append((msg_id, kwargs))
+            return {"message_id": int(msg_id)}
+        return await original_call(action, **kwargs)
+
+    bot.call_action = call_action
+
+    qr_instances = []
+
+    class ControllableQR:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+            self.closed = False
+            self.idx = len(qr_instances) + 1
+            qr_instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            return False
+
+        async def start(self):
+            self.started.set()
+            return f"FAKE_QR_PNG_{self.idx}".encode()
+
+        async def finish(self, owner):
+            await self.gate.wait()
+            return {
+                "T-OPENID": "FAKE_OPENID",
+                "T-ACCESS-TOKEN": "FAKE_TOKEN",
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            }, {"verified": True, "team_id": 123, "team_name": "虚构测试队"}
+
+    monkeypatch.setattr(module, "QRLogin", ControllableQR)
+
+    def group_reply(sender, text, reply_id=None):
+        msg = []
+        if reply_id is not None:
+            rp = module.Comp.Reply(sender_id="42", message_str="")
+            rp.id = reply_id
+            msg.append(rp)
+        return FakeEvent(sender=sender, group_id="123456", text=text, message=msg)
+
+    async def scenario():
+        # 发起群聊登录
+        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        await collect(plugin.cmd_login(start_ev))
+        assert OWNER in plugin._login_sessions
+        assert len(sent_group_msgs) == 1
+        notice_msg_id, notice_payload = sent_group_msgs[0]
+        assert notice_payload["message"][0] == {"type": "at", "data": {"qq": OWNER}}
+
+        # 同一 QQ 不能同时再开群聊或私聊会话
+        dup_priv = await collect(plugin.cmd_login(private("超核 登录", owner=OWNER)))
+        assert "已有进行中的登录" in dup_priv[0].payload[1]
+        dup_grp = await collect(
+            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核 登录"))
+        )
+        assert "已有进行中的登录" in dup_grp[0].payload[1]
+
+        # 未引用 Bot 消息的“同意”不处理
+        unquoted = group_reply(OWNER, "同意", reply_id=None)
+        await collect(plugin.credential_message(unquoted))
+        assert not unquoted.stopped
+        assert not qr_instances
+
+        # 引用非本次会话消息 ID 的“同意”不处理
+        wrong_quote = group_reply(OWNER, "同意", reply_id="999999")
+        await collect(plugin.credential_message(wrong_quote))
+        assert not wrong_quote.stopped
+        assert not qr_instances
+
+        # 其他群友引用本次会话消息回复“同意”不处理
+        other_quote = group_reply(OTHER, "同意", reply_id=notice_msg_id)
+        await collect(plugin.credential_message(other_quote))
+        assert not other_quote.stopped
+        assert not qr_instances
+
+        # 发起人引用本次会话说明消息回复“同意” -> 发出二维码并提示“请用加入活动时使用的 QQ 扫码”
+        valid_agree = group_reply(OWNER, "同意", reply_id=notice_msg_id)
+        assert module.CredentialMessageFilter().filter(valid_agree, None)
+        await collect(plugin.credential_message(valid_agree))
+        assert valid_agree.stopped
+        while not qr_instances:
+            await asyncio.sleep(0.01)
+        await qr_instances[0].started.wait()
+        qr1_msg_id, qr1_payload = sent_group_msgs[1]
+        assert qr1_payload["message"][0] == {"type": "at", "data": {"qq": OWNER}}
+        qr1_texts = "".join(
+            seg["data"]["text"]
+            for seg in qr1_payload["message"]
+            if seg["type"] == "text"
+        )
+        assert "请用加入活动时使用的 QQ 扫码" in qr1_texts
+
+        # 发起人引用二维码消息回复“刷新二维码” -> 作废旧二维码并生成新二维码
+        refresh_ev = group_reply(OWNER, "刷新二维码", reply_id=qr1_msg_id)
+        assert module.CredentialMessageFilter().filter(refresh_ev, None)
+        await collect(plugin.credential_message(refresh_ev))
+        assert refresh_ev.stopped
+        while len(qr_instances) < 2:
+            await asyncio.sleep(0.01)
+        await qr_instances[1].started.wait()
+        assert qr_instances[0].closed is True
+        assert len(sent_group_msgs) == 3
+        qr2_msg_id, _ = sent_group_msgs[2]
+
+        # 发起人引用新二维码回复“放弃登录” -> 结束会话
+        cancel_ev = group_reply(OWNER, "放弃登录", reply_id=qr2_msg_id)
+        assert module.CredentialMessageFilter().filter(cancel_ev, None)
+        await collect(plugin.credential_message(cancel_ev))
+        assert cancel_ev.stopped
+        assert OWNER not in plugin._login_sessions
+        assert qr_instances[1].closed is True
+        assert len(sent_group_msgs) == 4
+        assert "放弃" in "".join(
+            seg["data"]["text"]
+            for seg in sent_group_msgs[3][1]["message"]
+            if seg["type"] == "text"
+        )
+
+        # 10 分钟超时结束会话并提示
+        await collect(
+            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核 登录"))
+        )
+        session = plugin._login_sessions[OWNER]
+        session["expiry"]._callback(*session["expiry"]._args)
+        await asyncio.sleep(0.01)
+        assert OWNER not in plugin._login_sessions
+        assert "超时" in "".join(
+            seg["data"]["text"]
+            for seg in sent_group_msgs[-1][1]["message"]
+            if seg["type"] == "text"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_issue9_ac3_identity_verification_and_alt_account_mapping(
+    tmp_path, monkeypatch
+):
+    from test_plugin_smoke import LINK
+    from test_server_team_flow import ActivityHTTP
+
+    module, plugin, context, bot = setup(tmp_path)
+    ALT_QQ = "990000099"
+    CAPTAIN = "990000002"
+    CROSS = "990000003"
+    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    bot.members = [
+        {"user_id": "42", "card": "虚构机器人"},
+        {"user_id": OWNER, "card": "虚构大号"},
+        {"user_id": CAPTAIN, "card": "虚构队长"},
+        {"user_id": CROSS, "card": "虚构群友"},
+    ]
+    http = ActivityHTTP()
+    plugin.activity = module.ActivityService(
+        plugin.store, plugin.credentials, client=http, clock=module.timeutil.now
+    )
+
+    def run_scan_with_metadata(initiator, metadata_or_exc):
+        class StubQR:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def start(self):
+                return b"FAKE_QR_BYTES"
+
+            async def finish(self, owner):
+                if isinstance(metadata_or_exc, Exception):
+                    raise metadata_or_exc
+                return {
+                    "T-OPENID": "fictional-openid-"
+                    + metadata_or_exc.get("owner_qq", initiator),
+                    "T-ACCESS-TOKEN": "fictional-token-"
+                    + metadata_or_exc.get("owner_qq", initiator),
+                    "T-APPID": "101813972",
+                    "T-ACCOUNT-TYPE": "qc",
+                }, dict(metadata_or_exc)
+
+        monkeypatch.setattr(module, "QRLogin", StubQR)
+
+        async def _exec():
+            await collect(plugin.cmd_login(private("超核 登录", owner=initiator)))
+            ev = private("同意", owner=initiator)
+            await collect(plugin.credential_message(ev))
+            await plugin._login_sessions[initiator]["task"]
+            return ev
+
+        return asyncio.run(_exec())
+
+    # 1) 扫码账号无活动小队或无唯一本人项 -> 丢弃并回复“扫码登录的账号不在活动小队内”
+    for reason in ("no_team", "missing_self", "multiple_self"):
+        ev = run_scan_with_metadata(
+            OWNER, module.CredentialError("identity", reason)
+        )
+        assert not plugin.credentials.rows()
+        assert "扫码登录的账号不在活动小队内" in ev.sent[-1].payload[1]
+
+    # 2) 未登记队伍时小号扫码 -> 接受并记录 initiator_qq，随后发起人可用其建队并完成对应
+    ev = run_scan_with_metadata(
+        OWNER,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    saved = plugin.credentials.get(ALT_QQ)
+    assert saved is not None
+    assert saved["owner_qq"] == ALT_QQ
+    assert saved["initiator_qq"] == OWNER
+    # OWNER 在群里发送 建队（OWNER 自身不在 522109 的 uid 中，由 ALT_QQ 对应到 OWNER）
+    bot.members = [
+        {"user_id": "42", "card": "虚构机器人"},
+        {"user_id": CAPTAIN, "card": "虚构队长"},
+        {"user_id": CROSS, "card": "虚构群友"},
+    ]
+    # 先让 ActivityHTTP 返回不含 OWNER 自身 uid、但含 ALT_QQ 的小队列表
+    OUTSIDER_GAME = "990000088"
+    original_post = http.post
+
+    def alt_only_post(url, **kwargs):
+        resp = original_post(url, **kwargs)
+        if int(kwargs["json"]["flow_id"]) == 522109:
+            data = json.loads(resp.payload["data"])
+            for mate in data["data"]["team_mates"]:
+                if mate["uid"] == OWNER:
+                    mate["uid"] = OUTSIDER_GAME
+            resp.payload["data"] = json.dumps(data)
+        return resp
+
+    http.post = alt_only_post
+    bot.members.append({"user_id": OWNER, "card": "虚构大号"})
+    create_res = asyncio.run(
+        collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK))
+    )
+    assert "已绑定活动服务器小队" in create_res[0].payload[1]
+    team = plugin.store.teams()[0]
+    assert team["activity_members"]["33"]["uid"] == ALT_QQ
+    assert team["activity_members"]["33"]["reminder_qq"] == OWNER
+    assert OWNER in team["members"]
+
+    # 3) 队伍已登记且已对应发起人 -> 接受
+    ev_same = run_scan_with_metadata(
+        OWNER,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    assert "凭证已加密保存" in ev_same.sent[-1].payload[1]
+
+    # 4) 队伍已登记但该游戏账号已对应其他群成员 -> 拒绝并丢弃凭证，回复“该游戏账号已对应其他群成员”
+    plugin.credentials.delete(ALT_QQ)
+    ev_conflict = run_scan_with_metadata(
+        CROSS,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    assert plugin.credentials.get(ALT_QQ) is None
+    assert "该游戏账号已对应其他群成员" in ev_conflict.sent[-1].payload[1]
+
+    # 5) 队伍已登记且该队员尚未对应任何群成员 -> 接受并对应到发起人，回复“已将游戏账号 <活动昵称> 对应到你”
+    # 队员 11（uid=OUTSIDER_GAME，名称“示例松果”）在已登记小队中尚未对应任何群成员
+    ev_map = run_scan_with_metadata(
+        CROSS,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": OUTSIDER_GAME,
+            "self_name": "示例松果",
+            "self_member_id": "11",
+        },
+    )
+    assert "已将游戏账号 示例松果 对应到你" in ev_map.sent[-1].payload[1]
+    updated = plugin.store.get_team(team["team_id"])
+    assert updated["activity_members"]["11"]["reminder_qq"] == CROSS
+    assert CROSS in updated["members"]
+    assert plugin.credentials.get(OUTSIDER_GAME)["initiator_qq"] == CROSS
+
+def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypatch):
+    module, plugin, _, _ = setup(tmp_path)
+    instances = []
+
+    class PrivateControllableQR:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+            self.closed = False
+            instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            return False
+
+        async def start(self):
+            self.started.set()
+            return b"FAKE_PRIVATE_QR"
+
+        async def finish(self, owner):
+            await self.gate.wait()
+            return {}, {}
+
+    monkeypatch.setattr(module, "QRLogin", PrivateControllableQR)
+
+    async def scenario():
+        await collect(plugin.cmd_login(private("超核 登录", owner=OWNER)))
+        agree = private("同意", owner=OWNER)
+        await collect(plugin.credential_message(agree))
+        while not instances:
+            await asyncio.sleep(0.01)
+        await instances[0].started.wait()
+        qr_text = "".join(
+            comp.text
+            for comp in agree.sent[0].payload[1]
+            if isinstance(comp, module.Comp.Plain)
+        )
+        assert "请用加入活动时使用的 QQ 扫码" in qr_text
+
+        # 私聊不需要引用消息即可“刷新二维码”
+        refresh = private("刷新二维码", owner=OWNER)
+        assert module.CredentialMessageFilter().filter(refresh, None)
+        await collect(plugin.credential_message(refresh))
+        while len(instances) < 2:
+            await asyncio.sleep(0.01)
+        await instances[1].started.wait()
+        assert instances[0].closed is True
+        assert len(refresh.sent) == 1
+
+        # 私聊不需要引用消息即可“放弃登录”
+        cancel = private("放弃登录", owner=OWNER)
+        assert module.CredentialMessageFilter().filter(cancel, None)
+        await collect(plugin.credential_message(cancel))
+        assert OWNER not in plugin._login_sessions
+        assert instances[1].closed is True
+        assert "放弃" in cancel.sent[-1].payload[1]
+
+    asyncio.run(scenario())

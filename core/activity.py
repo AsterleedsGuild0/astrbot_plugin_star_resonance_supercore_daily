@@ -227,19 +227,43 @@ class ActivityService:
     def _credential(self, owner_qq: str) -> dict:
         record = self.credentials.usable(owner_qq)
         if record is None or record.get("team_id") is None:
+            record = self.credentials.usable_for_initiator(owner_qq)
+        if record is None or record.get("team_id") is None:
             raise ActivityError("no_credential")
         return record
 
     def _select(self, team: dict, owner_qq: str | None) -> dict:
         members = team.get("activity_members", {})
         if owner_qq is not None:
-            record = self._credential(owner_qq)
+            record = self.credentials.usable(owner_qq)
             if team.get("server_team_id") is not None:
+                if record is None or str(record.get("team_id")) != team["server_team_id"]:
+                    mapped_mate = next(
+                        (
+                            member
+                            for member in members.values()
+                            if member.get("reminder_qq") == owner_qq
+                            or member.get("uid") == owner_qq
+                        ),
+                        None,
+                    )
+                    record = (
+                        self.credentials.usable(mapped_mate["uid"])
+                        if mapped_mate
+                        else None
+                    )
+                if record is None or record.get("team_id") is None:
+                    raise ActivityError("no_credential")
                 if str(record["team_id"]) != team["server_team_id"] or not any(
-                    member["uid"] == owner_qq for member in members.values()
+                    member["uid"] == record["owner_qq"] for member in members.values()
                 ):
                     raise ActivityError("team_mismatch")
-            elif owner_qq not in team["members"]:
+                return record
+            record = self._credential(owner_qq)
+            if (
+                owner_qq not in team["members"]
+                and record.get("initiator_qq") not in team["members"]
+            ):
                 raise ActivityError("team_mismatch")
             return record
         if team.get("server_team_id") is not None:
@@ -251,10 +275,11 @@ class ActivityService:
         else:
             for qq in team["members"]:
                 record = self.credentials.usable(qq)
+                if record is None or record.get("team_id") is None:
+                    record = self.credentials.usable_for_initiator(qq)
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
-
     async def _query(
         self, record: dict, flow_id: int, team_id: str | None = None
     ) -> dict:
@@ -322,6 +347,11 @@ class ActivityService:
         snapshot = await self._snapshot(record)
         self._unique(snapshot)
         self._used(record)
+        initial_mappings = (
+            {record["owner_qq"]: registrant}
+            if record["owner_qq"] != registrant
+            else None
+        )
         try:
             return self.store.create_team(
                 umo=umo,
@@ -332,6 +362,7 @@ class ActivityService:
                 link=link,
                 activity=snapshot,
                 group_members=group_members,
+                initial_mappings=initial_mappings,
             )
         except OSError:
             raise ActivityError("storage") from None
@@ -359,7 +390,18 @@ class ActivityService:
                 snapshot = await self._snapshot(record, team_id)
                 self._unique(snapshot, team_id)
                 self._used(record)
-                result = self.store.bind_activity(team_id, snapshot, group_members)
+                initiator = record.get("initiator_qq")
+                initial_mappings = (
+                    {record["owner_qq"]: initiator}
+                    if initiator and initiator != record["owner_qq"]
+                    else None
+                )
+                result = self.store.bind_activity(
+                    team_id,
+                    snapshot,
+                    group_members,
+                    initial_mappings=initial_mappings,
+                )
             except ActivityError as error:
                 if attempts is not None:
                     attempts[key] = error.code
