@@ -165,10 +165,17 @@ def test_settings_validation(tmp_path):
     with pytest.raises(SettingsError):
         store.update_settings({"act_id": 0})
 
+    before = store.settings_snapshot()
+    with pytest.raises(SettingsError):
+        store.update_settings({"claim_times": ["10:00", "10:00"]})
+    assert store.settings_snapshot() == before
+    assert store.update_settings({"claim_times": []})["claim_times"] == []
     saved = store.update_settings(
-        {"reminder_times": ["09:30", "21:15"], "activity_url": "https://example.com/a"}
+        {"reminder_times": ["09:30", "21:15"], "claim_times": ["09:35", "21:20"],
+         "activity_url": "https://example.com/a"}
     )
     assert saved["reminder_times"] == ["09:30", "21:15"]
+    assert saved["claim_times"] == ["09:35", "21:20"]
     assert store.settings_snapshot()["activity_url"] == "https://example.com/a"
 
 

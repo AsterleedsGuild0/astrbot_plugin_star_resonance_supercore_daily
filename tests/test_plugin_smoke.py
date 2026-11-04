@@ -608,7 +608,9 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     metadata = (Path(__file__).resolve().parent.parent / "metadata.yaml").read_text(encoding="utf-8")
     assert f"version: {data['version']}" in metadata.splitlines()
     assert set(data["activity"]) == {"start", "end", "active", "days_left"}
-    assert set(data["schedule"]) == {"reminder_times", "next_reminder"}
+    assert set(data["schedule"]) == {
+        "reminder_times", "next_reminder", "claim_times", "next_claim"
+    }
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
         "platform_id": "aiocqhttp", "group_id": "123456", "enabled": True, "team_count": 1,
@@ -704,16 +706,20 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
         def start(self):
             calls.append((self.name, "start"))
 
-    plugin._scheduler = Scheduler("reminder")
-    plugin._congrats_scheduler = Scheduler("congrats")
+        async def restart(self):
+            await self.stop()
+            self.start()
+
+    plugin._scheduler = Scheduler("reminder, daily_claim, congrats")
     result = panel_call(module, plugin, "panel_save_settings", body={
-        "reminder_times": ["12:30"], "bindings": [],
+        "reminder_times": ["12:30"], "claim_times": ["12:35"], "bindings": [],
     })
     assert result[0] == "json"
     assert plugin.store.settings_snapshot()["reminder_times"] == ["12:30"]
+    assert plugin.store.settings_snapshot()["claim_times"] == ["12:35"]
     assert plugin.store.is_bound("aiocqhttp", "123456")
-    for name in ("reminder", "congrats"):
-        assert [action for scheduler, action in calls if scheduler == name] == ["stop", "start"]
+    assert calls == [("reminder, daily_claim, congrats", "stop"),
+                     ("reminder, daily_claim, congrats", "start")]
 
 
 @pytest.mark.parametrize("method,args", [

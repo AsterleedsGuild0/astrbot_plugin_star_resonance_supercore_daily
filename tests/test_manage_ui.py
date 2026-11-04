@@ -11,6 +11,17 @@ import pytest
     not shutil.which("node"),
     reason="Node.js is needed to exercise the shipped static UI",
 )
+def test_claim_time_controls_are_independent_and_submitted():
+    html = (Path(__file__).resolve().parents[1] / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "pages/manage/app.js").read_text(encoding="utf-8")
+    for element in ("claim-time-list", "claim-time-input", "claim-time-add"):
+        assert f'id="{element}"' in html
+    assert "claim_times: state.claimTimes" in source
+    assert "data-claim-time" in source
+    assert "state.claimTimes = [...settings.claim_times].sort()" in source
+    assert 'id="time-list"' in html and "reminder_times: state.times" in source
+
+
 def test_server_member_and_mapping_rendering():
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     script = r"""

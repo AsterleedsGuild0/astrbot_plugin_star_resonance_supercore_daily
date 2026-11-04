@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import stat
+import sys
 from datetime import datetime
 
 import pytest
@@ -27,6 +28,35 @@ HEADERS = {
     "T-ACCOUNT-TYPE": "qc",
 }
 CONSENT_AT = "2026-11-03T00:00:00+00:00"
+ROLE = {
+    "partition_name": "RmljdGlvbmFsQXJlYQ==",
+    "partition_id": 1001,
+    "role_name": "RmljdGlvbmFsUm9sZQ==",
+    "role_id": "317823",
+    "game_open_id": "FAKE_GAME_OPEN_ID",
+    "game_app_id": "1112123139",
+    "device": "android",
+    "area_id": 1001,
+    "plat_id": 1,
+    "flag": 0,
+}
+
+
+def member(**changes):
+    result = {
+        "partitionName": ROLE["partition_name"],
+        "partitionId": ROLE["partition_id"],
+        "roleName": ROLE["role_name"],
+        "roleId": ROLE["role_id"],
+        "gameOpenid": ROLE["game_open_id"],
+        "gameGopenid": ROLE["game_app_id"],
+        "areaId": ROLE["area_id"],
+        "platId": ROLE["plat_id"],
+        "name": "虚构昵称",
+        "avatar": "https://example.invalid/avatar.jpg",
+    }
+    result.update(changes)
+    return result
 
 
 def save(store, owner=OWNER, headers=None, **kwargs):
@@ -37,6 +67,9 @@ def save(store, owner=OWNER, headers=None, **kwargs):
         consent_at=CONSENT_AT,
         team_id=123,
         team_name="虚构测试队",
+        role=ROLE,
+        nickname="虚构昵称",
+        avatar="https://example.invalid/avatar.jpg",
         **kwargs,
     )
 
@@ -49,7 +82,10 @@ def team_payload(*, uid=OWNER, encoded=False):
             "exist": 1,
             "team_id": 123,
             "team_name": "虚构测试队",
-            "team_mates": [{"self": 0, "uid": OTHER}, {"self": 1, "uid": uid}],
+            "team_mates": [
+                {"self": 0, "uid": OTHER},
+                {"self": 1, "uid": uid, **member()},
+            ],
         },
     }
     return {"ret": 0, "data": json.dumps(business) if encoded else business}
@@ -102,7 +138,9 @@ def test_entire_record_encrypted_reopen_modes_and_no_logs(tmp_path, caplog):
         "credentials.enc",
     }
     for path in tmp_path.iterdir():
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        # Windows exposes only the read-only bit, not POSIX user/group ACLs.
+        if sys.platform != "win32":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
         content = path.read_bytes()
         for secret in (OWNER, TOKEN, OPENID, COOKIE, f"ptnick_{OWNER}", "虚构测试队"):
             assert secret.encode() not in content
@@ -272,7 +310,15 @@ def test_invalid_header_input_safe(text):
 @pytest.mark.parametrize("encoded", [False, True])
 def test_verification_uses_nested_business_and_only_522109(encoded):
     result, client = verify(team_payload(encoded=encoded), scanned=OWNER)
-    assert result == {"verified": True, "team_id": 123, "team_name": "虚构测试队"}
+    assert result == {
+        "verified": True,
+        "team_id": 123,
+        "team_name": "虚构测试队",
+        "role": ROLE,
+        "nickname": "虚构昵称",
+        "avatar": "https://example.invalid/avatar.jpg",
+        "self_name": "虚构昵称",
+    }
     assert len(client.calls) == 1
     url, kwargs = client.calls[0]
     assert url == "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
@@ -468,7 +514,10 @@ def test_store_rejects_symlink_files(tmp_path):
     external.write_bytes(Fernet.generate_key())
     directory = tmp_path / "store"
     directory.mkdir()
-    (directory / "credentials.key").symlink_to(external)
+    try:
+        (directory / "credentials.key").symlink_to(external)
+    except OSError as error:
+        pytest.skip(f"当前 Windows 会话没有创建符号链接的权限：{error}")
     with pytest.raises(CredentialError):
         CredentialStore(directory)
 
@@ -537,11 +586,109 @@ def test_legacy_encrypted_record_migrates_only_opaque_revision(tmp_path):
         assert secret.encode() not in restored.data_path.read_bytes()
 
 
+def test_legacy_record_without_role_migrates_and_refreshes_same_token(tmp_path):
+    store = CredentialStore(tmp_path)
+    save(store)
+    legacy = store.get(OWNER)
+    for field in ("role", "nickname", "avatar"):
+        legacy.pop(field)
+    cipher = Fernet(store.key_path.read_bytes())
+    store.data_path.write_bytes(cipher.encrypt(json.dumps({OWNER: legacy}).encode()))
+    restored = CredentialStore(tmp_path)
+    current = restored.get(OWNER)
+    assert current["role"] == {}
+    assert current["headers"] == legacy["headers"]
+    assert current["revision"] == legacy["revision"]
+    assert set(restored.rows()[0]).isdisjoint({"role", "nickname", "avatar", "headers"})
+    assert restored.update_identity(
+        OWNER, expected_headers=legacy["headers"], team_id=123,
+        team_name="虚构测试队", role=ROLE,
+        nickname="虚构昵称", avatar="https://example.invalid/avatar.jpg",
+    )
+    updated = restored.get(OWNER)
+    assert updated["role"] == ROLE and updated["headers"] == legacy["headers"]
+    assert updated["revision"] != legacy["revision"]
+
+
 def test_shared_activity_request_rejects_any_mutating_flow_before_http():
     from core.credentials import request_activity
 
-    for flow in (522113, 522114, 522115, 522116, 522106, 522108, 522112):
+    for flow in (522113, 522115, 522116, 522106, 522108, 522112, 521972):
         client = Client({})
         with pytest.raises(CredentialError):
             asyncio.run(request_activity(HEADERS, flow, client=client))
+        assert client.calls == []
+
+
+@pytest.mark.parametrize(
+    "changes,device,flag",
+    [({}, "android", 0), ({"platId": 0}, "ios", 0),
+     ({"device": "ios", "flag": 1}, "ios", 1)],
+)
+def test_role_fallbacks_are_canonical(changes, device, flag):
+    from core.credentials import role_from_member
+
+    role = role_from_member(member(**changes))
+    assert role == {**ROLE, "plat_id": changes.get("platId", 1),
+                    "device": device, "flag": flag}
+
+
+def test_role_conflict_and_missing_role_are_rejected():
+    from core.credentials import role_from_member
+
+    for changes in ({"role_id": ROLE["role_id"], "roleId": "different"},
+                    {"plat_id": 1, "platId": 0}, {"device": "windows"}):
+        with pytest.raises(CredentialError):
+            role_from_member(member(**changes))
+    incomplete = member()
+    incomplete.pop("gameOpenid")
+    with pytest.raises(CredentialError) as error:
+        role_from_member(incomplete)
+    assert error.value.reason == "missing_role"
+
+
+@pytest.mark.parametrize("flow", [521971, 522114])
+def test_personal_requests_use_full_role_and_profile(flow):
+    from core.credentials import request_activity
+
+    client = Client({"ret": 0, "data": {"ret": 0}})
+    asyncio.run(request_activity(
+        HEADERS, flow, client=client, role=ROLE,
+        nickname="虚构昵称", avatar="https://example.invalid/avatar.jpg",
+    ))
+    body = client.calls[0][1]["json"]
+    assert body["role"] == ROLE
+    data = json.loads(body["data"])
+    assert json.loads(data["user_attach"]) == {
+        "nickName": "虚构昵称",
+        "avatar": "https://example.invalid/avatar.jpg",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+    }
+    assert json.loads(data["c_frontend_context"]) == {
+        "via": "", "via_source": "" if flow == 522114 else "C31015"
+    }
+    assert data["ceiba_plat_id"] == "ios"
+
+
+def test_team_requests_keep_empty_role_and_attach():
+    from core.credentials import request_activity
+
+    for flow in (522109, 522121):
+        client = Client({"ret": 0, "data": {"ret": 0}})
+        asyncio.run(request_activity(HEADERS, flow, client=client))
+        body = client.calls[0][1]["json"]
+        data = json.loads(body["data"])
+        assert body["role"] == {}
+        assert data["user_attach"] == "{}"
+        assert json.loads(data["c_frontend_context"])["via_source"] == "C31015"
+
+
+def test_personal_flow_without_role_fails_before_http():
+    from core.credentials import request_activity
+
+    for flow in (521971, 522114):
+        client = Client({})
+        with pytest.raises(CredentialError) as error:
+            asyncio.run(request_activity(HEADERS, flow, client=client))
+        assert error.value.reason == "missing_role"
         assert client.calls == []

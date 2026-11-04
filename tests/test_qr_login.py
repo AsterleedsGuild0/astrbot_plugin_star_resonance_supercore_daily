@@ -82,7 +82,20 @@ def team_payload():
         "exist": 1,
         "team_id": "990000001",
         "team_name": "Fake team",
-        "team_mates": [{"self": 1, "uid": FAKE_QQ}],
+        "team_mates": [{
+            "self": 1,
+            "uid": FAKE_QQ,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317823",
+            "gameOpenid": "FAKE_GAME_OPEN_ID",
+            "gameGopenid": "1112123139",
+            "areaId": 1001,
+            "platId": 1,
+            "name": "虚构昵称",
+            "avatar": "https://example.invalid/avatar.jpg",
+        }],
     }
     return {"ret": 0, "data": json.dumps({"ret": 0, "status": 0, "data": team})}
 
@@ -309,6 +322,21 @@ def test_complete_protocol_serial_polling_and_exact_requests(monkeypatch, wrappe
         "verified": True,
         "team_id": "990000001",
         "team_name": "Fake team",
+        "role": {
+            "partition_name": "RmljdGlvbmFsQXJlYQ==",
+            "partition_id": 1001,
+            "role_name": "RmljdGlvbmFsUm9sZQ==",
+            "role_id": "317823",
+            "game_open_id": "FAKE_GAME_OPEN_ID",
+            "game_app_id": "1112123139",
+            "device": "android",
+            "area_id": 1001,
+            "plat_id": 1,
+            "flag": 0,
+        },
+        "nickname": "虚构昵称",
+        "avatar": "https://example.invalid/avatar.jpg",
+        "self_name": "虚构昵称",
     }
     assert scenario.sleeps == [3, 3, 3]
     stages = [request[0] for request in scenario.requests]

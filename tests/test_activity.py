@@ -29,6 +29,18 @@ HEADERS = {
     "T-ACCESS-TOKEN": TOKEN,
     "T-ACCOUNT-TYPE": "qc",
 }
+ROLE = {
+    "partition_name": "RmljdGlvbmFsQXJlYQ==",
+    "partition_id": 1001,
+    "role_name": "SYNTHETIC_ROLE_NOT_FOR_PERSISTENCE",
+    "role_id": "317823",
+    "game_open_id": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
+    "game_app_id": "1112123139",
+    "device": "android",
+    "area_id": 1001,
+    "plat_id": 1,
+    "flag": 0,
+}
 GROUP = [
     {"user_id": int(qq), "card": "虚构群成员"}
     for qq in (OWNER, CAPTAIN, REMINDER_ALT, REMINDER_WX, SPARE)
@@ -71,8 +83,15 @@ def mates(owner=OWNER):
         item["avatar"] = (
             f"https://thirdqq.qlogo.cn/sample/{item['Member_id']}?discard=synthetic#fragment"
         )
-        item["gameOpenid"] = "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE"
-        item["roleName"] = "SYNTHETIC_ROLE_NOT_FOR_PERSISTENCE"
+        item["gameOpenid"] = ROLE["game_open_id"]
+        item["gameGopenid"] = ROLE["game_app_id"]
+        item["roleName"] = ROLE["role_name"]
+        item["roleId"] = ROLE["role_id"]
+        item["partitionName"] = ROLE["partition_name"]
+        item["partitionId"] = ROLE["partition_id"]
+        item["areaId"] = ROLE["area_id"]
+        item["platId"] = ROLE["plat_id"]
+        item["device"] = ROLE["device"]
     return items
 
 
@@ -104,7 +123,7 @@ def points(values="2,8,5,3", total=18, *, encoded=True):
 
 
 def quota(remain=1, *, rewards=None):
-    holds = {"522113": {"remain": remain, "total": 1}}
+    holds = {"522113": {"remain": remain, "total": 1}, "522114": {"remain": 1}}
     holds.update(rewards or {})
     return envelope({"ret": 0, "holdList": holds})
 
@@ -169,6 +188,9 @@ class Harness:
             consent_at=CONSENT_AT,
             team_id=server_id,
             team_name="虚构服务器小队",
+            role=ROLE,
+            nickname="虚构昵称",
+            avatar="https://example.invalid/avatar.jpg",
         )
 
     async def create(self, *, owner=OWNER, members=None, group=None):
@@ -246,7 +268,7 @@ def test_create_decodes_nested_string_and_maps_points_before_display_sort(harnes
         "?" not in member["avatar"] and "#" not in member["avatar"]
         for member in members.values()
     )
-    persisted = harness.store.state_path.read_text()
+    persisted = harness.store.state_path.read_text(encoding="utf-8")
     assert (
         "SYNTHETIC_GAME_OPENID" not in persisted and "SYNTHETIC_ROLE" not in persisted
     )
@@ -259,6 +281,187 @@ def test_create_decodes_nested_string_and_maps_points_before_display_sort(harnes
         "522109",
         "522121",
     ]
+
+
+def test_claim_daily_success_refreshes_identity_and_confirms_quota(harness):
+    async def run():
+        team = await harness.create()
+        harness.credentials.save(
+            OWNER,
+            {**HEADERS, "T-OPENID": OPENID + OWNER},
+            verified=True,
+            consent_at=CONSENT_AT,
+            team_id=SERVER_ID,
+            team_name="虚构服务器小队",
+        )
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1, "giftQualified": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}}),
+        ])
+        results = await harness.service.claim_daily(team["team_id"])
+        assert [row["status"] for row in results] == [
+            "no_credential", "no_credential", "claimed", "no_credential"
+        ]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls[2:]]
+        assert flows == [522109, 521971, 522114, 521971]
+        claim = harness.client.calls[4][1]["json"]
+        assert claim["role"] == ROLE
+        data = json.loads(claim["data"])
+        assert json.loads(data["user_attach"]) == {
+            "nickName": "虚构霜叶",
+            "avatar": mates()[2]["avatar"],
+            "avatarUrl": mates()[2]["avatar"],
+        }
+        assert json.loads(data["c_frontend_context"])["via_source"] == ""
+        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"] == "done"
+        claims = harness.store.day_record(team["team_id"])["claims"]
+        assert claims["403"]["status"] == "claimed"
+        assert {row["member_id"] for row in results} == set(claims)
+        assert all(claims[member]["status"] == "no_credential" for member in ("401", "402", "404"))
+        persisted = harness.store.state_path.read_text(encoding="utf-8")
+        assert ROLE["game_open_id"] not in persisted and ROLE["role_name"] not in persisted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "payload,status,requery",
+    [
+        (envelope({"ret": 40006}), "already", True),
+        (envelope({"ret": 42001}), "ineligible", False),
+        (envelope({"ret": 300011}), "no_role", False),
+        (envelope({"ret": 0}), "unconfirmed", True),
+        ({"ret": 7001, "data": {}}, "invalid_credential", False),
+        (OSError("synthetic network"), "failed", False),
+        (envelope({"ret": 999999, "msg": TOKEN}), "failed", False),
+    ],
+)
+def test_claim_daily_result_handling(harness, payload, status, requery):
+    async def run():
+        team = await harness.create()
+        responses = [info(), quota(rewards={"522114": {"remain": 1}}), payload]
+        if requery:
+            responses.append(
+                quota(rewards={"522114": {"remain": 0 if status == "already" else 1}})
+            )
+        harness.client.responses.extend(responses)
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == status
+        assert TOKEN not in str(result)
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls[2:]] == [
+            522109, 521971, 522114, *([521971] if requery else [])
+        ]
+        if status == "invalid_credential":
+            assert harness.credentials.usable(OWNER) is None
+
+    asyncio.run(run())
+
+
+def test_claim_daily_success_but_quota_still_pending_is_unconfirmed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(), quota(rewards={"522114": {"remain": 1}}), envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 1}}),
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "unconfirmed"
+        assert result["checkin"] == "pending"
+
+    asyncio.run(run())
+
+
+def test_claim_daily_success_but_confirmation_fails_is_not_reported_as_claimed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(), quota(rewards={"522114": {"remain": 1}}), envelope({"ret": 0}),
+            OSError("synthetic confirmation timeout"),
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "failed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("daily", [{}, {"remain": "invalid"}, {"remain": -1}, {"remain": True}])
+def test_claim_daily_unknown_quota_does_not_call_mutating_flow(harness, daily):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(), quota(rewards={"522114": daily})
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "failed"
+        assert result["checkin"] == "unknown"
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls[2:]] == [
+            522109, 521971
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("qualified", [0, "0", False])
+def test_claim_daily_explicitly_unqualified_does_not_call_mutating_flow(harness, qualified):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(), quota(rewards={"522114": {"remain": 1, "giftQualified": qualified}})
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "not_logged_in"
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls[2:]] == [
+            522109, 521971
+        ]
+
+    asyncio.run(run())
+
+
+def test_claim_daily_missing_role_and_existing_claim_do_not_call_522114(harness):
+    async def run():
+        team = await harness.create()
+        missing_role = mates()
+        for field in ("gameOpenid", "roleId", "partitionId"):
+            missing_role[2].pop(field)
+        harness.client.responses.append(info(members=missing_role))
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "no_role"
+        harness.client.responses.extend([
+            info(), quota(rewards={"522114": {"remain": 0}})
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "already"
+        assert all(request["json"]["flow_id"] != 522114 for _, request in harness.client.calls)
+
+    asyncio.run(run())
+
+
+def test_claim_daily_two_accounts_never_share_role_or_profile(harness):
+    async def run():
+        team = await harness.create()
+        harness.save(CAPTAIN)
+        for owner in (CAPTAIN, OWNER):
+            harness.client.responses.extend([
+                info(owner),
+                quota(rewards={"522114": {"remain": 1}}),
+                envelope({"ret": 0}),
+                quota(rewards={"522114": {"remain": 0}}),
+            ])
+        results = await harness.service.claim_daily(team["team_id"])
+        assert [row["status"] for row in results] == [
+            "no_credential", "claimed", "claimed", "no_credential"
+        ]
+        for owner, name in ((CAPTAIN, "虚构晨光"), (OWNER, "虚构霜叶")):
+            calls = [request for _, request in harness.client.calls
+                     if request["json"]["flow_id"] == 522114
+                     and request["headers"]["T-OPENID"] == OPENID + owner]
+            assert len(calls) == 1
+            assert calls[0]["json"]["role"] == ROLE
+            assert json.loads(json.loads(calls[0]["json"]["data"])["user_attach"])["nickName"] == name
+
+    asyncio.run(run())
 
 
 def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
@@ -811,7 +1014,7 @@ def test_failed_or_missing_personal_quota_is_unknown_not_inferred(
         result = await harness.service.refresh_gifts(team["team_id"])
         assert result["gift_states"]["403"]["status"] == "unknown"
         assert result["gift_states"]["402"]["status"] == "unknown"
-        assert TOKEN not in harness.store.state_path.read_text()
+        assert TOKEN not in harness.store.state_path.read_text(encoding="utf-8")
         assert TOKEN not in caplog.text
         assert result["gift_states"]["403"]["checkin"] == "unknown"
 

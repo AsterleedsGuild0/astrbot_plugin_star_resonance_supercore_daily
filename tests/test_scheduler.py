@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from core import timeutil
-from core.scheduler import ReminderScheduler
+from core.scheduler import ReminderScheduler, ScheduledTask, TaskScheduler
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -189,6 +189,35 @@ def test_next_time_failure_backs_off_and_reschedules():
             pass
         assert sleeps == [30]
         assert seen[1] - seen[0] == timedelta(seconds=30)
+
+    asyncio.run(main())
+
+
+def test_task_registry_restarts_independent_named_jobs():
+    async def main():
+        fired = []
+
+        async def fake_sleep(delay):
+            await asyncio.Event().wait()
+
+        async def reminder():
+            fired.append("reminder")
+
+        async def claim():
+            fired.append("claim")
+
+        tasks = TaskScheduler([
+            ScheduledTask("reminder", lambda now: None, reminder),
+            ScheduledTask("daily_claim", lambda now: None, claim),
+        ], sleep=fake_sleep)
+        tasks.start()
+        await asyncio.sleep(0)
+        first = tasks._runners["daily_claim"]._task
+        assert first.get_name() == "supercore_checkin_daily_claim"
+        await tasks.restart()
+        assert tasks._runners["daily_claim"]._task is not first
+        assert fired == []
+        await tasks.stop()
 
     asyncio.run(main())
 

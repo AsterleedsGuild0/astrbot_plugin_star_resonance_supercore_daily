@@ -48,7 +48,7 @@ class ActivityHTTP:
 
     def post(self, url, **kwargs):
         flow = int(kwargs["json"]["flow_id"])
-        assert flow in {522109, 522121, 521971}
+        assert flow in {522109, 522121, 521971, 522114}
         owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
         self.calls.append((flow, owner))
         if self.fail:
@@ -73,6 +73,16 @@ class ActivityHTTP:
                     self=int(mate["uid"] == owner),
                     avatar="",
                     created_at=f"2026-11-0{index + 1}T08:00:00+08:00",
+                    partitionName="RmljdGlvbmFsQXJlYQ==",
+                    partitionId=1001,
+                    roleName="RmljdGlvbmFsUm9sZQ==",
+                    roleId="317823",
+                    gameOpenid="fictional-game-openid-" + owner,
+                    gameGopenid="1112123139",
+                    areaId=1001,
+                    platId=1,
+                    device="android",
+                    flag=0,
                 )
             business = {
                 "ret": 0,
@@ -93,6 +103,9 @@ class ActivityHTTP:
                 "points": self.scores,
                 "totalPoint": sum(int(value) for value in self.scores.split(",")),
             }
+        elif flow == 522114:
+            self.daily_done.add(owner)
+            business = {"ret": 0}
         else:
             business = {
                 "ret": 0,
@@ -148,6 +161,20 @@ def save(plugin, owner=OWNER):
         consent_at="2026-11-01T00:00:00+08:00",
         team_id=8123,
         team_name="虚构观测小队",
+        role={
+            "partition_name": "RmljdGlvbmFsQXJlYQ==",
+            "partition_id": 1001,
+            "role_name": "RmljdGlvbmFsUm9sZQ==",
+            "role_id": "317823",
+            "game_open_id": "fictional-game-openid-" + owner,
+            "game_app_id": "1112123139",
+            "device": "android",
+            "area_id": 1001,
+            "plat_id": 1,
+            "flag": 0,
+        },
+        nickname="虚构昵称",
+        avatar="https://example.invalid/avatar.jpg",
     )
 
 
@@ -196,6 +223,53 @@ def test_creation_requires_credential_and_captures_server_snapshot(
             ("44", 1),
         ]
         assert http.calls == [(522109, OWNER), (522121, OWNER)]
+
+    asyncio.run(scenario())
+
+
+def test_daily_claim_scheduler_notifies_once_and_syncs_points(tmp_path, monkeypatch):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch)
+    http.only_owner = True
+    http.scores = "3"
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_claims()
+        assert [flow for flow, _ in http.calls[2:]] == [522109, 521971, 522114, 521971, 522109, 522121, 521971]
+        assert plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"] == "done"
+        assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
+        assert "已自动领取" in texts(module, context.sent[-1][1])
+        sent = len(context.sent)
+        http.scores = "4"
+        calls = len(http.calls)
+        await plugin._run_claims()
+        assert [flow for flow, _ in http.calls[calls:]] == [522109, 521971]
+        assert len(context.sent) == sent
+        # No new successful claim means no extra team-points refresh.
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 3
+        await plugin._run_claims()
+        assert len(context.sent) == sent
+        calls = len(http.calls)
+        plugin.store.update_settings({"claim_times": []})
+        # Empty schedules never produce a next fire, hence no claim callback.
+        assert module.timeutil.next_fire(now, plugin._claim_times()) is None
+        assert len(http.calls) == calls
+
+    asyncio.run(scenario())
+
+
+def test_daily_claim_does_not_depend_on_group_reminder_switch(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    http.only_owner = True
+    http.scores = "3"
+
+    async def scenario():
+        await create(plugin)
+        plugin.store.set_group(
+            "aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", False
+        )
+        await plugin._run_claims()
+        assert any(flow == 522114 for flow, _ in http.calls)
 
     asyncio.run(scenario())
 
