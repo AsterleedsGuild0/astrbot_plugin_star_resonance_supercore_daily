@@ -156,6 +156,8 @@ def test_entire_record_encrypted_reopen_modes_and_no_logs(tmp_path, caplog):
         "initiator_qq",
         "team_id",
         "team_name",
+        "nickname",
+        "avatar",
         "verified",
         "consent_at",
         "last_used_at",
@@ -599,7 +601,7 @@ def test_legacy_record_without_role_migrates_and_refreshes_same_token(tmp_path):
     assert current["role"] == {}
     assert current["headers"] == legacy["headers"]
     assert current["revision"] == legacy["revision"]
-    assert set(restored.rows()[0]).isdisjoint({"role", "nickname", "avatar", "headers"})
+    assert set(restored.rows()[0]).isdisjoint({"role", "headers", "revision"})
     assert restored.update_identity(
         OWNER, expected_headers=legacy["headers"], team_id=123,
         team_name="虚构测试队", role=ROLE,

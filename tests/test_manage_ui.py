@@ -38,11 +38,12 @@ state.overview = {activity: {active: true, days_left: 22}, schedule: {}};
 const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "本人资格", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
-this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算"}, team);
-this.selfHTML = memberRow({...member, source: "self", source_label: ""}, team);
+this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算", checkin_status: "pending", has_credential: false, has_usable_credential: false}, team);
+this.selfHTML = memberRow({...member, source: "self", source_label: "", has_credential: false, has_usable_credential: false}, team);
+this.adminHTML = memberRow({...member, source: "admin", source_label: "", has_credential: false, has_usable_credential: false}, team);
 this.caption = progressCaption(team);
 const pendingMember = {...member, member_id: "fictional-pending", number: 2, qq: "1003", label: "晚星", group_label: "群中晚星", leader: false, points: 20, gift_status: "pending", reward_claims: {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"}};
-const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
+const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, has_usable_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
 this.unmappedHTML = memberRow(unmapped, team);
 this.giftHTML = renderGifts({...team, members: [member, pendingMember, unmapped], gifts: [
   {name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ=="},
@@ -74,8 +75,14 @@ for (const value of ["captain-crown", "群中小岚", "31"]) assert(context.memb
 assert(visible(context.memberHTML).includes("1. 群中小岚"));
 assert(visible(context.memberHTML).includes("青岚"));
 assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 本人资格"));
-assert(visible(context.deltaHTML).includes("已签 · 积分推算"));
+assert(visible(context.deltaHTML).includes("未签 · 积分推算"));
 assert(visible(context.selfHTML).includes("已签 · 本人确认"));
+assert(visible(context.adminHTML).includes("已签 · 管理员确认"));
+assert(!context.memberHTML.includes('data-action="member-checkin"'));
+assert(!context.unmappedHTML.includes('data-action="member-checkin"'));
+assert(context.deltaHTML.includes('data-action="member-checkin"') && context.deltaHTML.includes('data-done="true"') && visible(context.deltaHTML).includes("今日已签"));
+assert(context.selfHTML.includes('data-action="member-checkin"') && context.selfHTML.includes('data-done="false"') && visible(context.selfHTML).includes("撤销"));
+assert(context.adminHTML.includes('data-action="member-checkin"') && context.adminHTML.includes('data-done="false"') && visible(context.adminHTML).includes("撤销"));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
 assert(context.unknownHTML.includes('class="member-daily is-unknown"'));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));
@@ -131,6 +138,83 @@ assert(visible(namedHead).includes("示例群聊") && !visible(namedHead).includ
 assert.equal((visible(namedHead).match(/100001/g) || []).length, 1);
 assert(!visible(bareHead).includes("群 100001"));
 assert.equal((visible(bareHead).match(/100001/g) || []).length, 1);
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_credentials_table_renders_dual_identities_and_fallbacks():
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const credPart = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
+const elements = {
+  "credentials-list": {innerHTML: "", setAttribute() {}},
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || {value: "", checked: false, disabled: false, hidden: false, textContent: "", setAttribute() {}},
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + credPart, context);
+vm.runInContext(`
+credentials.consent = "说明";
+credentials.rows = [
+  {
+    owner_qq: "9900000001",
+    initiator_qq: "9900000003",
+    team_id: "990039",
+    team_name: "虚构示例小队",
+    nickname: "示例小号昵称",
+    avatar: "https://thirdqq.qlogo.cn/g?b=oidb&k=sample&s=100",
+    initiator_label: "示例群名片",
+    initiator_avatar: "https://q1.qlogo.cn/g?b=qq&nk=9900000003&s=100",
+    verified: true,
+    last_used_at: "2026-11-04T14:08:00+08:00",
+    invalid: false,
+  },
+  {
+    owner_qq: "9900000002",
+    initiator_qq: "9900000002",
+    team_id: null,
+    team_name: null,
+    nickname: "",
+    avatar: "",
+    initiator_label: "",
+    initiator_avatar: "",
+    verified: true,
+    last_used_at: "2026-11-04T14:08:00+08:00",
+    invalid: false,
+  },
+];
+renderCredentials();
+this.credHTML = $("credentials-list").innerHTML;
+`, context);
+const html = context.credHTML;
+const visible = html.replace(/<[^>]*>/g, " ");
+assert(visible.includes("示例小号昵称") && visible.includes("9900000001"));
+assert(visible.includes("示例群名片") && visible.includes("9900000003"));
+assert(html.includes('src="https://thirdqq.qlogo.cn/g?b=oidb&amp;k=sample&amp;s=100"'));
+assert(html.includes('src="https://q1.qlogo.cn/g?b=qq&amp;nk=9900000003&amp;s=100"'));
+// 缺失昵称和头像时回退显示 QQ 号与默认 QQ 头像
+assert(visible.includes("9900000002"));
+assert(html.includes('src="https://q1.qlogo.cn/g?b=qq&amp;nk=9900000002&amp;s=100"'));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],

@@ -42,6 +42,7 @@ def member_rows(
     *,
     today: str | None = None,
     credential_owners: set[str] | None = None,
+    usable_credential_owners: set[str] | None = None,
     baseline: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     labels = team.get("member_labels") or {}
@@ -74,10 +75,10 @@ def member_rows(
                 source_label = "本人资格"
             else:
                 manual = done_map.get(qq) if qq else None
-                if isinstance(manual, dict) and manual.get("source") == "self":
+                if isinstance(manual, dict) and manual.get("source") in {"self", "admin"}:
                     checkin = "done"
-                    source = "self"
-                    source_label = "本人确认"
+                    source = manual["source"]
+                    source_label = "管理员确认" if source == "admin" else "本人确认"
                 else:
                     checkin = "unknown"
                     source = ""
@@ -127,6 +128,11 @@ def member_rows(
                 )
             )
         )
+        has_usable_cred = (
+            uid in usable_credential_owners
+            if usable_credential_owners is not None
+            else has_cred
+        )
         rows.append(
             {
                 "qq": qq,
@@ -143,6 +149,7 @@ def member_rows(
                 "reminder_enabled": bool(qq and qq in team.get("members", [])),
                 "points": member.get("points") if team.get("server_team_id") else None,
                 "has_credential": has_cred,
+                "has_usable_credential": has_usable_cred,
                 "gift_status": gift.get("status", "unknown"),
                 "reward_claims": gift.get("rewards") or {},
                 "done": done,

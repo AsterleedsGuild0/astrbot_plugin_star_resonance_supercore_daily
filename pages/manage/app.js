@@ -17,6 +17,7 @@ const state = {
   syncing: null,
   refreshing: new Set(),
   savingGoal: new Set(),
+  markingCheckin: new Set(),
   mapping: null,
   times: [],
 };
@@ -319,11 +320,20 @@ function statusChip(team) {
   return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人未签${esc(tail)}</span>`;
 }
 
+function checkinControl(member, team) {
+  const hasUsable = member.has_usable_credential ?? (member.has_credential || member.source === "server");
+  if (!team.server_team_id || !member.mapped || hasUsable) return "";
+  const marked = member.source === "self" || member.source === "admin";
+  const key = `${team.team_id}:${member.member_id}`;
+  const busy = state.markingCheckin.has(key);
+  return `<button class="btn btn-quiet btn-small" type="button" data-action="member-checkin" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-done="${marked ? "false" : "true"}" ${busy ? "disabled" : ""}>${marked ? "撤销" : "今日已签"}</button>`;
+}
+
 function mappingControl(member, team) {
   const editor = state.mapping;
   const selected = editor?.team === team.team_id && editor.member === member.member_id;
   const autoBadge = member.mapping_source === "auto" ? '<span class="mapping-auto">自动对应</span>' : "";
-  return `${autoBadge}<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>`;
+  return `${autoBadge}<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>${checkinControl(member, team)}`;
 }
 
 function mappingEditor(team) {
@@ -357,7 +367,7 @@ function memberRow(member, team) {
     : avatar(member.activity_avatar, name, "identity-front");
   const daily = ["done", "pending"].includes(member.checkin_status) ? member.checkin_status : "unknown";
   const dailyLabels = {done: "已签", pending: "未签", unknown: "未知"};
-  const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "self" ? "本人确认" : member.source === "server" ? "本人资格" : "");
+  const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "admin" ? "管理员确认" : member.source === "self" ? "本人确认" : member.source === "server" ? "本人资格" : "");
   const dailyText = daily !== "unknown" && sourceLabel ? `${dailyLabels[daily]} · ${sourceLabel}` : dailyLabels[daily];
   return `<li class="member activity-member">
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>
@@ -683,12 +693,16 @@ function renderCredentials() {
       <table class="bindings credential-table">
         <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
-          const owner = String(row.owner_qq);
-          const initiator = String(row.initiator_qq || row.owner_qq);
+          const owner = String(row.owner_qq || "");
+          const initiator = String(row.initiator_qq || owner);
+          const ownerName = String(row.nickname || "").trim() || owner;
+          const ownerAvatar = String(row.avatar || "").trim() || qqAvatar(owner);
+          const initiatorName = String(row.initiator_label || "").trim() || initiator;
+          const initiatorAvatar = String(row.initiator_avatar || "").trim() || qqAvatar(initiator);
           const confirming = credentials.confirming === owner;
           return `<tr>
-            <th scope="row" class="num credential-owner">${esc(owner)}</th>
-            <td class="num">${esc(initiator)}</td>
+            <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
+            <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
             <td>${row.verified === true ? "已核对" : "未核对"}</td>
             <td class="num">${esc(credentialTime(row.last_used_at))}</td>
             <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
@@ -1286,6 +1300,25 @@ document.addEventListener("click", async (event) => {
     if (state.mapping?.saving) return;
     state.mapping = null;
     renderTeams();
+  } else if (action === "member-checkin") {
+    const id = target.dataset.team;
+    const memberId = target.dataset.member;
+    const done = target.dataset.done === "true";
+    const key = `${id}:${memberId}`;
+    if (!id || !memberId || state.markingCheckin.has(key)) return;
+    state.markingCheckin.add(key);
+    renderTeams();
+    try {
+      await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/checkin`, { member_id: memberId, done });
+      await loadOverview();
+      renderAll();
+      showToast(done ? "已标记为今日已签（管理员确认）" : "已撤销今日确认");
+    } catch (error) {
+      showToast(error.message || "操作失败", "bad");
+    } finally {
+      state.markingCheckin.delete(key);
+      renderTeams();
+    }
   } else if (action === "set-goal") {
     const id = target.dataset.team;
     const goal = Number(target.dataset.goal);

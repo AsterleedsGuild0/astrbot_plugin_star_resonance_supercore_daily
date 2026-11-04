@@ -540,7 +540,7 @@ def test_real_protocol_through_private_handler(tmp_path, monkeypatch, failure):
             {
                 key: value
                 for key, value in row.items()
-                if key not in {"owner_qq", "initiator_qq"}
+                if key not in {"owner_qq", "initiator_qq", "initiator_label", "initiator_avatar"}
             }
             for row in listed[1]["credentials"]
         ]

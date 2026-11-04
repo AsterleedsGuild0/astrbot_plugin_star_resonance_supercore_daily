@@ -1475,3 +1475,181 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
         assert CROSS in mentions(module, context.sent[-1][1])
 
     asyncio.run(scenario())
+
+
+def test_issue19_credential_identities_and_panel_member_checkin(
+    tmp_path, monkeypatch
+):
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
+        plugin.store._clock = lambda: base_time
+        plugin.activity.clock = lambda: base_time
+        team = await create(plugin)
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
+            )
+        )
+        await plugin._run_baseline()
+
+        remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
+        plugin.store._clock = lambda: remind_time
+        plugin.activity.clock = lambda: remind_time
+        http.claimed.add(OWNER)
+        http.scores = "3,7,2,1"
+
+        # 1) 凭证列表接口返回两组身份信息（扫码账号活动昵称头像 + 关联群成员名片/昵称与头像），缺失字段按约定回退
+        plugin.credentials.save(
+            GAME_OTHER,
+            {
+                "T-OPENID": "fictional-openid-" + GAME_OTHER,
+                "T-ACCESS-TOKEN": "fictional-token-" + GAME_OTHER,
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=8123,
+            team_name="虚构观测小队",
+            initiator_qq=CROSS,
+            role={},
+            nickname="",
+            avatar="",
+        )
+        # 立即标为失效以便 33(CROSS) 属于“无可用本人凭证”并可测试无昵称记录的回退与群成员名片
+        plugin.credentials.mark_invalid(GAME_OTHER)
+        OUTSIDER = "990000088"
+        plugin.credentials.save(
+            OUTSIDER,
+            {
+                "T-OPENID": "fictional-openid-" + OUTSIDER,
+                "T-ACCESS-TOKEN": "fictional-token-" + OUTSIDER,
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=None,
+            team_name=None,
+            initiator_qq="990000077",
+            role={},
+            nickname="",
+            avatar="",
+        )
+        bot = context.get_platform_inst("aiocqhttp").bot
+        bot.members = [
+            {"user_id": "42", "card": "示例机器人"},
+            {"user_id": OWNER, "card": "示例群松果"},
+            {"user_id": CAPTAIN, "card": "", "nickname": "示例昵称远帆"},
+            {"user_id": CROSS, "card": "示例群云雀"},
+            {"user_id": WX, "card": "示例群苔原"},
+        ]
+        module.request.username = "admin"
+        _, cred_resp = await plugin.panel_credentials()
+        by_owner = {row["owner_qq"]: row for row in cred_resp["credentials"]}
+        assert by_owner[OWNER]["nickname"] == "示例松果"
+        assert by_owner[OWNER]["avatar"] == ""
+        assert by_owner[OWNER]["initiator_qq"] == OWNER
+        assert by_owner[OWNER]["initiator_label"] == "示例群松果"
+        assert by_owner[OWNER]["initiator_avatar"] == f"https://q1.qlogo.cn/g?b=qq&nk={OWNER}&s=100"
+        # GAME_OTHER 记录自身 nickname 为空，从已登记小队成员回退到“示例云雀”，发起人为 CROSS（群名片“示例群云雀”）
+        assert by_owner[GAME_OTHER]["nickname"] == "示例云雀"
+        assert by_owner[GAME_OTHER]["avatar"] == ""
+        assert by_owner[GAME_OTHER]["initiator_qq"] == CROSS
+        assert by_owner[GAME_OTHER]["initiator_label"] == "示例群云雀"
+        assert by_owner[GAME_OTHER]["initiator_avatar"] == f"https://q1.qlogo.cn/g?b=qq&nk={CROSS}&s=100"
+        # OUTSIDER 无活动昵称且发起人不在群成员列表中，双列均回退为各自的 QQ 号
+        assert by_owner[OUTSIDER]["nickname"] == OUTSIDER
+        assert by_owner[OUTSIDER]["avatar"] == ""
+        assert by_owner[OUTSIDER]["initiator_qq"] == "990000077"
+        assert by_owner[OUTSIDER]["initiator_label"] == "990000077"
+        assert by_owner[OUTSIDER]["initiator_avatar"] == "https://q1.qlogo.cn/g?b=qq&nk=990000077&s=100"
+
+        # 2) 面板标记与撤销接口鉴权与拒绝条件：未登录拒绝、有可用本人凭证拒绝、未对应群成员拒绝
+        module.request.username = None
+        assert (await plugin.panel_checkin_member(team["team_id"]))[2] == 401
+        module.request.username = "admin"
+        # 11(OWNER) 有可用本人凭证 -> 400 拒绝
+        module.request.body = {"member_id": "11", "done": True}
+        res_cred = await plugin.panel_checkin_member(team["team_id"])
+        assert res_cred[0] == "error" and res_cred[2] == 400
+        # 44(未对应) -> 400 拒绝
+        module.request.body = {"member_id": "44", "done": True}
+        res_unmapped = await plugin.panel_checkin_member(team["team_id"])
+        assert res_unmapped[0] == "error" and res_unmapped[2] == 400
+
+        # 3) 对已对应且无可用凭证的 22(CAPTAIN) 与 33(CROSS，凭证已失效) 标记今日已签：
+        #    记为已签（管理员确认），不改积分，不计入月度已核实签到天数，之后的提醒不 @ 他们
+        points_before = plugin.store.points(plugin.store.get_team(team["team_id"]))
+        module.request.body = {"member_id": "22", "done": True}
+        res_mark_22 = await plugin.panel_checkin_member(team["team_id"])
+        assert res_mark_22 == ("json", {"done": True, "source": "admin"})
+        module.request.body = {"member_id": "33", "done": True}
+        res_mark_33 = await plugin.panel_checkin_member(team["team_id"])
+        assert res_mark_33 == ("json", {"done": True, "source": "admin"})
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == points_before
+        assert plugin.store.member_checkin_days(team["team_id"]) == {}
+
+        # 管理页 overview 显示来源“管理员确认”，群卡片只显示“已签”不显示“管理员确认”
+        _, overview = await plugin.panel_overview()
+        panel_members = {m["member_id"]: m for m in overview["teams"][0]["members"]}
+        assert (panel_members["22"]["checkin_status"], panel_members["22"]["source_label"]) == (
+            "done",
+            "管理员确认",
+        )
+        assert panel_members["11"]["has_usable_credential"] is True
+        assert panel_members["22"]["has_usable_credential"] is False
+        assert panel_members["33"]["has_credential"] is True
+        assert panel_members["33"]["has_usable_credential"] is False
+
+        team_now = plugin.store.get_team(team["team_id"])
+        baseline, early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
+        rows = module.reminder.member_rows(
+            team_now,
+            plugin.store.day_record(team["team_id"], "2026-11-08")["done"],
+            today="2026-11-08",
+            credential_owners=plugin._credential_owners(team_now),
+            usable_credential_owners=plugin._usable_credential_owners(team_now),
+            baseline=baseline,
+        )
+        tmpl, card_data = module.reminder.compose_status_card(
+            team=team_now,
+            now=remind_time,
+            rows=rows,
+            member_labels={},
+            points=points_before,
+            settings=plugin.store.settings_snapshot(),
+            notes=[],
+            baseline_early=early,
+        )
+        card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
+        assert "管理员确认" not in card_body
+
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
+
+        # 4) 面板撤销后恢复未签，下一条提醒重新 @ CAPTAIN；队员本人也可在群里用 超核 撤销 撤销管理员确认
+        module.request.body = {"member_id": "22", "done": False}
+        res_unmark_22 = await plugin.panel_checkin_member(team["team_id"])
+        assert res_unmark_22 == ("json", {"done": False, "unmarked": True})
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert mentions(module, context.sent[-1][1]) == [CAPTAIN, OWNER]
+
+        # 5) 次日自动失效：CROSS 在 11-08 的管理员确认在 11-09 失效
+        next_day = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: next_day)
+        plugin.store._clock = lambda: next_day
+        plugin.activity.clock = lambda: next_day
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert CROSS in mentions(module, context.sent[-1][1])
+
+    asyncio.run(scenario())

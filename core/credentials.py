@@ -527,7 +527,7 @@ class CredentialStore:
             {
                 key: copy.deepcopy(value)
                 for key, value in record.items()
-                if key not in {"headers", "role", "nickname", "avatar", "revision"}
+                if key not in {"headers", "role", "revision"}
             }
             for record in self._records.values()
         ]

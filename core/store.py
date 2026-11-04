@@ -952,7 +952,7 @@ class Store:
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
-            if team.get("server_team_id") is not None and source != "self":
+            if team.get("server_team_id") is not None and source not in {"self", "admin"}:
                 raise TeamError("服务器签到状态只能通过活动查询更新")
             bucket = self._day_bucket(team_id)
             bucket["done"][qq] = {
@@ -966,17 +966,16 @@ class Store:
             team = self.state["teams"].get(team_id)
             bucket = self._day_bucket(team_id)
             entry = bucket["done"].get(qq)
-            allowed_source = (
-                "self"
+            allowed_sources = (
+                {"self", "admin"}
                 if team and team.get("server_team_id") is not None
-                else "manual"
+                else {"manual"}
             )
-            if not entry or entry.get("source") != allowed_source:
+            if not entry or entry.get("source") not in allowed_sources:
                 return False
             bucket["done"].pop(qq, None)
             self._save_state()
             return True
-
     def mark_claim_slot(self, team_id: str, slot: str, day: str | None = None) -> None:
         with self._locked():
             if team_id not in self.state["teams"]:

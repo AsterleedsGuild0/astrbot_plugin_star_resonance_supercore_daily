@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.9"
+PLUGIN_VERSION = "v0.7.10"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -95,6 +95,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
+            ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -249,6 +250,21 @@ class SupercoreCheckin(Star):
                 str(row["owner_qq"])
                 for row in self.credentials.rows()
                 if row.get("verified")
+                and str(row.get("team_id")) == str(server_team_id)
+            }
+        except CredentialError:
+            return set()
+
+    def _usable_credential_owners(self, team: dict[str, Any]) -> set[str]:
+        server_team_id = team.get("server_team_id")
+        if server_team_id is None:
+            return set()
+        try:
+            return {
+                str(row["owner_qq"])
+                for row in self.credentials.rows()
+                if row.get("verified")
+                and not row.get("invalid")
                 and str(row.get("team_id")) == str(server_team_id)
             }
         except CredentialError:
@@ -665,7 +681,7 @@ class SupercoreCheckin(Star):
                     scanned_owner = metadata.get("owner_qq") or owner
                     clean_meta = {
                         key: metadata[key]
-                        for key in ("verified", "team_id", "team_name")
+                        for key in ("verified", "team_id", "team_name", "role", "nickname", "avatar")
                         if key in metadata
                     }
                     group_members_list = None
@@ -1961,6 +1977,7 @@ class SupercoreCheckin(Star):
                 day["done"],
                 today=today,
                 credential_owners=self._credential_owners(team),
+                usable_credential_owners=self._usable_credential_owners(team),
                 baseline=baseline,
             )
             for member in members:
@@ -2250,14 +2267,117 @@ class SupercoreCheckin(Star):
             }
         )
 
+    async def panel_checkin_member(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("member_id"), str)
+            or not payload["member_id"].strip()
+            or type(payload.get("done")) is not bool
+        ):
+            return error_response("请指定活动成员并选择标记或撤销", status_code=400)
+        if team.get("server_team_id") is None:
+            return error_response("仅支持已绑定活动服务器的小队", status_code=400)
+        member_id = payload["member_id"].strip()
+        mate = (team.get("activity_members") or {}).get(member_id)
+        if mate is None:
+            return error_response("活动队员不存在", status_code=404)
+        qq = mate.get("reminder_qq")
+        if not qq:
+            return error_response("未对应群成员的队员无需标记签到", status_code=400)
+        uid = mate.get("uid") or ""
+        try:
+            record = self.credentials.usable(uid) if uid else None
+        except CredentialError:
+            record = None
+        if record and str(record.get("team_id")) == str(team.get("server_team_id")):
+            return error_response("有可用本人凭证的队员状态以活动服务器为准", status_code=400)
+        try:
+            if payload["done"]:
+                self.store.mark_done(team_id, qq, "admin")
+                return json_response({"done": True, "source": "admin"})
+            return json_response({"done": False, "unmarked": self.store.unmark_done(team_id, qq)})
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+
     async def panel_credentials(self):
         denied = self._panel_denied()
         if denied is not None:
             return denied
         try:
-            return json_response({"credentials": self.credentials.rows(), "consent_text": CONSENT_TEXT})
+            raw_rows = self.credentials.rows()
         except CredentialError:
             return error_response("凭证存储不可用", status_code=503)
+        all_teams = self.store.teams()
+        bindings = self.store.settings_snapshot().get("bindings") or []
+        pairs = {(item["platform_id"], item["group_id"]) for item in bindings} | {
+            (team["platform_id"], team["group_id"]) for team in all_teams
+        }
+        labels_by_pair: dict[tuple[str, str], dict[str, str]] = {}
+        for pair in sorted(pairs):
+            members = await group_members(self.context, *pair)
+            labels_by_pair[pair] = {
+                str(member["user_id"]): str(member.get("card") or member.get("nickname") or "").strip()
+                for member in members or []
+                if member.get("user_id") is not None
+                and str(member.get("card") or member.get("nickname") or "").strip()
+            }
+        rows = []
+        for row in raw_rows:
+            owner_qq = str(row.get("owner_qq") or "")
+            initiator_qq = str(row.get("initiator_qq") or owner_qq)
+            team_id_str = (
+                str(row["team_id"]) if row.get("team_id") is not None else None
+            )
+            matched_team = next(
+                (
+                    team
+                    for team in all_teams
+                    if team.get("server_team_id") is not None
+                    and str(team.get("server_team_id")) == team_id_str
+                ),
+                None,
+            ) if team_id_str is not None else None
+            mate = next(
+                (
+                    item
+                    for item in (matched_team or {}).get("activity_members", {}).values()
+                    if item.get("uid") == owner_qq
+                ),
+                None,
+            )
+            nickname = str(row.get("nickname") or (mate or {}).get("name") or "").strip()
+            avatar = str(row.get("avatar") or (mate or {}).get("avatar") or "").strip()
+            initiator_label = ""
+            if matched_team is not None:
+                pair = (matched_team["platform_id"], matched_team["group_id"])
+                initiator_label = labels_by_pair.get(pair, {}).get(initiator_qq, "")
+            if not initiator_label:
+                for pair in sorted(pairs):
+                    initiator_label = labels_by_pair.get(pair, {}).get(initiator_qq, "")
+                    if initiator_label:
+                        break
+            rows.append(
+                {
+                    **row,
+                    "nickname": nickname or owner_qq,
+                    "avatar": avatar,
+                    "initiator_qq": initiator_qq,
+                    "initiator_label": initiator_label or initiator_qq,
+                    "initiator_avatar": (
+                        f"https://q1.qlogo.cn/g?b=qq&nk={initiator_qq}&s=100"
+                        if initiator_qq
+                        else ""
+                    ),
+                }
+            )
+        return json_response({"credentials": rows, "consent_text": CONSENT_TEXT})
 
     async def panel_save_credential(self):
         denied = self._panel_denied()

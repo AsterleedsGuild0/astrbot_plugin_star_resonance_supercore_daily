@@ -2112,12 +2112,22 @@ h1 {
   letter-spacing: normal;
 }
 
-.credential-table .credential-owner {
+.credential-table .credential-owner,
+.credential-table .credential-initiator {
   font-size: 14px;
   color: var(--ink);
   font-weight: 500;
+  vertical-align: middle;
 }
 
+.credential-table .credential-identity {
+  min-width: 150px;
+}
+
+.credential-table .credential-identity .cell-title {
+  font-weight: 500;
+  color: var(--ink);
+}
 .credential-table .confirm {
   max-width: 260px;
   justify-content: flex-end;
@@ -2202,12 +2212,12 @@ h1 {
 .captain-label { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--accent-strong); white-space: nowrap; }
 .personal-points { font-size: 12px; white-space: nowrap; color: var(--ink-2); }
 .personal-points .num { color: var(--ink); font-size: 22px; }
-.member-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
+.member-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
 .member-daily { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
 .member-daily.is-done { color: var(--signed); }
 .member-daily.is-pending { color: var(--warn); }
 .activity-nickname { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
-.member-facts > .btn, .mapping-auto { margin-left: auto; }
+.member-facts > .btn:first-child, .mapping-auto { margin-left: auto; }
 .mapping-auto { color: var(--ink-3); font-size: 12px; }
 .reward-block { padding-top: 24px; border-top: 1px solid var(--line); }
 .reward-block > h4 { margin: 0; color: var(--ink-2); font-size: 16px; font-weight: 600; }
@@ -2275,7 +2285,7 @@ h1 {
   .activity-identity > .personal-points { grid-column: 2; grid-row: 1; justify-self: start; }
   .activity-identity > .member-name { grid-column: 1 / -1; grid-row: 2; }
   .member-facts { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-neutral); }
-  .member-facts > .btn, .mapping-auto { margin-left: 0; }
+  .member-facts > .btn:first-child, .mapping-auto { margin-left: 0; }
 
   .gift-items,
   .milestones {
