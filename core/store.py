@@ -6,15 +6,13 @@ import copy
 import json
 import os
 import tempfile
-import re
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
-from urllib.parse import parse_qs, urlsplit, urlunsplit
-
+from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
 from . import timeutil
@@ -97,29 +95,18 @@ def _empty_state(month: str) -> dict[str, Any]:
     }
 
 
-def _base_url(url: str) -> str:
-    parts = urlsplit(url.strip())
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-
-
-def normalize_team_link(link: str, expected_url: str = "") -> str:
-    """校验域名、路径与唯一有效的 team_inv_code，只保留 team_inv_code 返回规范化链接。"""
-    raw = link.strip() if isinstance(link, str) else ""
+def _clean_activity_url(url: str) -> str:
+    raw = url.strip() if isinstance(url, str) else ""
+    if not raw:
+        return ""
     if not raw.lower().startswith(("http://", "https://")):
-        raise TeamError("小队链接必须以 http:// 或 https:// 开头")
-    expected = (expected_url or "").strip()
-    if expected and _base_url(raw) != _base_url(expected):
-        raise TeamError("小队链接必须指向本期活动页")
+        raise SettingsError("活动页地址必须以 http:// 或 https:// 开头")
     parts = urlsplit(raw)
     if not parts.netloc:
-        raise TeamError("小队链接必须指向本期活动页")
-    query = parse_qs(parts.query, keep_blank_values=True)
-    codes = query.get("team_inv_code", [])
-    if len(codes) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", codes[0]):
-        raise TeamError("小队链接必须带有效的 team_inv_code")
-    return urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, f"team_inv_code={codes[0]}", "")
-    )
+        raise SettingsError("活动页地址必须以 http:// 或 https:// 开头")
+    if parts.query or parts.fragment:
+        raise SettingsError("活动页地址不得包含查询参数或片段")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 def _leader_team_name(members: dict[str, Any]) -> str | None:
     leader = next((item for item in members.values() if item.get("leader")), None)
     name = str((leader or {}).get("name") or "").strip()
@@ -187,10 +174,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     url = merged.get("activity_url") or ""
     if not isinstance(url, str):
         raise SettingsError("活动页地址必须是字符串")
-    url = url.strip()
-    if url and not url.lower().startswith(("http://", "https://")):
-        raise SettingsError("活动页地址必须以 http:// 或 https:// 开头")
-    merged["activity_url"] = url
+    merged["activity_url"] = _clean_activity_url(url)
 
     for key in ("act_id", "flow_team_info", "flow_team_points", "flow_quota"):
         try:
@@ -240,6 +224,9 @@ class Store:
         with self._locked():
             changed = False
             for team in self.state["teams"].values():
+                if "link" in team:
+                    team.pop("link", None)
+                    changed = True
                 if "congrats_sent" not in team:
                     team["congrats_sent"] = False
                     changed = True
@@ -380,7 +367,6 @@ class Store:
         group_id: str,
         registrant: str,
         name: str,
-        link: str,
         points: int = 0,
         activity: dict[str, Any] | None = None,
         group_members: list[dict[str, Any]] | None = None,
@@ -398,7 +384,6 @@ class Store:
                 "registrant": registrant,
                 "name": name,
                 "members": [registrant],
-                "link": link,
                 "formed_on": timeutil.today(now_dt),
                 "calibrate": {"points": max(0, int(points)), "at": now_dt.isoformat(timespec="seconds")},
                 "captain_qq": None,
@@ -453,6 +438,7 @@ class Store:
         team = copy.deepcopy(current)
         previous = team.get("activity_members", {})
         team.update(copy.deepcopy(snapshot))
+        team.pop("link", None)
         present = _group_qqs(group_members)
         used: set[str] = set()
         members = team["activity_members"]
@@ -593,7 +579,7 @@ class Store:
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def clear_owner_observations(self, team_id: str, owner_qq: str) -> None:
-        """Forget current personal quotas on revocation; retain verified history."""
+        """Forget current personal quotas on explicit deletion; retain verified history."""
         with self._locked():
             current = self.state["teams"].get(team_id)
             if current is None:
@@ -608,17 +594,21 @@ class Store:
                 self.update_team(team_id, gift_states=states)
 
     def mark_credential_invalid(self, team_id: str, owner_qq: str) -> None:
+        """Record pending invalidation notice while retaining last known reward states."""
         with self._locked():
-            self.clear_owner_observations(team_id, owner_qq)
             current = self.state["teams"].get(team_id)
             if current is None:
                 return
             team = copy.deepcopy(current)
+            states = team.get("gift_states", {})
+            for member_id, member in team.get("activity_members", {}).items():
+                if member.get("uid") == owner_qq and member_id in states:
+                    states[member_id]["checkin"] = "unknown"
+                    states[member_id]["credential_revision"] = None
             team["pending_invalid_owners"] = sorted(
                 set(team.get("pending_invalid_owners", [])) | {owner_qq}
             )
             self._replace_team(team_id, team)
-
     def acknowledge_invalid_owners(self, team_id: str, owners: list[str]) -> None:
         with self._locked():
             current = self.state["teams"].get(team_id)
@@ -683,7 +673,7 @@ class Store:
             if team is None:
                 raise TeamError("小队不存在")
             for key, value in changes.items():
-                if key in {"members", "umo", "created_at"}:
+                if key in {"members", "umo", "created_at", "link"}:
                     raise TeamError(f"不允许修改 {key}")
                 team[key] = value
             self._save_state()

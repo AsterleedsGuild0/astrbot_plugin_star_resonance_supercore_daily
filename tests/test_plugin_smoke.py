@@ -17,7 +17,7 @@ FIXED = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
 AT_QQ = "1042"
 LINK = (
     "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/"
-    "index.html?team_inv_code=team1"
+    "index.html"
 )
 
 
@@ -475,7 +475,6 @@ def make_team(plugin, points=0):
         group_id="123456",
         registrant="1001",
         name="示例小队",
-        link=LINK,
         points=points,
     )
 

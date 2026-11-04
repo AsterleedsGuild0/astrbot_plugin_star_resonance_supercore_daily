@@ -417,7 +417,6 @@ class ActivityService:
         group_id: str,
         registrant: str,
         name: str = "",
-        link: str,
         group_members: list[dict],
     ) -> dict:
         record = self._credential(registrant)
@@ -436,14 +435,12 @@ class ActivityService:
                 group_id=group_id,
                 registrant=registrant,
                 name=name,
-                link=link,
                 activity=snapshot,
                 group_members=group_members,
                 initial_mappings=initial_mappings,
             )
         except OSError:
             raise ActivityError("storage") from None
-
     async def refresh(
         self, team_id: str, group_members: list[dict], *, owner_qq=None, slot=None
     ) -> dict:
@@ -502,29 +499,86 @@ class ActivityService:
             states = dict(team.get("gift_states", {}))
             for member_id in team["activity_order"]:
                 member = team["activity_members"][member_id]
-                record = self.credentials.usable(member["uid"])
-                if record and str(record["team_id"]) != team["server_team_id"]:
-                    record = None
+                existing_record = self.credentials.get(member["uid"])
+                if (
+                    existing_record
+                    and not existing_record.get("verified")
+                ) or (
+                    existing_record
+                    and str(existing_record.get("team_id")) != team["server_team_id"]
+                ):
+                    existing_record = None
+                record = (
+                    existing_record
+                    if existing_record and not existing_record.get("invalid")
+                    else None
+                )
                 revision = record["revision"] if record else None
-                state = {
-                    "status": "unopened" if at.day < 8 else "unknown",
-                    "checked_at": at.isoformat(timespec="seconds"),
-                    "month": month,
-                    "credential_revision": revision,
-                    "rewards": {points: "unknown" for points in _REWARD_FLOWS},
-                    "checkin": "unknown",
-                }
+                prev = states.get(member_id)
+                prev_same_month = (
+                    isinstance(prev, dict) and prev.get("month") == month
+                )
                 if record:
                     try:
                         business = await self._query(record, 521971, team_id)
                         state, _, _ = _personal_quota_state(business, at, revision)
                         self._used(record)
                     except ActivityError as error:
-                        # Missing/error quota is unknown, never another owner's status.
                         logger.warning(f"[超核签到] 成行礼读取失败 code={error.code}")
-                        state["status"] = "unopened" if at.day < 8 else "unknown"
-                        state["checkin"] = "unknown"
-                        state["rewards"] = {points: "unknown" for points in _REWARD_FLOWS}
+                        keep_prev = (
+                            prev_same_month and error.code == "invalid_credential"
+                        )
+                        state = {
+                            "status": (
+                                "unopened"
+                                if at.day < 8
+                                else (
+                                    prev.get("status", "unknown")
+                                    if keep_prev
+                                    and prev.get("status") in {"claimed", "pending"}
+                                    else "unknown"
+                                )
+                            ),
+                            "checked_at": (
+                                prev.get("checked_at")
+                                if keep_prev
+                                else at.isoformat(timespec="seconds")
+                            ),
+                            "month": month,
+                            "credential_revision": (
+                                None if error.code == "invalid_credential" else revision
+                            ),
+                            "rewards": (
+                                dict(prev.get("rewards") or {})
+                                if keep_prev
+                                else {points: "unknown" for points in _REWARD_FLOWS}
+                            ),
+                            "checkin": "unknown",
+                        }
+                elif existing_record and prev_same_month:
+                    state = {
+                        **prev,
+                        "status": (
+                            "unopened"
+                            if at.day < 8
+                            else (
+                                "unknown"
+                                if prev.get("status") == "unopened"
+                                else prev.get("status", "unknown")
+                            )
+                        ),
+                        "checkin": "unknown",
+                        "credential_revision": None,
+                    }
+                else:
+                    state = {
+                        "status": "unopened" if at.day < 8 else "unknown",
+                        "checked_at": at.isoformat(timespec="seconds"),
+                        "month": month,
+                        "credential_revision": None,
+                        "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                        "checkin": "unknown",
+                    }
                 states[member_id] = state
             try:
                 return self.store.record_activity_observations(
@@ -570,16 +624,47 @@ class ActivityService:
                     "status": "failed",
                     "at": at.isoformat(timespec="seconds"),
                 }
-                record = self.credentials.usable(owner)
+                existing_record = self.credentials.get(owner)
+                if (
+                    existing_record
+                    and not existing_record.get("verified")
+                ) or (
+                    existing_record
+                    and str(existing_record.get("team_id")) != team["server_team_id"]
+                ):
+                    existing_record = None
+                record = (
+                    existing_record
+                    if existing_record and not existing_record.get("invalid")
+                    else None
+                )
+                prev = states.get(member_id)
+                prev_same_month = (
+                    isinstance(prev, dict) and prev.get("month") == month
+                )
                 state = {
-                    "status": "unopened" if at.day < 8 else "unknown",
+                    "status": (
+                        "unopened"
+                        if at.day < 8
+                        else (
+                            prev.get("status", "unknown")
+                            if existing_record
+                            and prev_same_month
+                            and prev.get("status") in {"claimed", "pending"}
+                            else "unknown"
+                        )
+                    ),
                     "checked_at": result["at"],
                     "month": month,
                     "credential_revision": record["revision"] if record else None,
-                    "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                    "rewards": (
+                        dict(prev.get("rewards") or {})
+                        if existing_record and prev_same_month and prev.get("rewards")
+                        else {points: "unknown" for points in _REWARD_FLOWS}
+                    ),
                     "checkin": "unknown",
                 }
-                if not record or str(record.get("team_id")) != team["server_team_id"]:
+                if not record:
                     result["status"] = "no_credential"
                 else:
                     try:

@@ -23,10 +23,10 @@ from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, C
 from .core.qr_login import QRLogin
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
-from .core.store import SettingsError, Store, TeamError, normalize_team_link
+from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.2"
+PLUGIN_VERSION = "v0.7.3"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -78,7 +78,6 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
-            ("teams/<team_id>/link", self.panel_set_link, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -212,10 +211,19 @@ class SupercoreCheckin(Star):
     def _team_for(self, umo: str, qq: str) -> dict[str, Any] | None:
         return self.store.team_of_member(umo, qq)
 
-    def _normalize_link(self, link: str) -> str:
-        settings = self.store.settings_snapshot()
-        return normalize_team_link(link, settings.get("activity_url") or "")
-
+    def _credential_owners(self, team: dict[str, Any]) -> set[str]:
+        server_team_id = team.get("server_team_id")
+        if server_team_id is None:
+            return set()
+        try:
+            return {
+                str(row["owner_qq"])
+                for row in self.credentials.rows()
+                if row.get("verified")
+                and str(row.get("team_id")) == str(server_team_id)
+            }
+        except CredentialError:
+            return set()
     async def _render_card(self, card: tuple[str, dict[str, Any]]) -> str | None:
         template, data = card
         try:
@@ -668,6 +676,7 @@ class SupercoreCheckin(Star):
                         if mapped_name
                         else ""
                     )
+                    + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
                     + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
                 )
                 await self._send_login_chain(
@@ -905,7 +914,7 @@ class SupercoreCheckin(Star):
             return
         self.store.set_group(umo, platform_id, group_id, True)
         yield event.plain_result(
-            f"已开启超核签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队 <小队链接>')} 登记小队"
+            f"已开启超核签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
         )
     @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
@@ -949,20 +958,12 @@ class SupercoreCheckin(Star):
     # ---------------------------------------------------------------- 指令：小队
 
     @supercore.command("建队", priority=HANDLER_PRIORITY)
-    async def cmd_create_team(self, event: AstrMessageEvent, link: str = ""):
+    async def cmd_create_team(self, event: AstrMessageEvent):
         umo, platform_id, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
         if not group_id or not self._enabled(umo):
             yield event.plain_result("本群未开启超核签到")
-            return
-        if not link:
-            yield event.plain_result(f"用法：{self._cmd(umo, '建队 <小队链接>')}")
-            return
-        try:
-            normalized_link = self._normalize_link(link)
-        except TeamError as exc:
-            yield event.plain_result(str(exc))
             return
         credential = self.credentials.usable_for_initiator(sender)
         if not credential:
@@ -978,7 +979,6 @@ class SupercoreCheckin(Star):
                 platform_id=platform_id,
                 group_id=group_id,
                 registrant=sender,
-                link=normalized_link,
                 group_members=members,
             )
         except (TeamError, ActivityError) as exc:
@@ -990,27 +990,6 @@ class SupercoreCheckin(Star):
             f"未对应的活动队员可先查看 {self._cmd(umo, '状态')}，"
             f"再发送 {self._cmd(umo, '对应 <序号> @某人')}。"
         )
-
-    @supercore.command("链接", priority=HANDLER_PRIORITY)
-    async def cmd_set_link(self, event: AstrMessageEvent, link: str = ""):
-        umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
-            return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
-            return
-        team = self._team_for(umo, sender)
-        if team is None:
-            yield event.plain_result("仅超核小队成员可用")
-            return
-        try:
-            normalized_link = self._normalize_link(link)
-        except TeamError as exc:
-            yield event.plain_result(str(exc))
-            return
-        self.store.update_team(team["team_id"], link=normalized_link)
-        yield event.plain_result("已更新小队链接")
-
     @supercore.command("同步", priority=HANDLER_PRIORITY)
     async def cmd_sync(self, event: AstrMessageEvent, points: int = -1):
         umo, _, group_id, sender = self._event_ids(event)
@@ -1096,7 +1075,7 @@ class SupercoreCheckin(Star):
             return
         teams = self.store.teams(umo)
         if not teams:
-            yield event.plain_result(f"本群还没有小队，先发送 {self._cmd(umo, '建队 <小队链接>')}")
+            yield event.plain_result(f"本群还没有小队，先发送 {self._cmd(umo, '建队')}")
             return
         targets = self._at_targets(event)
         if targets:
@@ -1189,7 +1168,9 @@ class SupercoreCheckin(Star):
         )
         team, _ = await self._refresh_team(team, members)
         team = await self._refresh_gifts(team)
-        rows = reminder.member_rows(team, {}, today=timeutil.today())
+        rows = reminder.member_rows(
+            team, {}, today=timeutil.today(), credential_owners=self._credential_owners(team)
+        )
         row = next((row for row in rows if row.get("qq") == sender), {})
         return {
             "done": "活动服务器已确认：今天已签到。",
@@ -1301,7 +1282,9 @@ class SupercoreCheckin(Star):
         now_dt = timeutil.now()
         today = timeutil.today(now_dt)
         day = self.store.day_record(team["team_id"], today)
-        rows = reminder.member_rows(team, day["done"], today=today)
+        rows = reminder.member_rows(
+            team, day["done"], today=today, credential_owners=self._credential_owners(team)
+        )
         points = self.store.points(team)
         html = reminder.compose_status_card(
             team=team,
@@ -1440,7 +1423,9 @@ class SupercoreCheckin(Star):
         day = self.store.day_record(team["team_id"], today)
         invalid_owners = list(team.get("pending_invalid_owners") or [])
         present_ids = {str(item.get("user_id")) for item in members or []}
-        rows = reminder.member_rows(team, day["done"], today=today)
+        rows = reminder.member_rows(
+            team, day["done"], today=today, credential_owners=self._credential_owners(team)
+        )
         pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
         points = self.store.points(team)
         reward_notices = []
@@ -1525,34 +1510,35 @@ class SupercoreCheckin(Star):
             chain.append(Comp.At(qq=qq))
             chain.append(Comp.Plain(" " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"))
         if invalid_owners:
-            mapped_owners = [
-                mate.get("reminder_qq") or owner_id
-                for owner_id in invalid_owners
-                for mate in [
-                    next(
-                        (
-                            item
-                            for item in team.get("activity_members", {}).values()
-                            if item.get("uid") == owner_id
-                        ),
-                        {},
-                    )
-                ]
-            ]
-            targets = dict.fromkeys(
-                [
-                    *mapped_owners,
-                    *invalid_owners,
-                    team.get("captain_qq"),
-                    team.get("registrant"),
-                ]
-            )
+            owner_targets: list[str] = []
+            for owner_id in invalid_owners:
+                mate = next(
+                    (
+                        item
+                        for item in team.get("activity_members", {}).values()
+                        if item.get("uid") == owner_id
+                    ),
+                    None,
+                )
+                record = None
+                try:
+                    record = self.credentials.get(owner_id)
+                except CredentialError:
+                    record = None
+                qq = (
+                    (mate or {}).get("reminder_qq")
+                    or (record or {}).get("initiator_qq")
+                    or owner_id
+                )
+                if qq and qq not in owner_targets:
+                    owner_targets.append(str(qq))
+            targets = [qq for qq in owner_targets if qq in present_ids]
             chain.append(
                 Comp.Plain(
                     f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}："
                 )
             )
-            chain.extend(Comp.At(qq=qq) for qq in targets if qq in present_ids)
+            chain.extend(Comp.At(qq=qq) for qq in targets)
             chain.append(Comp.Plain("\n"))
         elif chain and isinstance(chain[-1], Comp.Plain) and not chain[-1].text.endswith("\n"):
             chain.append(Comp.Plain("\n"))
@@ -1562,13 +1548,9 @@ class SupercoreCheckin(Star):
                 if card_url.startswith("http")
                 else Comp.Image.fromFileSystem(card_url)
             )
-        if team.get("link"):
-            try:
-                reminder_link = self._normalize_link(team["link"])
-            except TeamError:
-                reminder_link = ""
-            if reminder_link:
-                chain.append(Comp.Plain("\n" + reminder_link))
+        activity_url = (settings.get("activity_url") or "").strip()
+        if activity_url:
+            chain.append(Comp.Plain("\n" + activity_url))
         if await self._send_chain(team["umo"], chain):
             self.store.mark_reminder_sent(team["team_id"], today)
             if all_done:
@@ -1594,6 +1576,7 @@ class SupercoreCheckin(Star):
                 member_days=self.store.member_checkin_days(team["team_id"]),
                 member_labels=self._member_labels(members),
                 settings=self.store.settings_snapshot(),
+                credential_owners=self._credential_owners(team),
             ))
             chain = [Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 本月集结助力达到 {points} 分")]
             if card:
@@ -1699,7 +1682,12 @@ class SupercoreCheckin(Star):
             pair = (team["platform_id"], team["group_id"])
             day = self.store.day_record(team["team_id"], today)
             points = self.store.points(team)
-            members = reminder.member_rows(team, day["done"], today=today)
+            members = reminder.member_rows(
+                team,
+                day["done"],
+                today=today,
+                credential_owners=self._credential_owners(team),
+            )
             for member in members:
                 qq = member.get("qq")
                 group_label = labels.get(pair, {}).get(qq) or "群成员"
@@ -1709,12 +1697,15 @@ class SupercoreCheckin(Star):
                 )
                 if team.get("server_team_id") is None:
                     member["label"] = group_label
-            raw_link = team.get("link") or ""
-            if raw_link:
-                try:
-                    raw_link = self._normalize_link(raw_link)
-                except TeamError:
-                    raw_link = ""
+            reward_rows = rewards.tier_metadata(points, embedded=True)
+            if team.get("server_team_id") is not None:
+                gift_claimers, tier_claimers = reminder.build_reward_claimers(
+                    members, points, gift_opened=now.day >= 8
+                )
+            else:
+                gift_claimers, tier_claimers = [], {}
+            for tier in reward_rows:
+                tier["claimers"] = tier_claimers.get(str(tier["value"]), [])
             teams.append(
                 {
                     **{
@@ -1729,7 +1720,6 @@ class SupercoreCheckin(Star):
                             "server_team_id",
                         )
                     },
-                    "link": raw_link,
                     "group_name": names.get(pair),
                     "bound": self.store.is_bound(*pair),
                     "enabled": self._enabled(team["umo"]),
@@ -1749,8 +1739,9 @@ class SupercoreCheckin(Star):
                             for key in ("points", "at")
                         }
                     ),
-                    "rewards": rewards.tier_metadata(points, embedded=True),
+                    "rewards": reward_rows,
                     "gifts": rewards.gift_metadata(embedded=True),
+                    "gift_claimers": gift_claimers,
                     "tiers_reached": reminder.tiers_reached(points),
                     "next_tier": next(
                         (tier for tier in rewards.TIER_VALUES if points < tier), None
@@ -1947,23 +1938,6 @@ class SupercoreCheckin(Star):
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
         return json_response({"mapped": True})
-
-    async def panel_set_link(self, team_id: str):
-        denied = self._panel_denied()
-        if denied is not None:
-            return denied
-        team = self.store.get_team(team_id)
-        if team is None:
-            return error_response("小队不存在", status_code=404)
-        payload = await request.json(default={})
-        if not isinstance(payload, dict) or not isinstance(payload.get("link"), str):
-            return error_response("请填写小队链接", status_code=400)
-        try:
-            normalized_link = self._normalize_link(payload["link"])
-            self.store.update_team(team_id, link=normalized_link)
-        except TeamError as exc:
-            return error_response(str(exc), status_code=400)
-        return json_response({"link": normalized_link})
 
     async def panel_credentials(self):
         denied = self._panel_denied()

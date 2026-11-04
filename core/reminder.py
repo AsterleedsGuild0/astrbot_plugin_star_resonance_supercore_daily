@@ -41,6 +41,7 @@ def member_rows(
     server_done: dict[str, dict[str, Any]] | None = None,
     *,
     today: str | None = None,
+    credential_owners: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     labels = team.get("member_labels") or {}
     rows: list[dict[str, Any]] = []
@@ -77,9 +78,23 @@ def member_rows(
             done = bool(manual or server)
             source = (server or {}).get("source") or (manual or {}).get("source") or ""
             checkin = "done" if done else "pending"
+        uid = member.get("uid") or ""
+        has_cred = (
+            uid in credential_owners
+            if credential_owners is not None
+            else bool(
+                gift.get("checked_at")
+                or gift.get("status") in {"claimed", "pending"}
+                or any(
+                    v in {"claimed", "unclaimed"}
+                    for v in (gift.get("rewards") or {}).values()
+                )
+            )
+        )
         rows.append(
             {
                 "qq": qq,
+                "uid": uid,
                 "label": member.get("name") or "队员",
                 "activity_avatar": member.get("avatar") or "",
                 "group_avatar": "",
@@ -91,6 +106,7 @@ def member_rows(
                 "mapping_source": member.get("mapping_source"),
                 "reminder_enabled": bool(qq and qq in team.get("members", [])),
                 "points": member.get("points") if team.get("server_team_id") else None,
+                "has_credential": has_cred,
                 "gift_status": gift.get("status", "unknown"),
                 "reward_claims": gift.get("rewards") or {},
                 "done": done,
@@ -124,6 +140,67 @@ def tier_tiles(points: int) -> list[dict[str, Any]]:
 def gift_tiles() -> list[dict[str, Any]]:
     """Shared formation gift artwork and quantities."""
     return rewards.gift_metadata(embedded=True)
+def _claimer_entry(member: dict[str, Any], state: str) -> dict[str, Any]:
+    mapped = bool(member.get("mapped"))
+    group_label = str(member.get("group_label") or "群成员")
+    label = str(member.get("label") or "队员")
+    name = group_label if mapped else label
+    qq = member.get("qq")
+    group_avatar = member.get("group_avatar") or (
+        f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100" if qq else ""
+    )
+    avatar = group_avatar if mapped else (member.get("activity_avatar") or "")
+    return {
+        "member_id": member.get("member_id"),
+        "name": name,
+        "initial": name[:1] or "?",
+        "avatar": avatar,
+        "state": state,
+    }
+
+
+def build_reward_claimers(
+    members: list[dict[str, Any]],
+    points: int,
+    *,
+    gift_opened: bool,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Build shared claimed / unclaimed avatar lists for formation gift and tiers."""
+    eligible_members = [m for m in members if m.get("has_credential")]
+    gift_claimed = [
+        _claimer_entry(m, "claimed")
+        for m in eligible_members
+        if m.get("gift_status") == "claimed"
+    ]
+    gift_unclaimed = (
+        [
+            _claimer_entry(m, "unclaimed")
+            for m in eligible_members
+            if m.get("gift_status") == "pending"
+        ]
+        if gift_opened
+        else []
+    )
+    gift_claimers = gift_claimed + gift_unclaimed
+    tier_claimers: dict[str, list[dict[str, Any]]] = {}
+    for tier in rewards.TIER_VALUES:
+        key = str(tier)
+        claimed = [
+            _claimer_entry(m, "claimed")
+            for m in eligible_members
+            if (m.get("reward_claims") or {}).get(key) == "claimed"
+        ]
+        unclaimed = (
+            [
+                _claimer_entry(m, "unclaimed")
+                for m in eligible_members
+                if (m.get("reward_claims") or {}).get(key) == "unclaimed"
+            ]
+            if points >= tier
+            else []
+        )
+        tier_claimers[key] = claimed + unclaimed
+    return gift_claimers, tier_claimers
 
 
 def date_label(today: str) -> str:
@@ -178,7 +255,6 @@ def compose_status_card(
         else None
     )
     members = []
-    unknown_rewards = []
     for row in rows:
         qq = row.get("qq")
         group_label = (
@@ -188,26 +264,6 @@ def compose_status_card(
         )
         label = str(row.get("label") or "队员") if team.get("server_team_id") else str(member_labels.get(qq) or row.get("label") or "队员")
         source = row.get("source")
-        if team.get("server_team_id"):
-            unknown = []
-            if row.get("gift_status", "unknown") == "unknown":
-                unknown.append("成行礼")
-            claims = row.get("reward_claims") or {}
-            missing = [
-                str(tier)
-                for tier in rewards.TIER_VALUES
-                if claims.get(str(tier)) not in {"claimed", "unclaimed"}
-            ]
-            if missing:
-                unknown.append(
-                    "档位礼包"
-                    if len(missing) == len(rewards.TIER_VALUES)
-                    else f"{' / '.join(missing)} 分档"
-                )
-            if unknown:
-                unknown_rewards.append(
-                    {"label": group_label or label, "items": "、".join(unknown)}
-                )
         members.append(
             {
                 **row,
@@ -240,6 +296,14 @@ def compose_status_card(
         roster_title = "今天全员已签"
     tiers = tier_tiles(points)
     gifts = gift_tiles()
+    if team.get("server_team_id"):
+        gift_claimers, tier_claimers = build_reward_claimers(
+            members, points, gift_opened=now.day >= 8
+        )
+    else:
+        gift_claimers, tier_claimers = [], {}
+    for tier in tiers:
+        tier["claimers"] = tier_claimers.get(str(tier["value"]), [])
     return cards.STATUS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
@@ -251,8 +315,8 @@ def compose_status_card(
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
         "gifts": gifts,
+        "gift_claimers": gift_claimers,
         "tiers": tiers,
-        "unknown_rewards": unknown_rewards,
         "caption": caption,
         "projection": projection,
         "source_note": sync_note(team),
@@ -268,12 +332,21 @@ def compose_congrats_card(
     member_days: dict[str, int],
     member_labels: dict[str, str],
     settings: dict[str, Any],
+    credential_owners: set[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """服务器小队统计已核实的成员 ID 记录；旧小队沿用 QQ 手动记录。"""
-    rows = member_rows(team, {}, today=today)
+    rows = member_rows(
+        team, {}, today=today, credential_owners=credential_owners
+    )
+    try:
+        now_dt = datetime.strptime(today, "%Y-%m-%d").replace(
+            hour=12, tzinfo=timeutil.TZ
+        )
+    except (TypeError, ValueError):
+        now_dt = timeutil.now()
     _, status = compose_status_card(
         team=team,
-        now=timeutil.now(),
+        now=now_dt,
         rows=rows,
         member_labels=member_labels,
         points=points,
@@ -296,8 +369,8 @@ def compose_congrats_card(
         "points": points,
         "top_tier": max(tiers_reached(points), default=0),
         "gifts": status["gifts"],
+        "gift_claimers": status["gift_claimers"],
         "tiers": status["tiers"],
-        "unknown_rewards": status["unknown_rewards"],
         "monthly_checkins": sum(member_days.values()),
         "members": members,
         "server_mode": bool(team.get("server_team_id")),

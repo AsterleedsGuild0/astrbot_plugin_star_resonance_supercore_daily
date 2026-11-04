@@ -149,7 +149,18 @@ async def embed_card_avatars(data: dict) -> dict:
     each and 4 seconds overall. Invalid images fall back to the name initial.
     Caller data is never mutated; preexisting data URIs are not trusted.
     """
-    result = {**data, "members": [{**row} for row in data.get("members", [])]}
+    result = {
+        **data,
+        "members": [{**row} for row in data.get("members", [])],
+        "gift_claimers": [{**row} for row in data.get("gift_claimers", [])],
+        "tiers": [
+            {
+                **tier,
+                "claimers": [{**row} for row in tier.get("claimers", [])],
+            }
+            for tier in data.get("tiers", [])
+        ],
+    }
     urls = {}
     for index, member in enumerate(result["members"]):
         for field in ("activity_avatar", "group_avatar"):
@@ -157,6 +168,16 @@ async def embed_card_avatars(data: dict) -> dict:
             member[field + "_data"] = ""
             if url:
                 urls.setdefault(url, []).append((member, field + "_data"))
+    claimer_lists = [
+        result["gift_claimers"],
+        *(tier["claimers"] for tier in result["tiers"]),
+    ]
+    for claimers in claimer_lists:
+        for index, claimer in enumerate(claimers):
+            url = _safe_url(claimer.pop("avatar", None)) if index < 5 else None
+            claimer["avatar_data"] = ""
+            if url:
+                urls.setdefault(url, []).append((claimer, "avatar_data"))
     if not urls:
         return result
     connector = aiohttp.TCPConnector(resolver=_PublicResolver(), limit=5)

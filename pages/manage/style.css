@@ -400,7 +400,6 @@ h1 {
 .chip svg,
 .member-state svg,
 .status svg,
-.team-link svg,
 .list-error svg {
   width: 15px;
   height: 15px;
@@ -754,29 +753,12 @@ h1 {
 .team-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 16px;
   padding: 10px 24px;
   border-top: 1px solid var(--line-neutral);
   min-height: 52px;
 }
-
-.team-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--ink-3);
-  font-size: 12px;
-  user-select: all;
-}
-
-.team-link span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .confirm {
   display: flex;
   align-items: center;
@@ -1600,7 +1582,6 @@ h1 {
   padding: 10px 20px;
 }
 
-.team-link,
 .confirm-text {
   font-size: 12px;
 }
@@ -2143,16 +2124,17 @@ h1 {
 [data-scheme="light"] .server-team .roster {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 32px;
+  gap: 14px;
 }
 .server-team .activity-member,
 [data-scheme="light"] .server-team .activity-member {
-  display: block;
-  padding: 24px 0 16px;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--line-neutral);
-  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-neutral);
+  border-radius: var(--radius);
   min-width: 0;
 }
 .activity-identity {
@@ -2163,12 +2145,12 @@ h1 {
 }
 .identity-avatars { position: relative; display: inline-flex; width: 40px; height: 40px; }
 .identity-avatars.is-mapped { width: 62px; }
-.server-team .identity-avatars .avatar { grid-area: auto; position: absolute; border: 2px solid var(--surface); }
+.server-team .identity-avatars .avatar { grid-area: auto; position: absolute; border: 2px solid var(--surface-2); }
 .server-team .identity-avatars .identity-front { width: 40px; height: 40px; left: 0; top: 0; z-index: 1; }
 .server-team .identity-avatars .identity-back { width: 32px; height: 32px; left: 30px; top: 4px; }
 .captain-crown {
   position: absolute; top: -13px; left: 9px; width: 22px; height: 18px; z-index: 2;
-  fill: var(--gold, var(--accent)); stroke: var(--surface); stroke-width: 1.3;
+  fill: var(--gold, var(--accent)); stroke: var(--surface-2); stroke-width: 1.3;
 }
 .server-team .member-name { grid-area: auto; font-size: 15px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .member-number { color: var(--ink-3); font-size: 12px; font-weight: 400; }
@@ -2193,6 +2175,8 @@ h1 {
 .reward-row-head .reward-claimers { margin-top: 0; }
 .claimer { display: inline-flex; }
 .avatar-claimer { width: 24px; height: 24px; border: 1.5px solid var(--surface); box-shadow: 0 0 0 1px var(--line); font-size: 10px; }
+.claimer.is-unclaimed .avatar-claimer,
+.avatar-claimer.is-unclaimed { filter: grayscale(1); opacity: 0.45; }
 .gift-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 14px; }
 .gift-item { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 16px; align-items: center; padding: 6px 0; }
 .mapping-surface { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -2202,7 +2186,6 @@ h1 {
 .mapping-form .btn { height: 36px; }
 .mapping-form .form-error, .mapping-form small { width: 100%; margin-right: 0; }
 .mapping-form small { color: var(--ink-3); }
-.link-surface { margin: 0 20px; padding: 16px 0; }
 @media (max-width: 700px) {
   .server-team .roster, [data-scheme="light"] .server-team .roster { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2224,7 +2207,7 @@ h1 {
   [data-scheme="light"] .server-team .roster {
     display: grid;
     grid-template-columns: repeat(var(--member-count), minmax(0, 1fr));
-    gap: 24px;
+    gap: 16px;
   }
 
   .server-team .activity-member,
@@ -2232,19 +2215,21 @@ h1 {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    padding: 20px 0 0;
-    border-bottom: 0;
+    padding: 16px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-neutral);
+    border-radius: var(--radius);
   }
 
   .activity-identity {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 12px;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
   }
 
-  .activity-identity > .identity-avatars { grid-column: 1; grid-row: 1; }
-  .activity-identity > .personal-points { grid-column: 2; grid-row: 1; }
+  .activity-identity > .identity-avatars { grid-column: 1; grid-row: 1; align-self: center; }
+  .activity-identity > .personal-points { grid-column: 2; grid-row: 1; justify-self: start; }
   .activity-identity > .member-name { grid-column: 1 / -1; grid-row: 2; }
-  .member-facts { margin-top: auto; padding-top: 12px; }
+  .member-facts { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-neutral); }
   .member-facts > .btn, .mapping-auto { margin-left: 0; }
 
   .gift-items,

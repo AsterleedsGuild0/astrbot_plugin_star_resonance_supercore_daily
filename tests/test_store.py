@@ -30,7 +30,6 @@ def create(store: Store) -> dict:
         group_id="1",
         registrant="1001",
         name="测试小队",
-        link="https://act.supercore.qq.com/x/index.html?team_inv_code=abc",
     )
 
 
@@ -57,7 +56,6 @@ def test_same_qq_cannot_join_two_teams(tmp_path):
             group_id="1",
             registrant="1002",
             name="另一个",
-            link="https://act.supercore.qq.com/x/index.html?team_inv_code=def",
         )
 
 
@@ -212,7 +210,6 @@ def test_one_qq_cannot_join_teams_in_different_groups(tmp_path):
             group_id="2",
             registrant="1001",
             name="另一个群的小队",
-            link="https://act.supercore.qq.com/x/index.html?team_inv_code=xyz",
         )
     other = store.create_team(
         umo="aiocqhttp:GroupMessage:2",
@@ -220,7 +217,6 @@ def test_one_qq_cannot_join_teams_in_different_groups(tmp_path):
         group_id="2",
         registrant="2001",
         name="另一个群的小队",
-        link="https://act.supercore.qq.com/x/index.html?team_inv_code=xyz",
     )
     with pytest.raises(TeamError):
         store.join_team(other["team_id"], "1001")
@@ -376,3 +372,22 @@ def test_existing_team_gets_persisted_congrats_default(tmp_path):
     assert restored.get_team(team["team_id"])["congrats_sent"] is False
     persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
     assert persisted["teams"][team["team_id"]]["congrats_sent"] is False
+
+
+def test_legacy_team_link_is_stripped_on_load_and_activity_url_rejects_query(tmp_path):
+    store, clock = make_store(tmp_path)
+    team = create(store)
+    assert "link" not in team
+    state = json.loads(store.state_path.read_text(encoding="utf-8"))
+    state["teams"][team["team_id"]]["link"] = "https://act.supercore.qq.com/x/index.html?team_inv_code=legacy"
+    store.state_path.write_text(json.dumps(state), encoding="utf-8")
+    restored = Store(tmp_path, clock=clock)
+    assert "link" not in restored.get_team(team["team_id"])
+    persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
+    assert "link" not in persisted["teams"][team["team_id"]]
+    for bad_url in (
+        "https://act.supercore.qq.com/index.html?team_inv_code=abc",
+        "https://act.supercore.qq.com/index.html#frag",
+    ):
+        with pytest.raises(SettingsError):
+            restored.update_settings({"activity_url": bad_url})

@@ -188,10 +188,9 @@ async def collect(generator):
 
 async def create(plugin):
     save(plugin)
-    result = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK))
+    result = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
     assert result[0].payload[0] == "plain"
     return plugin.store.teams()[0]
-
 
 def texts(module, chain):
     return "".join(
@@ -210,7 +209,7 @@ def test_creation_requires_credential_and_captures_server_snapshot(
 
     async def scenario():
         denied = await collect(
-            plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK)
+            plugin.cmd_create_team(FakeEvent(sender=OWNER))
         )
         assert "登录" in denied[0].payload[1]
         assert not plugin.store.teams() and not http.calls
@@ -453,21 +452,48 @@ def test_refresh_priority_failure_snapshot_and_manual_mark_no_points(
     asyncio.run(scenario())
 
 
-def test_invalid_credential_notice_deduplicates_owners_and_persists_until_sent(
+def test_invalid_credential_notice_only_mentions_invalid_owners_and_deduplicates(
     tmp_path, monkeypatch
 ):
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
 
     async def scenario():
         team = await create(plugin)
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
+            )
+        )
+        # 1) 仅 CROSS 对应的 33（GAME_OTHER）凭证失效，OWNER（登记人）已签且已领奖，CAPTAIN（队长）无凭证：
+        #    提醒只 @ CROSS，不 @ CAPTAIN 或 OWNER。
+        save(plugin, GAME_OTHER)
+        http.daily_done.add(OWNER)
+        http.claimed.add(OWNER)
+        original_post = http.post
+
+        def fail_only_game_other(url, **kwargs):
+            owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
+            if owner == GAME_OTHER:
+                return Response({"ret": 7001, "data": {}})
+            return original_post(url, **kwargs)
+
+        http.post = fail_only_game_other
+        await plugin._run_reminders()
+        notice = context.sent[-1][1]
+        assert mentions(module, notice) == [CROSS]
+        assert CAPTAIN not in mentions(module, notice)
+        assert OWNER not in mentions(module, notice)
+        assert plugin.credentials.get(GAME_OTHER)["invalid"] is True
+
+        # 2) 多份凭证同时失效时，分别 @ 各自所有者并去重
+        http.post = original_post
         save(plugin, CAPTAIN)
         http.fail = 7001
         await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
         await plugin._run_reminders()
-        notice = context.sent[-1][1]
-        # No pending-checkin mentions; the renewal notice includes the registrant once.
-        assert mentions(module, notice) == [OWNER, CAPTAIN]
-        assert "登录" in texts(module, notice)
+        notice2 = context.sent[-1][1]
+        assert mentions(module, notice2) == [OWNER, CAPTAIN]
+        assert "登录" in texts(module, notice2)
         assert plugin.credentials.get(OWNER)["invalid"] is True
         assert plugin.credentials.get(CAPTAIN)["invalid"] is True
         assert not plugin.store.get_team(team["team_id"]).get("pending_invalid_owners")
@@ -514,7 +540,6 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
         group_id="123456",
         registrant=OWNER,
         name="虚构旧小队",
-        link=LINK,
         points=99,
     )
 
@@ -587,83 +612,37 @@ def test_panel_mapping_validates_current_group_and_authentication(
     asyncio.run(scenario())
 
 
-def test_invite_link_normalizes_share_params_and_rejects_invalid_links(
+def test_team_link_removed_and_reminder_uses_clean_activity_url(
     tmp_path, monkeypatch
 ):
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch)
     save(plugin)
-    share_suffix = (
-        "&trace_id=tr_fictional_123"
-        "&share_type=qq"
-        "&via_source=activity_page"
-        "#fictional-fragment-secret"
-    )
 
     async def scenario():
-        # 1) 建队接受带分享参数与片段的链接，只保存 team_inv_code，回复不回显丢弃参数
-        replies = await collect(
-            plugin.cmd_create_team(
-                FakeEvent(sender=OWNER), link=LINK + share_suffix
-            )
-        )
-        assert "fictional-fragment-secret" not in replies[0].payload[1]
-        assert "tr_fictional_123" not in replies[0].payload[1]
+        # 1) 建队无需链接参数，存储与 overview 中不含 link 字段
+        replies = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
+        assert "已绑定活动服务器小队" in replies[0].payload[1]
         team = plugin.store.teams()[0]
-        assert team["link"] == LINK
+        assert "link" not in team
 
-        # 2) 超核 链接 更新链接时同样规范化且不回显丢弃参数
-        new_base = LINK.replace("team_inv_code=team1", "team_inv_code=team2")
-        set_replies = await collect(
-            plugin.cmd_set_link(
-                FakeEvent(sender=OWNER),
-                link=new_base + "&trace_id=tr_set_456&via_source=copy#frag2",
-            )
-        )
-        assert set_replies[0].payload[1] == "已更新小队链接"
-        assert plugin.store.get_team(team["team_id"])["link"] == new_base
+        # 2) 超核 链接 与 panel_set_link 已移除
+        assert not hasattr(plugin, "cmd_set_link")
+        assert not hasattr(plugin, "panel_set_link")
+        assert not any(route.endswith("/link") for route in context.routes)
 
-        # 3) 管理页面 panel_set_link 同样规范化且不回显丢弃参数
-        panel_base = LINK.replace("team_inv_code=team1", "team_inv_code=team3")
+        # 3) 提醒消息末尾为设置中不含查询参数的活动页地址
         module.request.username = "admin"
-        module.request.body = {
-            "link": panel_base + "&share_type=panel&trace_id=tr_panel_789#frag3"
-        }
-        res = await plugin.panel_set_link(team["team_id"])
-        assert res == ("json", {"link": panel_base})
-        assert plugin.store.get_team(team["team_id"])["link"] == panel_base
-
-        # 4) 缺少或含多个 team_inv_code、域名或路径不符时被拒，且回复不回显额外参数
-        for bad_link in (
-            LINK + "&team_inv_code=second&trace_id=secret-multi",
-            "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html?trace_id=secret-missing",
-            "https://evil.example.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html?team_inv_code=team1&trace_id=secret-domain",
-            "https://act.supercore.qq.com/other/path/index.html?team_inv_code=team1&trace_id=secret-path",
-            "ftp://act.supercore.qq.com/index.html?team_inv_code=team1",
-        ):
-            cmd_err = await collect(
-                plugin.cmd_set_link(FakeEvent(sender=OWNER), link=bad_link)
-            )
-            assert "secret-" not in cmd_err[0].payload[1]
-            module.request.body = {"link": bad_link}
-            panel_err = await plugin.panel_set_link(team["team_id"])
-            assert panel_err[0] == "error" and panel_err[2] == 400
-            assert "secret-" not in panel_err[1]
-        assert plugin.store.get_team(team["team_id"])["link"] == panel_base
-
-        # 5) 已保存的旧链接（含多余参数）在发送提醒与 overview 中按同样规则输出，不另做迁移
-        plugin.store.state["teams"][team["team_id"]]["link"] = (
-            LINK + "&trace_id=legacy_trace&share_type=old#legacy_frag"
-        )
         _, overview = await plugin.panel_overview()
-        assert overview["teams"][0]["link"] == LINK
+        assert "link" not in overview["teams"][0]
         await plugin._run_reminders()
         sent_text = texts(module, context.sent[-1][1])
-        assert LINK in sent_text
-        assert "legacy_trace" not in sent_text
-        assert "legacy_frag" not in sent_text
+        activity_url = plugin.store.settings_snapshot()["activity_url"]
+        assert activity_url == LINK
+        assert "?" not in activity_url
+        assert sent_text.endswith("\n" + activity_url)
+        assert "team_inv_code" not in sent_text
 
     asyncio.run(scenario())
-
 
 def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
     tmp_path, monkeypatch
@@ -708,7 +687,7 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
             assert lines[2].startswith(
                 f"活动凭证已失效，请凭证所有者{expected_prompt}："
             )
-            assert f"@{CAPTAIN}" in lines[2] and f"@{OWNER}" in lines[2]
+            assert f"@{CAPTAIN}" in lines[2] and f"@{OWNER}" not in lines[2]
             assert lines[3] == "[CARD]"
             assert lines[4] == LINK
 

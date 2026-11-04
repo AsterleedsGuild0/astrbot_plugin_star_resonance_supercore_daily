@@ -20,7 +20,6 @@ SPARE = "990111006"
 WX_ACCOUNT = "wxSyntheticMember000000000001"
 SERVER_ID = "71001"
 CONSENT_AT = "2026-11-03T08:00:00+08:00"
-LINK = "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional"
 TOKEN = "SYNTHETIC_ACCESS_TOKEN_NEVER_VALID"
 OPENID = "SYNTHETIC_OPENID_NEVER_VALID"
 HEADERS = {
@@ -201,7 +200,6 @@ class Harness:
             platform_id="adapter",
             group_id="991",
             registrant=owner,
-            link=LINK,
             group_members=GROUP if group is None else group,
         )
 
@@ -212,7 +210,6 @@ class Harness:
             group_id=group,
             registrant=owner,
             name="虚构旧小队",
-            link=LINK,
             points=23,
         )
 
@@ -235,7 +232,6 @@ def test_create_requires_usable_credentials_without_http_or_partial_team(harness
                     platform_id="adapter",
                     group_id="991",
                     registrant=OWNER,
-                    link=LINK,
                     group_members=GROUP,
                 )
             assert error.value.code == "no_credential"
@@ -476,7 +472,6 @@ def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
                 platform_id="adapter",
                 group_id="992",
                 registrant=CAPTAIN,
-                link=LINK,
                 group_members=GROUP,
             )
         assert error.value.code == "duplicate_team"
@@ -511,7 +506,6 @@ def test_create_is_atomic_when_second_response_fails(harness, failure):
                 platform_id="adapter",
                 group_id="991",
                 registrant=OWNER,
-                link=LINK,
                 group_members=GROUP,
             )
         assert harness.store.teams() == []
@@ -531,7 +525,6 @@ def test_flat_sdk_team_shape_is_not_mistaken_for_raw_nested_shape(harness):
                 platform_id="adapter",
                 group_id="991",
                 registrant=OWNER,
-                link=LINK,
                 group_members=GROUP,
             )
         assert error.value.code == "format"
@@ -857,7 +850,7 @@ def test_invalid_credentials_persist_notice_and_never_retry_another_owner(
         after = harness.store.get_team(team["team_id"])
         assert after["activity_members"] == before["activity_members"]
         assert after["pending_invalid_owners"] == [CAPTAIN]
-        assert "402" not in after["gift_states"]
+        assert after["gift_states"]["402"]["checkin"] == "unknown"
         assert harness.credentials.get(CAPTAIN)["invalid"] is True
         assert CredentialStore(harness.store.data_dir).usable(CAPTAIN) is None
         assert len(harness.client.calls) == count + 1
@@ -884,7 +877,7 @@ def test_invalid_on_points_response_preserves_snapshot_and_respects_two_call_bud
         after = harness.store.get_team(team["team_id"])
         assert after["activity_members"] == before["activity_members"]
         assert after["pending_invalid_owners"] == [OWNER]
-        assert "403" not in after["gift_states"]
+        assert after["gift_states"]["403"]["checkin"] == "unknown"
 
     asyncio.run(run())
 
@@ -1025,13 +1018,18 @@ def test_gifts_renew_next_day_and_preserve_invalid_notice(harness):
     async def run():
         team = await harness.create()
         harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
-        harness.client.responses.append(quota(1))
+        harness.client.responses.append(
+            quota(1, rewards={"522116": {"remain": 0}})
+        )
         first = await harness.service.refresh_gifts(team["team_id"])
         assert first["gift_states"]["403"]["status"] == "pending"
+        assert first["gift_states"]["403"]["rewards"]["10"] == "claimed"
         harness.clock.value = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
         harness.client.responses.append({"ret": 7001, "data": {}})
         result = await harness.service.refresh_gifts(team["team_id"])
-        assert result["gift_states"]["403"]["status"] == "unknown"
+        assert result["gift_states"]["403"]["status"] == "pending"
+        assert result["gift_states"]["403"]["rewards"]["10"] == "claimed"
+        assert result["gift_states"]["403"]["checkin"] == "unknown"
         assert result["pending_invalid_owners"] == [OWNER]
         assert harness.credentials.get(OWNER)["invalid"] is True
 

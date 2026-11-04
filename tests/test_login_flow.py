@@ -778,7 +778,6 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
 def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     tmp_path, monkeypatch
 ):
-    from test_plugin_smoke import LINK
     from test_server_team_flow import ActivityHTTP
 
     module, plugin, context, bot = setup(tmp_path)
@@ -878,7 +877,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     http.post = alt_only_post
     bot.members.append({"user_id": OWNER, "card": "虚构大号"})
     create_res = asyncio.run(
-        collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK))
+        collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
     )
     assert "已绑定活动服务器小队" in create_res[0].payload[1]
     team = plugin.store.teams()[0]
@@ -899,6 +898,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
         },
     )
     assert "凭证已加密保存" in ev_same.sent[-1].payload[1]
+    assert "其他设备或浏览器登录活动页后" in ev_same.sent[-1].payload[1]
 
     # 4) 队伍已登记但发起人冲突（已对应另一位活动队员、已在其他小队、不在本群） -> 拒绝并丢弃凭证，分别回复具体原因
     plugin.credentials.delete(ALT_QQ)
@@ -925,7 +925,6 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
         group_id="123456",
         registrant=OTHER_TEAM_MEMBER,
         name="另一支小队",
-        link=LINK,
     )
     ev_other_team = run_scan_with_metadata(
         OTHER_TEAM_MEMBER,

@@ -17,14 +17,12 @@ const state = {
   syncing: null,
   refreshing: new Set(),
   mapping: null,
-  linking: null,
   times: [],
 };
 
 const $ = (id) => document.getElementById(id);
 
 const ICONS = {
-  link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>',
   bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>',
   bellOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.3A6 6 0 0 1 18 11v5l1.5 2H9"/><path d="M6 11v5l-1.5 2H13"/><path d="M10 20.5a2 2 0 0 0 4 0"/><path d="m3.5 3.5 17 17"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
@@ -211,23 +209,53 @@ function safeArt(value) {
     && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : "";
 }
 
-function claimedAvatars(members) {
-  if (!members.length) return "";
-  const names = members.map((m) => (m.mapped ? m.group_label || "群成员" : m.label || "队员")).join("、");
-  const items = members.map((member) => {
-    const name = member.mapped ? member.group_label || "群成员" : member.label || "队员";
-    const url = member.mapped ? member.group_avatar || qqAvatar(member.qq) : member.activity_avatar;
-    return `<span class="claimer" title="${esc(name)} 已领取">${avatar(url, name, "avatar-claimer")}</span>`;
+function normalizeClaimers(claimers) {
+  if (!Array.isArray(claimers) || !claimers.length) return [];
+  return claimers.map((entry) => {
+    const stateName = entry.state === "unclaimed" ? "unclaimed" : "claimed";
+    const name = entry.name || (entry.mapped ? entry.group_label || "群成员" : entry.label || "队员");
+    const url = entry.avatar ?? (entry.mapped ? entry.group_avatar || qqAvatar(entry.qq) : entry.activity_avatar);
+    return { name, url, state: stateName };
+  });
+}
+
+function resolveGiftClaimers(team) {
+  if (!team.server_team_id) return [];
+  if (Array.isArray(team.gift_claimers)) return normalizeClaimers(team.gift_claimers);
+  const members = (team.members || []).filter((m) => m.has_credential !== false && (m.has_credential || m.gift_status === "claimed" || m.gift_status === "pending"));
+  const claimed = members.filter((m) => m.gift_status === "claimed").map((m) => ({ ...m, state: "claimed" }));
+  const unclaimed = members.filter((m) => m.gift_status === "pending").map((m) => ({ ...m, state: "unclaimed" }));
+  return normalizeClaimers([...claimed, ...unclaimed]);
+}
+
+function resolveTierClaimers(team, tier) {
+  if (!team.server_team_id) return [];
+  if (Array.isArray(tier.claimers)) return normalizeClaimers(tier.claimers);
+  const key = String(tier.value);
+  const reached = tier.state === "reached" || Number(team.points || 0) >= Number(tier.value || 0);
+  const members = (team.members || []).filter((m) => m.has_credential !== false && (m.has_credential || ["claimed", "unclaimed"].includes((m.reward_claims || {})[key])));
+  const claimed = members.filter((m) => (m.reward_claims || {})[key] === "claimed").map((m) => ({ ...m, state: "claimed" }));
+  const unclaimed = reached
+    ? members.filter((m) => (m.reward_claims || {})[key] === "unclaimed").map((m) => ({ ...m, state: "unclaimed" }))
+    : [];
+  return normalizeClaimers([...claimed, ...unclaimed]);
+}
+
+function claimedAvatars(claimers) {
+  if (!claimers.length) return "";
+  const summary = claimers.map((c) => `${c.name}（${c.state === "claimed" ? "已领取" : "可领未领"}）`).join("、");
+  const items = claimers.map((c) => {
+    const label = c.state === "claimed" ? "已领取" : "可领未领";
+    const cls = c.state === "unclaimed" ? "avatar-claimer is-unclaimed" : "avatar-claimer";
+    return `<span class="claimer is-${esc(c.state)}" title="${esc(c.name)} ${label}">${avatar(c.url, c.name, cls)}</span>`;
   }).join("");
-  return `<div class="reward-claimers" aria-label="已领取：${esc(names)}">${items}</div>`;
+  return `<div class="reward-claimers" aria-label="领取状态：${esc(summary)}">${items}</div>`;
 }
 
 function renderGifts(team) {
   const gifts = team.gifts || [];
   if (!gifts.length) return "";
-  const claimed = team.server_team_id
-    ? (team.members || []).filter((member) => member.gift_status === "claimed")
-    : [];
+  const claimers = resolveGiftClaimers(team);
   const items = gifts.map((item) => {
     const image = safeArt(item.image);
     return `<li class="gift-item">
@@ -236,7 +264,7 @@ function renderGifts(team) {
     </li>`;
   }).join("");
   return `<div class="reward-row gift-row">
-    <div class="reward-row-head"><h5>小队成行礼</h5><span class="reward-row-note">每月 8 日开放领取</span>${claimedAvatars(claimed)}</div>
+    <div class="reward-row-head"><h5>小队成行礼</h5><span class="reward-row-note">每月 8 日开放领取</span>${claimedAvatars(claimers)}</div>
     <ul class="gift-items" aria-label="小队成行礼">${items}</ul>
   </div>`;
 }
@@ -244,13 +272,11 @@ function renderGifts(team) {
 function renderTiles(team) {
   const items = (team.rewards || []).map((tier) => {
     const image = safeArt(tier.image);
-    const claimed = team.server_team_id
-      ? (team.members || []).filter((member) => (member.reward_claims || {})[String(tier.value)] === "claimed")
-      : [];
+    const claimers = resolveTierClaimers(team, tier);
     return `<li class="milestone is-${esc(tier.state)}" style="--fill:${Math.min(1, Math.max(0, Number(tier.fill) || 0))}">
       <span class="milestone-axis" aria-hidden="true"></span>
       <span class="reward-art-well">${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}</span>
-      <div class="reward-description"><h5 class="reward-name">${esc(tier.name)}</h5><span class="reward-quantity">× ${esc(tier.quantity)}</span>${claimedAvatars(claimed)}</div>
+      <div class="reward-description"><h5 class="reward-name">${esc(tier.name)}</h5><span class="reward-quantity">× ${esc(tier.quantity)}</span>${claimedAvatars(claimers)}</div>
       <div class="tier-summary"><span class="tier-value">${esc(tier.value)}<small> 分</small></span><span class="tier-note">${esc(tier.note)}</span></div>
     </li>`;
   }).join("");
@@ -295,20 +321,6 @@ function mappingEditor(team) {
   </div>`;
 }
 
-function linkEditor(team) {
-  const editor = state.linking;
-  if (editor?.team !== team.team_id) return "";
-  return `<div class="mapping-surface link-surface" id="link-${esc(team.team_id)}" aria-label="小队链接">
-    <form class="mapping-form link-form" data-team="${esc(team.team_id)}" novalidate>
-      <label class="field"><span>活动小队链接</span>
-        <input name="link" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="粘贴活动页分享链接" value="${esc(editor.link ?? "")}" required ${editor.saving ? "disabled" : ""} /></label>
-      <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存链接"}</button>
-      <button class="btn btn-quiet btn-small" type="button" data-action="cancel-link" ${editor.saving ? "disabled" : ""}>取消</button>
-      ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
-      <small>自动保留 team_inv_code，丢弃其余查询参数与片段。</small>
-    </form>
-  </div>`;
-}
 
 function memberRow(member, team) {
   const name = member.label || "队员";
@@ -390,9 +402,7 @@ function renderTeam(team) {
         </div>
       </section>
     </div>
-    ${linkEditor(team)}
     <footer class="team-foot">
-      <span class="team-link">${ICONS.link}<span>${team.link ? "已登记活动小队链接" : "未登记小队链接"}</span><button class="btn btn-quiet btn-small" type="button" data-action="edit-link" data-team="${esc(team.team_id)}" aria-expanded="${state.linking?.team === team.team_id}" aria-controls="link-${esc(team.team_id)}" ${state.linking?.team === team.team_id ? "disabled" : ""}>${team.link ? "更换链接" : "录入链接"}</button></span>
       ${teamActions(team)}
     </footer>
   </article>`;
@@ -440,7 +450,7 @@ function renderTeams() {
       : "先在管理页面录入凭证";
     const body = own.length
       ? own.map(renderTeam).join("")
-      : `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队 &lt;小队链接&gt;”；未对应的活动队员可由管理员对应群成员。</p>`;
+      : `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
     return `<section class="group">${groupHeading(binding.platform_id, binding.group_id, binding.group_name, reminder)}${body}</section>`;
   });
   const orphans = teams.filter((team) => !team.bound);
@@ -1248,16 +1258,6 @@ document.addEventListener("click", async (event) => {
     if (state.mapping?.saving) return;
     state.mapping = null;
     renderTeams();
-  } else if (action === "edit-link") {
-    if (state.linking?.saving) return;
-    const team = state.overview.teams.find((item) => item.team_id === target.dataset.team);
-    state.linking = { team: target.dataset.team, link: team?.link || "", error: "" };
-    renderTeams();
-    document.querySelector(".link-form input")?.focus();
-  } else if (action === "cancel-link") {
-    if (state.linking?.saving) return;
-    state.linking = null;
-    renderTeams();
   } else if (action === "sync") {
     const id = target.dataset.team;
     const team = state.overview.teams.find((item) => item.team_id === id);
@@ -1395,39 +1395,6 @@ document.addEventListener("submit", async (event) => {
   renderTeams();
 });
 
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest(".link-form");
-  if (!form) return;
-  event.preventDefault();
-  const editor = state.linking;
-  if (!editor || editor.saving) return;
-  const link = String(new FormData(form).get("link") || "").trim();
-  editor.link = link;
-  if (!link) {
-    editor.error = "请填写小队链接";
-    renderTeams();
-    document.querySelector(".link-form input")?.focus();
-    return;
-  }
-  editor.error = "";
-  editor.saving = true;
-  renderTeams();
-  try {
-    await bridge.apiPost(`panel/teams/${encodeURIComponent(form.dataset.team)}/link`, { link });
-    state.linking = null;
-    await loadOverview();
-    renderAll();
-    showToast("已更新小队链接");
-  } catch (error) {
-    editor.saving = false;
-    editor.error = error.message || "链接保存失败，请核对活动页地址与 team_inv_code";
-    renderTeams();
-    document.querySelector(".link-form input")?.select();
-    return;
-  }
-  editor.saving = false;
-  renderTeams();
-});
 
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest(".sync-form");

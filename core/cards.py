@@ -146,7 +146,7 @@ body {
 .gift-item .reward-well { width: 88px; margin-bottom: 8px; }
 .gift-item .reward-name { font-size: 18px; line-height: 1.3; }
 .gift-item .reward-quantity { margin-top: 2px; font-size: 17px; }
-.milestone { position: relative; display: grid; grid-template-columns: 88px minmax(0, 1fr) 84px; gap: 16px; align-items: center; height: 112px; padding-left: 24px; }
+.milestone { position: relative; display: grid; grid-template-columns: 88px minmax(0, 1fr) 84px; gap: 16px; align-items: center; min-height: 112px; padding: 12px 0 12px 24px; }
 .milestone-axis { position: absolute; left: 0; top: -50%; width: 3px; height: 100%; background: var(--line); }
 .milestone:first-child .milestone-axis { top: 0; height: 50%; }
 .milestone-axis::before { content: ""; display: block; width: 100%; height: calc(var(--fill) * 100%); background: var(--accent); }
@@ -188,7 +188,11 @@ body {
 .daily-status { display: inline-block; margin-left: 8px; font-size: 18px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
 .daily-status.is-done { color: var(--signed); }
 .daily-status.is-pending { color: var(--warn); }
-.unknown-rewards { margin-top: 16px; font-size: 17px; line-height: 1.5; color: var(--ink-3); overflow-wrap: anywhere; }
+.reward-claimers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.gift-claimers { margin-top: 12px; }
+.claimer { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--avatar-bg); color: var(--avatar-ink); font-size: 14px; font-weight: 600; border: 1.5px solid var(--card); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
+.claimer img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.claimer.is-unclaimed { filter: grayscale(1); opacity: 0.45; }
 .unmapped { margin-left: 8px; font-size: 17px; font-weight: 400; color: var(--warn); white-space: nowrap; }
 """
 
@@ -201,7 +205,10 @@ _EMBLEM = (
 _CHECK = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'
 _RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>'
 
-_TIERS = """
+_CLAIMERS = """{% for claimer in claimers %}<span class="claimer is-{{ claimer.state|e }}" title="{{ claimer.name|e }} {% if claimer.state == 'claimed' %}已领取{% else %}可领未领{% endif %}">{% if claimer.avatar_data %}<img src="{{ claimer.avatar_data|e }}" alt="">{% else %}{{ claimer.initial|e }}{% endif %}</span>{% endfor %}"""
+
+_TIERS = (
+    """
   {% if gifts %}
   <div class="reward-row gift-row">
     <div class="reward-row-head"><h3 class="reward-row-title">小队成行礼</h3><span class="reward-row-note">每月 8 日开放领取</span></div>
@@ -213,6 +220,9 @@ _TIERS = """
       </li>
     {% endfor %}
     </ul>
+    {% if server_mode and gift_claimers %}<div class="reward-claimers gift-claimers">{% set claimers = gift_claimers %}"""
+    + _CLAIMERS
+    + """</div>{% endif %}
   </div>
   {% endif %}
   <div class="reward-row tier-row">
@@ -222,16 +232,16 @@ _TIERS = """
     <li class="milestone is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}">
       <span class="milestone-axis" aria-hidden="true"></span>
       <div class="reward-well"><img class="reward-art" src="{{ tier.image|e }}" alt=""></div>
-      <div><h3 class="reward-name">{{ tier.name|e }}</h3><span class="reward-quantity">× {{ tier.quantity|e }}</span></div>
+      <div><h3 class="reward-name">{{ tier.name|e }}</h3><span class="reward-quantity">× {{ tier.quantity|e }}</span>{% if server_mode and tier.claimers %}<div class="reward-claimers">{% set claimers = tier.claimers %}"""
+    + _CLAIMERS
+    + """</div>{% endif %}</div>
       <div class="tier-summary"><span class="tier-value">{{ tier.value|e }} 分</span><span class="tier-note">{{ tier.note|e }}</span></div>
     </li>
   {% endfor %}
   </ol>
   </div>
-  {% if server_mode and unknown_rewards %}
-  <p class="unknown-rewards">状态未知：{% for reward in unknown_rewards %}{{ reward.label|e }}（{{ reward["items"]|e }}）{% if not loop.last %}；{% endif %}{% endfor %}</p>
-  {% endif %}
 """
+)
 
 _IDENTITY = """
       <span class="identity-avatar">

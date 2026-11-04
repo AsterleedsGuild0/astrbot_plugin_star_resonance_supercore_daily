@@ -262,6 +262,11 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "gift_label": "CLAIM_DETAIL_SENTINEL",
         "claim_note": "CLAIM_NOTE_SENTINEL",
     }
+    tiers = rewards.tier_metadata(125, embedded=True)
+    tiers[0]["claimers"] = [
+        {"name": "群内<昵称>", "initial": "群", "avatar_data": "data:image/jpeg;base64,YQ==", "state": "claimed"},
+        {"name": "待领<昵称>", "initial": "待", "avatar_data": "data:image/jpeg;base64,Yg==", "state": "unclaimed"},
+    ]
     data = {
         "team_name": "示例小队",
         "date_label": "11月8日",
@@ -278,8 +283,11 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "monthly_checkins": 3,
         "top_tier": 100,
         "gifts": rewards.gift_metadata(embedded=True),
-        "tiers": rewards.tier_metadata(125, embedded=True),
-        "unknown_rewards": [{"label": "未知<队员>", "items": "成行礼"}],
+        "gift_claimers": [
+            {"name": "群内<昵称>", "initial": "群", "avatar_data": "data:image/jpeg;base64,YQ==", "state": "claimed"},
+            {"name": "待领<昵称>", "initial": "待", "avatar_data": "", "state": "unclaimed"},
+        ],
+        "tiers": tiers,
         "notes": ["GENERIC_CLAIM_ADVICE_SENTINEL"],
     }
     templates = cards.CONGRATS_TEMPLATES if congrats else cards.STATUS_TEMPLATES
@@ -293,11 +301,14 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "current",
         "locked",
     ]
-    for (_, row), tier in zip(rows, data["tiers"]):
-        assert row.count("<img ") == 1
+    for idx, ((_, row), tier) in enumerate(zip(rows, data["tiers"])):
+        assert row.count('class="reward-art"') == 1
         assert tier["name"] in row
         assert f"× {tier['quantity']}" in row
         assert f"{tier['value']} 分" in row
+        if idx == 0:
+            assert row.index('class="claimer is-claimed"') < row.index('class="claimer is-unclaimed"')
+            assert row.index('class="reward-name"') < row.index('class="reward-claimers"') < row.index('class="tier-summary"')
     gift_rows = re.findall(r'<li class="gift-item">(.*?)</li>', body, re.S)
     assert len(gift_rows) == 3
     for gift_row, gift in zip(gift_rows, data["gifts"]):
@@ -317,7 +328,8 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
     assert "CLAIM_NOTE_SENTINEL" not in body
     assert "GENERIC_CLAIM_ADVICE_SENTINEL" not in body
     assert 'class="claim-table"' not in body
-    assert "未知&lt;队员&gt;（成行礼）" in body and "未知<队员>" not in body
+    assert "状态未知" not in body
+    assert body.index('class="gift-items"') < body.index('class="reward-claimers gift-claimers"') < body.index('class="milestones"')
     assert "群内&lt;昵称&gt;" in body and "活动&lt;昵称&gt;" in body
     assert body.index('class="avatar group-avatar"') < body.index(
         'class="avatar activity-avatar"'
@@ -341,7 +353,7 @@ def test_status_badge_uses_authoritative_state_even_when_reminders_disabled(stat
     body = (
         SandboxedEnvironment()
         .from_string(cards.STATUS_TEMPLATES["light"])
-        .render(members=[member], server_mode=True, tiers=[], unknown_rewards=[])
+        .render(members=[member], server_mode=True, tiers=[])
         .split("<body>", 1)[1]
     )
     assert f'class="daily-status is-{status}"' in body

@@ -39,9 +39,10 @@ const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "�
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
 this.caption = progressCaption(team);
-const unmapped = {...member, member_id: "fictional-other", number: 2, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
+const pendingMember = {...member, member_id: "fictional-pending", number: 2, qq: "1003", label: "晚星", group_label: "群中晚星", leader: false, points: 20, gift_status: "pending", reward_claims: {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"}};
+const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
 this.unmappedHTML = memberRow(unmapped, team);
-this.giftHTML = renderGifts({...team, members: [member, unmapped], gifts: [
+this.giftHTML = renderGifts({...team, members: [member, pendingMember, unmapped], gifts: [
   {name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ=="},
   {name: "绑定蔷薇宝石", quantity: 66, image: "data:image/jpeg;base64,Yw=="},
   {name: "家园币袋子", quantity: 10, image: "data:image/jpeg;base64,ZA=="},
@@ -56,10 +57,8 @@ this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "p
 this.teamHTML = renderTeam(team);
 state.mapping = {team: team.team_id, member: "fictional-other", qq: "", error: "只能对应本群成员"};
 this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
-state.linking = {team: team.team_id, link: "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional", error: "小队链接必须带有效的 team_inv_code"};
-this.linkingHTML = renderTeam({...team, link: "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional"});
 this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
-this.rewardHTML = renderTiles({...team, members: [member, unmapped], rewards: [
+this.rewardHTML = renderTiles({...team, members: [member, pendingMember, unmapped], rewards: [
   {value: 10, name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ==", state: "reached", fill: 1, note: "已达成"},
   {value: 50, name: "染色材料盒", quantity: 2, image: "data:image/jpeg;base64,Yg==", state: "reached", fill: 1, note: "已达成"},
   {value: 100, name: "绑定蔷薇宝石", quantity: 150, image: "data:image/jpeg;base64,Yw==", state: "current", fill: 0.02, note: "51/100"},
@@ -86,13 +85,15 @@ assert(context.memberHTML.indexOf('src="https://example.invalid/group.jpg"') < c
 assert(context.memberHTML.includes('data-action="map"'));
 assert(!visible(context.memberHTML).includes("1002"));
 assert(!visible(context.memberHTML).includes("QQ"));
-assert(visible(context.unmappedHTML).includes("2. 浮光"));
+assert(visible(context.unmappedHTML).includes("3. 浮光"));
 assert(!visible(context.unmappedHTML).includes("群中小岚"));
 assert(context.unmappedHTML.includes("未对应"));
 assert(context.unmappedHTML.includes("不提醒"));
 assert(!context.teamHTML.includes('class="claim-table"'));
 assert(visible(context.giftHTML).includes("小队成行礼") && visible(context.giftHTML).includes("家园币袋子") && visible(context.giftHTML).includes("× 66"));
 assert.equal((context.giftHTML.match(/title="群中小岚 已领取"/g) || []).length, 1);
+assert.equal((context.giftHTML.match(/title="群中晚星 可领未领"/g) || []).length, 1);
+assert(context.giftHTML.indexOf('title="群中小岚 已领取"') < context.giftHTML.indexOf('title="群中晚星 可领未领"'));
 assert(!context.giftHTML.includes("浮光"));
 assert(!context.unmappedHTML.includes('src="https://example.invalid/group.jpg"'));
 assert(visible(context.fallbackHTML).includes("1. 群成员"));
@@ -100,12 +101,13 @@ assert(visible(context.manualHTML).includes("青岚"));
 assert(context.unmappedHTML.includes('data-member="fictional-other"'));
 assert(context.mappingHTML.includes('name="qq"') && !context.mappingHTML.includes("<select"));
 assert(visible(context.mappingHTML).includes("浮光") && visible(context.mappingHTML).includes("只能对应本群成员"));
-assert(context.teamHTML.includes('data-action="edit-link"'));
-assert(context.linkingHTML.includes('name="link"') && visible(context.linkingHTML).includes("小队链接必须带有效的 team_inv_code"));
+assert(!context.teamHTML.includes('data-action="edit-link"'));
+assert(!context.teamHTML.includes("team-link"));
 assert(context.sourceNote.includes("09:00"));
 assert.equal((context.rewardHTML.match(/class="milestone is-/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/class="reward-art"/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/title="群中小岚 已领取"/g) || []).length, 1);
+assert.equal((context.rewardHTML.match(/title="群中晚星 可领未领"/g) || []).length, 2);
 assert(!context.rewardHTML.includes("浮光"));
 assert.equal((context.rewardHTML.match(/src="data:image\/jpeg;base64,Yw=="/g) || []).length, 3);
 for (const name of ["超元气甜品", "染色材料盒", "绑定蔷薇宝石"]) assert(visible(context.rewardHTML).includes(name));

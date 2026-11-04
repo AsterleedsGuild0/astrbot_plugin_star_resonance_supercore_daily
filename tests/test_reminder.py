@@ -238,21 +238,18 @@ def test_server_card_keeps_identities_without_personal_claim_details():
     assert data["members"][0]["points"] == 31
     assert data["members"][0]["done"] is False
     assert data["members"][0]["checkin_status"] == "pending"
-    assert re.findall(r"\d+", data["unknown_rewards"][0]["items"]) == [
-        "50",
-        "100",
-        "200",
-        "300",
-    ]
+    assert "unknown_rewards" not in data
+    assert [c["state"] for c in data["gift_claimers"]] == ["claimed"]
+    assert [c["state"] for c in data["tiers"][0]["claimers"]] == ["claimed"]
     html = render(template, data)
     visible = re.sub(
         r"<[^>]*>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)
     )
     assert "群中小岚" in visible and "青岚" in visible
     assert "浮光" in visible
-    assert "已领取" not in visible
+    assert "状态未知" not in visible
     assert "1002" not in visible and "1003" not in visible
-    assert "https://" not in html
+    assert "https://" in data["gift_claimers"][0]["avatar"]
     assert "data:image/jpeg;base64," in html
 
 
@@ -320,3 +317,53 @@ def test_server_congrats_history_uses_activity_identity_not_reminder_qq():
         "opted": 0,
     }
     assert data["monthly_checkins"] == 18
+
+
+def test_build_reward_claimers_order_thresholds_and_invalid_credential_persistence():
+    roster = server_team()
+    roster["gift_states"]["opted"] = {
+        "status": "pending",
+        "rewards": {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"},
+        "checkin": "unknown",
+        "checked_at": "2026-11-08T09:00:00+08:00",
+    }
+    roster["gift_states"]["captain"]["rewards"] = {
+        "10": "claimed",
+        "50": "claimed",
+        "100": "unclaimed",
+    }
+    # captain(1002) 与 opted(1003) 曾提交凭证，guest(wx-sample) 从未提交凭证
+    rows = reminder.member_rows(
+        roster,
+        {},
+        today="2026-11-08",
+        credential_owners={"1002", "1003"},
+    )
+    # 1) 8 日已开放、小队积分 50 分：
+    #    成行礼：captain(claimed) 在前，opted(unclaimed) 在后，guest 不显示
+    #    10/50 分档（已达标）：claimed 在前，unclaimed 在后
+    #    100 分档（未达标）：不显示 unclaimed
+    gift_open, tiers_open = reminder.build_reward_claimers(
+        rows, 50, gift_opened=True
+    )
+    assert [(c["member_id"], c["state"]) for c in gift_open] == [
+        ("captain", "claimed"),
+        ("opted", "unclaimed"),
+    ]
+    assert [(c["member_id"], c["state"]) for c in tiers_open["10"]] == [
+        ("captain", "claimed"),
+        ("opted", "unclaimed"),
+    ]
+    assert [(c["member_id"], c["state"]) for c in tiers_open["50"]] == [
+        ("captain", "claimed"),
+        ("opted", "unclaimed"),
+    ]
+    assert tiers_open["100"] == []
+
+    # 2) 成行礼未开放（8 日前）：不显示未领取头像
+    gift_unopened, _ = reminder.build_reward_claimers(
+        rows, 50, gift_opened=False
+    )
+    assert [(c["member_id"], c["state"]) for c in gift_unopened] == [
+        ("captain", "claimed"),
+    ]
