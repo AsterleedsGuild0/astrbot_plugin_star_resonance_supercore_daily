@@ -2,6 +2,13 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "同步测试依赖",
+      "type": "PowerShell",
+      "request": "launch",
+      "script": "uv sync --extra dev",
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "运行插件测试",
       "type": "debugpy",
       "request": "launch",
