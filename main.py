@@ -7,7 +7,6 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import astrbot.api.message_components as Comp
 from astrbot.api import logger
@@ -23,19 +22,15 @@ from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, C
 from .core.qr_login import QRLogin
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ReminderScheduler
-from .core.store import SettingsError, Store, TeamError
+from .core.store import SettingsError, Store, TeamError, normalize_team_link
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.6.0"
+PLUGIN_VERSION = "v0.6.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
 HANDLER_PRIORITY = 100_000
 
-
-def _base_url(url: str) -> str:
-    parts = urlsplit(url.strip())
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 @register(
@@ -71,6 +66,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
+            ("teams/<team_id>/link", self.panel_set_link, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -203,21 +199,9 @@ class SupercoreCheckin(Star):
     def _team_for(self, umo: str, qq: str) -> dict[str, Any] | None:
         return self.store.team_of_member(umo, qq)
 
-    def _validate_link(self, link: str) -> str | None:
+    def _normalize_link(self, link: str) -> str:
         settings = self.store.settings_snapshot()
-        expected = settings.get("activity_url") or ""
-        if not link.lower().startswith(("http://", "https://")):
-            return "小队链接必须以 http:// 或 https:// 开头"
-        if expected and _base_url(link) != _base_url(expected):
-            return "小队链接必须指向本期活动页"
-        parts = urlsplit(link)
-        query = parse_qs(parts.query, keep_blank_values=True)
-        codes = query.get("team_inv_code", [])
-        if len(codes) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", codes[0]):
-            return "小队链接必须带有效的 team_inv_code"
-        if set(query) != {"team_inv_code"} or parts.fragment:
-            return "请使用只含 team_inv_code 的公开小队链接，不要携带其他查询参数。"
-        return None
+        return normalize_team_link(link, settings.get("activity_url") or "")
 
     async def _render_card(self, card: tuple[str, dict[str, Any]]) -> str | None:
         template, data = card
@@ -516,18 +500,12 @@ class SupercoreCheckin(Star):
                 mapped_qq = initiator
             if mapped_qq == initiator:
                 return None
-            members = list(group_members_list or [])
-            if not any(str(item.get("user_id")) == initiator for item in members):
-                members.append({"user_id": initiator})
-            try:
-                self.store.map_member(
-                    registered["team_id"],
-                    mate["member_id"],
-                    initiator,
-                    members,
-                )
-            except TeamError:
-                raise CredentialError("identity", "mapped_other") from None
+            self.store.map_member(
+                registered["team_id"],
+                mate["member_id"],
+                initiator,
+                list(group_members_list or []),
+            )
             return metadata.get("self_name") or mate.get("name") or scanned_uid
         if scanned_uid == initiator:
             return None
@@ -707,6 +685,11 @@ class SupercoreCheckin(Star):
             ):
                 session["task"] = None
                 return
+        except TeamError as exc:
+            logger.info("[超核签到] credential_stage=identity status=team_conflict success=false")
+            await self._login_reply(
+                session.get("event", event), str(exc), session=session
+            )
         except asyncio.TimeoutError:
             await self._login_reply(
                 session.get("event", event),
@@ -963,9 +946,10 @@ class SupercoreCheckin(Star):
         if not link:
             yield event.plain_result(f"用法：{self._cmd(umo, '建队 <小队链接>')}")
             return
-        error = self._validate_link(link)
-        if error:
-            yield event.plain_result(error)
+        try:
+            normalized_link = self._normalize_link(link)
+        except TeamError as exc:
+            yield event.plain_result(str(exc))
             return
         credential = self.credentials.usable_for_initiator(sender)
         if not credential:
@@ -981,7 +965,7 @@ class SupercoreCheckin(Star):
                 platform_id=platform_id,
                 group_id=group_id,
                 registrant=sender,
-                link=link,
+                link=normalized_link,
                 group_members=members,
             )
         except (TeamError, ActivityError) as exc:
@@ -1006,11 +990,12 @@ class SupercoreCheckin(Star):
         if team is None:
             yield event.plain_result("仅超核小队成员可用")
             return
-        error = self._validate_link(link)
-        if error:
-            yield event.plain_result(error)
+        try:
+            normalized_link = self._normalize_link(link)
+        except TeamError as exc:
+            yield event.plain_result(str(exc))
             return
-        self.store.update_team(team["team_id"], link=link)
+        self.store.update_team(team["team_id"], link=normalized_link)
         yield event.plain_result("已更新小队链接")
 
     @supercore.command("同步", priority=HANDLER_PRIORITY)
@@ -1433,11 +1418,9 @@ class SupercoreCheckin(Star):
                     "\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"
                 )
             )
-        elif not all_done:
+        else:
             chain.append(
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}小队签到状态：未对应或退出提醒的队员不会被 @。"
-                )
+                Comp.Plain(f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}")
             )
         for qq, eligible in reward_notices:
             chain.append(Comp.Plain("\n"))
@@ -1468,10 +1451,13 @@ class SupercoreCheckin(Star):
             )
             chain.append(
                 Comp.Plain(
-                    f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}。"
+                    f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}："
                 )
             )
             chain.extend(Comp.At(qq=qq) for qq in targets if qq in present_ids)
+            chain.append(Comp.Plain("\n"))
+        elif chain and isinstance(chain[-1], Comp.Plain) and not chain[-1].text.endswith("\n"):
+            chain.append(Comp.Plain("\n"))
         if card_url:
             chain.append(
                 Comp.Image.fromURL(card_url)
@@ -1479,7 +1465,12 @@ class SupercoreCheckin(Star):
                 else Comp.Image.fromFileSystem(card_url)
             )
         if team.get("link"):
-            chain.append(Comp.Plain("\n" + team["link"]))
+            try:
+                reminder_link = self._normalize_link(team["link"])
+            except TeamError:
+                reminder_link = ""
+            if reminder_link:
+                chain.append(Comp.Plain("\n" + reminder_link))
         if await self._send_chain(team["umo"], chain):
             self.store.mark_reminder_sent(team["team_id"], today)
             if all_done:
@@ -1618,6 +1609,12 @@ class SupercoreCheckin(Star):
                 )
                 if team.get("server_team_id") is None:
                     member["label"] = group_label
+            raw_link = team.get("link") or ""
+            if raw_link:
+                try:
+                    raw_link = self._normalize_link(raw_link)
+                except TeamError:
+                    raw_link = ""
             teams.append(
                 {
                     **{
@@ -1628,11 +1625,11 @@ class SupercoreCheckin(Star):
                             "platform_id",
                             "group_id",
                             "registrant",
-                            "link",
                             "formed_on",
                             "server_team_id",
                         )
                     },
+                    "link": raw_link,
                     "group_name": names.get(pair),
                     "bound": self.store.is_bound(*pair),
                     "enabled": self._enabled(team["umo"]),
@@ -1849,6 +1846,23 @@ class SupercoreCheckin(Star):
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
         return json_response({"mapped": True})
+
+    async def panel_set_link(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or not isinstance(payload.get("link"), str):
+            return error_response("请填写小队链接", status_code=400)
+        try:
+            normalized_link = self._normalize_link(payload["link"])
+            self.store.update_team(team_id, link=normalized_link)
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        return json_response({"link": normalized_link})
 
     async def panel_credentials(self):
         denied = self._panel_denied()

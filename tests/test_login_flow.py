@@ -900,7 +900,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     )
     assert "凭证已加密保存" in ev_same.sent[-1].payload[1]
 
-    # 4) 队伍已登记但发起人在本队已对应另一位活动队员 -> 拒绝并丢弃凭证，回复“该游戏账号已对应其他群成员”
+    # 4) 队伍已登记但发起人冲突（已对应另一位活动队员、已在其他小队、不在本群） -> 拒绝并丢弃凭证，分别回复具体原因
     plugin.credentials.delete(ALT_QQ)
     ev_conflict = run_scan_with_metadata(
         CAPTAIN,
@@ -914,8 +914,64 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
         },
     )
     assert plugin.credentials.get(ALT_QQ) is None
-    assert "该游戏账号已对应其他群成员" in ev_conflict.sent[-1].payload[1]
+    assert "这个群成员已经对应另一位活动队员" in ev_conflict.sent[-1].payload[1]
 
+    # 发起人已在其他小队中
+    OTHER_TEAM_MEMBER = "990000077"
+    bot.members.append({"user_id": OTHER_TEAM_MEMBER, "card": "别队群友"})
+    other_team = plugin.store.create_team(
+        umo="aiocqhttp:GroupMessage:123456",
+        platform_id="aiocqhttp",
+        group_id="123456",
+        registrant=OTHER_TEAM_MEMBER,
+        name="另一支小队",
+        link=LINK,
+    )
+    ev_other_team = run_scan_with_metadata(
+        OTHER_TEAM_MEMBER,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    assert plugin.credentials.get(ALT_QQ) is None
+    assert "这个 QQ 已在其他小队中" in ev_other_team.sent[-1].payload[1]
+    plugin.store.delete_team(other_team["team_id"])
+
+    # 发起人不在该已登记小队所在的群（在另一个已绑定群里通过私聊门禁，但不在本小队所在群）
+    OTHER_GROUP_MEMBER = "990000066"
+    plugin.store.update_settings(
+        {
+            "bindings": [
+                {"platform_id": "aiocqhttp", "group_id": "123456"},
+                {"platform_id": "aiocqhttp", "group_id": "654321"},
+            ]
+        }
+    )
+    plugin._member_cache[("aiocqhttp", "654321")] = (
+        module.time.monotonic() + 600,
+        {OTHER_GROUP_MEMBER},
+    )
+    ev_absent = run_scan_with_metadata(
+        OTHER_GROUP_MEMBER,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    assert plugin.credentials.get(ALT_QQ) is None
+    assert "只能对应本群成员" in ev_absent.sent[-1].payload[1]
+    plugin.store.update_settings(
+        {"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]}
+    )
     # 5) 队伍已登记：无论是尚未对应任何群成员（11），还是已对应他人（33 原本对应 OWNER）但新的未占用群成员 CROSS 发起登录并由该活动号扫码 -> 均可对应/改绑到发起人 CROSS
     ev_rebind = run_scan_with_metadata(
         CROSS,

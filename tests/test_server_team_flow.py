@@ -392,23 +392,132 @@ def test_panel_mapping_validates_current_group_and_authentication(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "suffix",
-    [
-        "&access_token=fictional-sensitive-value",
-        "&team_inv_code=second",
-        "#fictional-sensitive-value",
-    ],
-)
-def test_invite_link_rejects_unrelated_query_material(tmp_path, monkeypatch, suffix):
-    _, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+def test_invite_link_normalizes_share_params_and_rejects_invalid_links(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch)
     save(plugin)
-    replies = asyncio.run(
-        collect(plugin.cmd_create_team(FakeEvent(sender=OWNER), link=LINK + suffix))
+    share_suffix = (
+        "&trace_id=tr_fictional_123"
+        "&share_type=qq"
+        "&via_source=activity_page"
+        "#fictional-fragment-secret"
     )
-    assert not plugin.store.teams() and not http.calls
-    assert "fictional-sensitive-value" not in replies[0].payload[1]
 
+    async def scenario():
+        # 1) 建队接受带分享参数与片段的链接，只保存 team_inv_code，回复不回显丢弃参数
+        replies = await collect(
+            plugin.cmd_create_team(
+                FakeEvent(sender=OWNER), link=LINK + share_suffix
+            )
+        )
+        assert "fictional-fragment-secret" not in replies[0].payload[1]
+        assert "tr_fictional_123" not in replies[0].payload[1]
+        team = plugin.store.teams()[0]
+        assert team["link"] == LINK
+
+        # 2) 超核 链接 更新链接时同样规范化且不回显丢弃参数
+        new_base = LINK.replace("team_inv_code=team1", "team_inv_code=team2")
+        set_replies = await collect(
+            plugin.cmd_set_link(
+                FakeEvent(sender=OWNER),
+                link=new_base + "&trace_id=tr_set_456&via_source=copy#frag2",
+            )
+        )
+        assert set_replies[0].payload[1] == "已更新小队链接"
+        assert plugin.store.get_team(team["team_id"])["link"] == new_base
+
+        # 3) 管理页面 panel_set_link 同样规范化且不回显丢弃参数
+        panel_base = LINK.replace("team_inv_code=team1", "team_inv_code=team3")
+        module.request.username = "admin"
+        module.request.body = {
+            "link": panel_base + "&share_type=panel&trace_id=tr_panel_789#frag3"
+        }
+        res = await plugin.panel_set_link(team["team_id"])
+        assert res == ("json", {"link": panel_base})
+        assert plugin.store.get_team(team["team_id"])["link"] == panel_base
+
+        # 4) 缺少或含多个 team_inv_code、域名或路径不符时被拒，且回复不回显额外参数
+        for bad_link in (
+            LINK + "&team_inv_code=second&trace_id=secret-multi",
+            "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html?trace_id=secret-missing",
+            "https://evil.example.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html?team_inv_code=team1&trace_id=secret-domain",
+            "https://act.supercore.qq.com/other/path/index.html?team_inv_code=team1&trace_id=secret-path",
+            "ftp://act.supercore.qq.com/index.html?team_inv_code=team1",
+        ):
+            cmd_err = await collect(
+                plugin.cmd_set_link(FakeEvent(sender=OWNER), link=bad_link)
+            )
+            assert "secret-" not in cmd_err[0].payload[1]
+            module.request.body = {"link": bad_link}
+            panel_err = await plugin.panel_set_link(team["team_id"])
+            assert panel_err[0] == "error" and panel_err[2] == 400
+            assert "secret-" not in panel_err[1]
+        assert plugin.store.get_team(team["team_id"])["link"] == panel_base
+
+        # 5) 已保存的旧链接（含多余参数）在发送提醒与 overview 中按同样规则输出，不另做迁移
+        plugin.store.state["teams"][team["team_id"]]["link"] = (
+            LINK + "&trace_id=legacy_trace&share_type=old#legacy_frag"
+        )
+        _, overview = await plugin.panel_overview()
+        assert overview["teams"][0]["link"] == LINK
+        await plugin._run_reminders()
+        sent_text = texts(module, context.sent[-1][1])
+        assert LINK in sent_text
+        assert "legacy_trace" not in sent_text
+        assert "legacy_frag" not in sent_text
+
+    asyncio.run(scenario())
+
+
+def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        plugin.credentials.mark_invalid(CAPTAIN)
+        http.daily_done.add(OWNER)
+        http.scores = "3,7,2,1"
+
+        for p_on, g_on, expected_prompt in (
+            (True, True, "在本群或私聊 Bot 发送「/超核 登录」"),
+            (False, True, "在本群发送「/超核 登录」"),
+            (True, False, "重新私聊 Bot 发送「超核 登录」"),
+            (False, False, "在管理页面重新录入凭证"),
+        ):
+            plugin.store.update_settings(
+                {
+                    "private_login_enabled": p_on,
+                    "group_login_enabled": g_on,
+                }
+            )
+            plugin.store.mark_credential_invalid(team["team_id"], CAPTAIN)
+            await plugin._run_reminders()
+            chain = context.sent[-1][1]
+            # 渲染为带 @ 占位符的完整文本，验证分段换行
+            rendered = "".join(
+                item.text
+                if isinstance(item, module.Comp.Plain)
+                else f"@{item.qq}"
+                if isinstance(item, module.Comp.At)
+                else "[CARD]"
+                for item in chain.chain
+            )
+            assert "未对应或退出提醒的队员不会被 @" not in rendered
+            lines = rendered.splitlines()
+            assert lines[0] == "【超核签到】示例远帆 的小队"
+            assert lines[1].startswith(f"@{OWNER} 成行礼、10 分档礼包已满足条件且尚未领取")
+            assert lines[2].startswith(
+                f"活动凭证已失效，请凭证所有者{expected_prompt}："
+            )
+            assert f"@{CAPTAIN}" in lines[2] and f"@{OWNER}" in lines[2]
+            assert lines[3] == "[CARD]"
+            assert lines[4] == LINK
+
+    asyncio.run(scenario())
 
 @pytest.mark.parametrize("unknown", [False, True])
 def test_explicit_confirmation_refreshes_without_forcing_done(

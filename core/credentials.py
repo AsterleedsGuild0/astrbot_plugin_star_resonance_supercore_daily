@@ -60,7 +60,6 @@ _REASONS = {
     "multiple_self": "扫码登录的账号不在活动小队内",
     "malformed_identity": "扫码登录的账号不在活动小队内",
     "mismatch": "扫码登录的账号不在活动小队内",
-    "mapped_other": "该游戏账号已对应其他群成员",
 }
 
 

@@ -47,6 +47,8 @@ this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "p
 this.teamHTML = renderTeam(team);
 state.mapping = {team: team.team_id, member: "fictional-other", qq: "", error: "只能对应本群成员"};
 this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
+state.linking = {team: team.team_id, link: "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional", error: "小队链接必须带有效的 team_inv_code"};
+this.linkingHTML = renderTeam({...team, link: "https://act.supercore.qq.com/sample/index.html?team_inv_code=fictional"});
 this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
 this.rewardHTML = renderTiles({...team, members: [member, unmapped], rewards: [
   {value: 10, name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ==", state: "reached", fill: 1, note: "已达成"},
@@ -89,6 +91,8 @@ assert(visible(context.manualHTML).includes("青岚"));
 assert(context.unmappedHTML.includes('data-member="fictional-other"'));
 assert(context.mappingHTML.includes('name="qq"') && !context.mappingHTML.includes("<select"));
 assert(visible(context.mappingHTML).includes("浮光") && visible(context.mappingHTML).includes("只能对应本群成员"));
+assert(context.teamHTML.includes('data-action="edit-link"'));
+assert(context.linkingHTML.includes('name="link"') && visible(context.linkingHTML).includes("小队链接必须带有效的 team_inv_code"));
 assert(context.sourceNote.includes("09:00"));
 assert.equal((context.rewardHTML.match(/class="milestone is-/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/class="reward-art"/g) || []).length, 5);

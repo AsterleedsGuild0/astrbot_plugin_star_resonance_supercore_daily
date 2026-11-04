@@ -2202,6 +2202,7 @@ h1 {
 .mapping-form .btn { height: 36px; }
 .mapping-form .form-error, .mapping-form small { width: 100%; margin-right: 0; }
 .mapping-form small { color: var(--ink-3); }
+.link-surface { margin: 0 20px; padding: 16px 0; }
 @media (max-width: 700px) {
   .server-team .roster, [data-scheme="light"] .server-team .roster { grid-template-columns: minmax(0, 1fr); }
 }

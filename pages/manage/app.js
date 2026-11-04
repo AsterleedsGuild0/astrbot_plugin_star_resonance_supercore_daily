@@ -17,6 +17,7 @@ const state = {
   syncing: null,
   refreshing: new Set(),
   mapping: null,
+  linking: null,
   times: [],
 };
 
@@ -294,6 +295,21 @@ function mappingEditor(team) {
   </div>`;
 }
 
+function linkEditor(team) {
+  const editor = state.linking;
+  if (editor?.team !== team.team_id) return "";
+  return `<div class="mapping-surface link-surface" id="link-${esc(team.team_id)}" aria-label="小队链接">
+    <form class="mapping-form link-form" data-team="${esc(team.team_id)}" novalidate>
+      <label class="field"><span>活动小队链接</span>
+        <input name="link" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="粘贴活动页分享链接" value="${esc(editor.link ?? "")}" required ${editor.saving ? "disabled" : ""} /></label>
+      <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存链接"}</button>
+      <button class="btn btn-quiet btn-small" type="button" data-action="cancel-link" ${editor.saving ? "disabled" : ""}>取消</button>
+      ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
+      <small>自动保留 team_inv_code，丢弃其余查询参数与片段。</small>
+    </form>
+  </div>`;
+}
+
 function memberRow(member, team) {
   const name = member.label || "队员";
   if (!team.server_team_id) {
@@ -374,8 +390,9 @@ function renderTeam(team) {
         </div>
       </section>
     </div>
+    ${linkEditor(team)}
     <footer class="team-foot">
-      <span class="team-link">${ICONS.link}<span>${team.link ? "已登记活动小队链接" : "未登记小队链接"}</span></span>
+      <span class="team-link">${ICONS.link}<span>${team.link ? "已登记活动小队链接" : "未登记小队链接"}</span><button class="btn btn-quiet btn-small" type="button" data-action="edit-link" data-team="${esc(team.team_id)}" aria-expanded="${state.linking?.team === team.team_id}" aria-controls="link-${esc(team.team_id)}" ${state.linking?.team === team.team_id ? "disabled" : ""}>${team.link ? "更换链接" : "录入链接"}</button></span>
       ${teamActions(team)}
     </footer>
   </article>`;
@@ -933,6 +950,16 @@ document.addEventListener("click", async (event) => {
     if (state.mapping?.saving) return;
     state.mapping = null;
     renderTeams();
+  } else if (action === "edit-link") {
+    if (state.linking?.saving) return;
+    const team = state.overview.teams.find((item) => item.team_id === target.dataset.team);
+    state.linking = { team: target.dataset.team, link: team?.link || "", error: "" };
+    renderTeams();
+    document.querySelector(".link-form input")?.focus();
+  } else if (action === "cancel-link") {
+    if (state.linking?.saving) return;
+    state.linking = null;
+    renderTeams();
   } else if (action === "sync") {
     const id = target.dataset.team;
     const team = state.overview.teams.find((item) => item.team_id === id);
@@ -1060,6 +1087,40 @@ document.addEventListener("submit", async (event) => {
     editor.error = error.message || "对应失败，请核对 QQ 号是否在本群";
     renderTeams();
     document.querySelector(".mapping-form input")?.select();
+    return;
+  }
+  editor.saving = false;
+  renderTeams();
+});
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest(".link-form");
+  if (!form) return;
+  event.preventDefault();
+  const editor = state.linking;
+  if (!editor || editor.saving) return;
+  const link = String(new FormData(form).get("link") || "").trim();
+  editor.link = link;
+  if (!link) {
+    editor.error = "请填写小队链接";
+    renderTeams();
+    document.querySelector(".link-form input")?.focus();
+    return;
+  }
+  editor.error = "";
+  editor.saving = true;
+  renderTeams();
+  try {
+    await bridge.apiPost(`panel/teams/${encodeURIComponent(form.dataset.team)}/link`, { link });
+    state.linking = null;
+    await loadOverview();
+    renderAll();
+    showToast("已更新小队链接");
+  } catch (error) {
+    editor.saving = false;
+    editor.error = error.message || "链接保存失败，请核对活动页地址与 team_inv_code";
+    renderTeams();
+    document.querySelector(".link-form input")?.select();
     return;
   }
   editor.saving = false;

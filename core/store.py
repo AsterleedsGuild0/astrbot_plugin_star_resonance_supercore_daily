@@ -6,12 +6,14 @@ import copy
 import json
 import os
 import tempfile
+import re
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from . import timeutil
 
@@ -92,6 +94,30 @@ def _empty_state(month: str) -> dict[str, Any]:
         "days": {},
     }
 
+
+def _base_url(url: str) -> str:
+    parts = urlsplit(url.strip())
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def normalize_team_link(link: str, expected_url: str = "") -> str:
+    """校验域名、路径与唯一有效的 team_inv_code，只保留 team_inv_code 返回规范化链接。"""
+    raw = link.strip() if isinstance(link, str) else ""
+    if not raw.lower().startswith(("http://", "https://")):
+        raise TeamError("小队链接必须以 http:// 或 https:// 开头")
+    expected = (expected_url or "").strip()
+    if expected and _base_url(raw) != _base_url(expected):
+        raise TeamError("小队链接必须指向本期活动页")
+    parts = urlsplit(raw)
+    if not parts.netloc:
+        raise TeamError("小队链接必须指向本期活动页")
+    query = parse_qs(parts.query, keep_blank_values=True)
+    codes = query.get("team_inv_code", [])
+    if len(codes) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", codes[0]):
+        raise TeamError("小队链接必须带有效的 team_inv_code")
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, f"team_inv_code={codes[0]}", "")
+    )
 def _leader_team_name(members: dict[str, Any]) -> str | None:
     leader = next((item for item in members.values() if item.get("leader")), None)
     name = str((leader or {}).get("name") or "").strip()
