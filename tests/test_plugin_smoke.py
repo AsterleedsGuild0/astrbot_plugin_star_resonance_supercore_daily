@@ -825,6 +825,29 @@ def test_join_reply_uses_mention_names(tmp_path):
     assert text == "已加入：乙、1003"
 
 
+def test_reload_removes_stale_owned_panel_routes_and_terminate_unregisters(tmp_path):
+    module, plugin, context = load_plugin(tmp_path)
+    prefix = f"/{module.PLUGIN_NAME}/panel/"
+    other = ("/another_plugin/panel/overview", object(), ["GET"], "other")
+    context.registered_web_apis = [
+        other, (prefix + "retired", plugin.panel_overview, ["GET"], "old"),
+    ]
+    original_register = context.register_web_api
+
+    def register(route, handler, methods, desc):
+        original_register(route, handler, methods, desc)
+        context.registered_web_apis.append((route, handler, methods, desc))
+
+    context.register_web_api = register
+    fresh = module.SupercoreCheckin(context)
+    routes = [route[0] for route in context.registered_web_apis]
+    assert prefix + "retired" not in routes
+    assert routes.count(prefix + "overview") == 1
+    assert other in context.registered_web_apis
+    asyncio.run(fresh.terminate())
+    assert context.registered_web_apis == [other]
+
+
 def test_panel_sync_points(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)
     team = make_team(plugin)

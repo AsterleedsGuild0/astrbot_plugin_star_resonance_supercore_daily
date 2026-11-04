@@ -158,8 +158,13 @@ class Client:
     def __init__(self):
         self.responses = []
         self.calls = []
+        self.role_calls = []
+        self.role_response = {"ret": 0, "roles": [ROLE]}
 
     def post(self, url, **kwargs):
+        if url.endswith("/GetRecentRoleList"):
+            self.role_calls.append((url, kwargs))
+            return Response(self.role_response)
         self.calls.append((url, kwargs))
         if not self.responses:
             raise AssertionError("Unexpected synthetic HTTP request")
@@ -430,6 +435,49 @@ def test_claim_daily_missing_role_and_existing_claim_do_not_call_522114(harness)
         result = (await harness.service.claim_daily(team["team_id"]))[2]
         assert result["status"] == "already"
         assert all(request["json"]["flow_id"] != 522114 for _, request in harness.client.calls)
+
+    asyncio.run(run())
+
+
+def test_claim_daily_corrects_team_game_app_id_from_pinned_recent_role(harness):
+    async def run():
+        team = await harness.create()
+        members = mates()
+        members[2]["gameGopenid"] = "1488"
+        harness.client.responses.extend([
+            info(members=members), quota(rewards={"522114": {"remain": 1}}),
+            envelope({"ret": 0}), quota(rewards={"522114": {"remain": 0}}),
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "claimed"
+        claim = next(request for _, request in harness.client.calls
+                     if request["json"]["flow_id"] == 522114)
+        assert claim["json"]["role"]["game_app_id"] == ROLE["game_app_id"]
+        assert harness.credentials.usable(OWNER)["role"] == ROLE
+        assert len(harness.client.role_calls) == 1
+        assert harness.client.role_calls[0][1]["headers"]["T-OPENID"] == OPENID + OWNER
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("payload,status", [
+    ({"ret": 0, "roles": []}, "no_role"),
+    ({"ret": 0, "roles": [ROLE, ROLE]}, "no_role"),
+    ({"ret": 50003}, "failed"),
+    ({"ret": 7001}, "invalid_credential"),
+])
+def test_claim_daily_stops_when_canonical_role_cannot_be_verified(harness, payload, status):
+    async def run():
+        team = await harness.create()
+        harness.client.role_response = payload
+        harness.client.responses.append(info())
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == status
+        assert all(request["json"]["flow_id"] != 522114
+                   for _, request in harness.client.calls)
+        if status == "invalid_credential":
+            assert harness.credentials.usable(OWNER) is None
+            assert harness.store.get_team(team["team_id"])["pending_invalid_owners"] == [OWNER]
 
     asyncio.run(run())
 

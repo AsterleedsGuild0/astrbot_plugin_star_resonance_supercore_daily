@@ -38,6 +38,7 @@ class Response:
 class ActivityHTTP:
     def __init__(self):
         self.calls = []
+        self.role_calls = []
         self.fail = None
         self.scores = "3,7,2,1"
         self.claimed = set()
@@ -49,6 +50,16 @@ class ActivityHTTP:
         self.reward_remains = {"522116": 1}
 
     def post(self, url, **kwargs):
+        if url.endswith("/GetRecentRoleList"):
+            owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
+            self.role_calls.append(owner)
+            return Response({"ret": self.fail or 0, "roles": [{
+                "partition_name": "RmljdGlvbmFsQXJlYQ==", "partition_id": 1001,
+                "role_name": "RmljdGlvbmFsUm9sZQ==", "role_id": "317823",
+                "game_open_id": "fictional-game-openid-" + owner,
+                "game_app_id": "1112123139", "device": "android",
+                "area_id": 1001, "plat_id": 1,
+            }]})
         flow = int(kwargs["json"]["flow_id"])
         assert flow in {522109, 522121, 521971, 522114}
         owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
@@ -287,7 +298,7 @@ def test_auto_claim_reflects_in_subsequent_reminder_without_mentioning_no_creden
         original_post = http.post
 
         def custom_post(url, **kwargs):
-            flow = int(kwargs["json"]["flow_id"])
+            flow = int(kwargs["json"].get("flow_id", -1))
             owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
             http.daily_qualified = owner != CAPTAIN or flow != 521971
             return original_post(url, **kwargs)
@@ -356,7 +367,7 @@ def test_cmd_claim_manual_outcomes_and_shared_team_lock(tmp_path, monkeypatch):
 
         def gated_post(url, **kwargs):
             resp = original_post(url, **kwargs)
-            flow = int(kwargs["json"]["flow_id"])
+            flow = int(kwargs["json"].get("flow_id", -1))
             gated = GatedResponse(resp.payload)
             gated.wait = flow == 522114
             return gated
