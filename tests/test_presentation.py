@@ -277,6 +277,7 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         "source_note": "服务器",
         "monthly_checkins": 3,
         "top_tier": 100,
+        "gifts": rewards.gift_metadata(embedded=True),
         "tiers": rewards.tier_metadata(125, embedded=True),
         "unknown_rewards": [{"label": "未知<队员>", "items": "成行礼"}],
         "notes": ["GENERIC_CLAIM_ADVICE_SENTINEL"],
@@ -297,6 +298,16 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, cong
         assert tier["name"] in row
         assert f"× {tier['quantity']}" in row
         assert f"{tier['value']} 分" in row
+    gift_rows = re.findall(r'<li class="gift-item">(.*?)</li>', body, re.S)
+    assert len(gift_rows) == 3
+    for gift_row, gift in zip(gift_rows, data["gifts"]):
+        assert gift_row.count("<img ") == 1
+        assert gift["name"] in gift_row
+        assert f"× {gift['quantity']}" in gift_row
+    assert (
+        body.index('class="gift-items"')
+        < body.index('class="milestones"')
+    )
     assert (
         body.index('class="roster')
         < body.index('class="points"')

@@ -136,6 +136,16 @@ body {
 .points-note { margin-left: auto; font-size: 19px; color: var(--ink-3); }
 .headline { font-size: 23px; font-weight: 600; line-height: 1.45; color: var(--ink); }
 .milestones { list-style: none; margin-top: 12px; padding-left: 20px; }
+.reward-row { margin-top: 16px; }
+.tier-row { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.reward-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.reward-row-title { font-size: 19px; font-weight: 600; color: var(--ink-2); }
+.reward-row-note { font-size: 17px; color: var(--ink-3); }
+.gift-items { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.gift-item { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 12px 8px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--line); }
+.gift-item .reward-well { width: 88px; margin-bottom: 8px; }
+.gift-item .reward-name { font-size: 18px; line-height: 1.3; }
+.gift-item .reward-quantity { margin-top: 2px; font-size: 17px; }
 .milestone { position: relative; display: grid; grid-template-columns: 88px minmax(0, 1fr) 84px; gap: 16px; align-items: center; height: 112px; padding-left: 24px; }
 .milestone-axis { position: absolute; left: 0; top: -50%; width: 3px; height: 100%; background: var(--line); }
 .milestone:first-child .milestone-axis { top: 0; height: 50%; }
@@ -192,6 +202,21 @@ _CHECK = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'
 _RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>'
 
 _TIERS = """
+  {% if gifts %}
+  <div class="reward-row gift-row">
+    <div class="reward-row-head"><h3 class="reward-row-title">小队成行礼</h3><span class="reward-row-note">每月 8 日开放领取</span></div>
+    <ul class="gift-items" aria-label="小队成行礼">
+    {% for gift in gifts %}
+      <li class="gift-item">
+        <div class="reward-well"><img class="reward-art" src="{{ gift.image|e }}" alt=""></div>
+        <div><h4 class="reward-name">{{ gift.name|e }}</h4><span class="reward-quantity">× {{ gift.quantity|e }}</span></div>
+      </li>
+    {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  <div class="reward-row tier-row">
+    <div class="reward-row-head"><h3 class="reward-row-title">小队积分档位奖励</h3></div>
   <ol class="milestones">
   {% for tier in tiers %}
     <li class="milestone is-{{ tier.state|e }}" style="--fill:{{ tier.fill|e }}">
@@ -202,6 +227,7 @@ _TIERS = """
     </li>
   {% endfor %}
   </ol>
+  </div>
   {% if server_mode and unknown_rewards %}
   <p class="unknown-rewards">状态未知：{% for reward in unknown_rewards %}{{ reward.label|e }}（{{ reward["items"]|e }}）{% if not loop.last %}；{% endif %}{% endfor %}</p>
   {% endif %}

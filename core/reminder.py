@@ -121,6 +121,11 @@ def tier_tiles(points: int) -> list[dict[str, Any]]:
     return rewards.tier_metadata(points, embedded=True)
 
 
+def gift_tiles() -> list[dict[str, Any]]:
+    """Shared formation gift artwork and quantities."""
+    return rewards.gift_metadata(embedded=True)
+
+
 def date_label(today: str) -> str:
     try:
         current = datetime.strptime(today, "%Y-%m-%d")
@@ -234,6 +239,7 @@ def compose_status_card(
     else:
         roster_title = "今天全员已签"
     tiers = tier_tiles(points)
+    gifts = gift_tiles()
     return cards.STATUS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
@@ -244,6 +250,7 @@ def compose_status_card(
         "total": len(rows),
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
+        "gifts": gifts,
         "tiers": tiers,
         "unknown_rewards": unknown_rewards,
         "caption": caption,
@@ -288,6 +295,7 @@ def compose_congrats_card(
         "date_label": date_label(today),
         "points": points,
         "top_tier": max(tiers_reached(points), default=0),
+        "gifts": status["gifts"],
         "tiers": status["tiers"],
         "unknown_rewards": status["unknown_rewards"],
         "monthly_checkins": sum(member_days.values()),
