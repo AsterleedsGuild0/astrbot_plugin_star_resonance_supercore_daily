@@ -166,18 +166,32 @@ def test_settings_validation(tmp_path):
         store.update_settings({"act_id": 0})
 
     before = store.settings_snapshot()
+    assert "claim_times" not in before
+    for bad_time in ("00:00", "00:10"):
+        with pytest.raises(SettingsError):
+            store.update_settings({"reminder_times": [bad_time]})
     with pytest.raises(SettingsError):
-        store.update_settings({"claim_times": ["10:00", "10:00"]})
+        store.update_settings({"reminder_times": ["10:00", "10:00"]})
     assert store.settings_snapshot() == before
-    assert store.update_settings({"claim_times": []})["claim_times"] == []
+    assert store.update_settings({"reminder_times": []})["reminder_times"] == []
     saved = store.update_settings(
-        {"reminder_times": ["09:30", "21:15"], "claim_times": ["09:35", "21:20"],
+        {"reminder_times": ["00:11", "09:30", "21:15"], "claim_times": ["09:35"],
          "activity_url": "https://example.com/a"}
     )
-    assert saved["reminder_times"] == ["09:30", "21:15"]
-    assert saved["claim_times"] == ["09:35", "21:20"]
+    assert saved["reminder_times"] == ["00:11", "09:30", "21:15"]
+    assert "claim_times" not in saved
     assert store.settings_snapshot()["activity_url"] == "https://example.com/a"
 
+    store.settings_path.write_text(
+        json.dumps({
+            "reminder_times": ["00:00", "00:10", "bad", "10:00", "10:00"],
+            "claim_times": ["10:05"],
+        }),
+        encoding="utf-8",
+    )
+    reloaded, _ = make_store(tmp_path)
+    assert reloaded.settings_snapshot()["reminder_times"] == ["10:00"]
+    assert "claim_times" not in reloaded.settings_snapshot()
 
 def test_delete_team_removes_day_records(tmp_path):
     store, _ = make_store(tmp_path)

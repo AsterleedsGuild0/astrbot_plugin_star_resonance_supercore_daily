@@ -44,6 +44,8 @@ class ActivityHTTP:
         self.daily_done = set()
         self.daily_unknown = set()
         self.only_owner = False
+        self.daily_qualified = True
+        self.claim_ret = 0
         self.reward_remains = {"522116": 1}
 
     def post(self, url, **kwargs):
@@ -104,8 +106,9 @@ class ActivityHTTP:
                 "totalPoint": sum(int(value) for value in self.scores.split(",")),
             }
         elif flow == 522114:
-            self.daily_done.add(owner)
-            business = {"ret": 0}
+            if self.claim_ret == 0:
+                self.daily_done.add(owner)
+            business = {"ret": self.claim_ret}
         else:
             business = {
                 "ret": 0,
@@ -119,7 +122,8 @@ class ActivityHTTP:
             }
             if owner not in self.daily_unknown:
                 business["holdList"]["522114"] = {
-                    "remain": 0 if owner in self.daily_done else 1
+                    "remain": 0 if owner in self.daily_done else 1,
+                    "giftQualified": 1 if self.daily_qualified else 0,
                 }
         return Response({"ret": 0, "data": json.dumps(business)})
 
@@ -227,33 +231,150 @@ def test_creation_requires_credential_and_captures_server_snapshot(
     asyncio.run(scenario())
 
 
-def test_daily_claim_scheduler_notifies_once_and_syncs_points(tmp_path, monkeypatch):
+def test_daily_claim_scheduler_is_silent_deduplicates_per_slot_and_syncs_points(tmp_path, monkeypatch):
     module, plugin, context, http, now = setup(tmp_path, monkeypatch)
     http.only_owner = True
     http.scores = "3"
 
     async def scenario():
+        assert plugin._claim_times() == ["09:50", "16:50", "20:50"]
         team = await create(plugin)
         await plugin._run_claims()
         assert [flow for flow, _ in http.calls[2:]] == [522109, 521971, 522114, 521971, 522109, 522121, 521971]
         assert plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"] == "done"
         assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
-        assert "已自动领取" in texts(module, context.sent[-1][1])
-        sent = len(context.sent)
+        assert plugin.store.day_record(team["team_id"])["claim_slots"] == ["09:50"]
+        assert context.sent == []
         http.scores = "4"
         calls = len(http.calls)
+        # Same slot on the same day does not execute again.
+        await plugin._run_claims()
+        assert len(http.calls) == calls
+        assert context.sent == []
+        # Next derived slot (16:50) runs once, sees already claimed, does not refresh points.
+        later = datetime(2026, 11, 8, 16, 50, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: later)
+        plugin.store._clock = lambda: later
+        plugin.activity.clock = lambda: later
         await plugin._run_claims()
         assert [flow for flow, _ in http.calls[calls:]] == [522109, 521971]
-        assert len(context.sent) == sent
-        # No new successful claim means no extra team-points refresh.
         assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 3
-        await plugin._run_claims()
-        assert len(context.sent) == sent
+        assert plugin.store.day_record(team["team_id"])["claim_slots"] == ["09:50", "16:50"]
+        assert context.sent == []
         calls = len(http.calls)
-        plugin.store.update_settings({"claim_times": []})
-        # Empty schedules never produce a next fire, hence no claim callback.
+        plugin.store.update_settings({"reminder_times": []})
+        assert plugin._claim_times() == []
         assert module.timeutil.next_fire(now, plugin._claim_times()) is None
         assert len(http.calls) == calls
+
+    asyncio.run(scenario())
+
+
+def test_auto_claim_reflects_in_subsequent_reminder_without_mentioning_no_credential(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=5)
+    http.reward_remains = {}
+
+    async def scenario():
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        # Map CROSS (no credential); OWNER is claimed; CAPTAIN is not logged in to game.
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
+            )
+        )
+        original_post = http.post
+
+        def custom_post(url, **kwargs):
+            flow = int(kwargs["json"]["flow_id"])
+            owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
+            http.daily_qualified = owner != CAPTAIN or flow != 521971
+            return original_post(url, **kwargs)
+
+        http.post = custom_post
+        await plugin._run_claims()
+        assert context.sent == []
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        # OWNER is done (not mentioned); CAPTAIN is pending (mentioned); CROSS has no credential (not mentioned).
+        assert mentions(module, context.sent[-1][1]) == [CAPTAIN]
+        assert plugin.store.day_record(team["team_id"])["claims"]["33"]["status"] == "no_credential"
+
+    asyncio.run(scenario())
+
+def test_cmd_claim_manual_outcomes_and_shared_team_lock(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin)
+        activity_url = plugin.store.settings_snapshot()["activity_url"]
+
+        # 1. No credential member -> login prompt
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        reply = await collect(plugin.cmd_claim(FakeEvent(sender=CROSS)))
+        assert "登录" in reply[0].payload[1]
+        assert activity_url not in reply[0].payload[1]
+
+        # 2. Not logged in to game -> reason + activity_url
+        http.daily_qualified = False
+        reply = await collect(plugin.cmd_claim(FakeEvent(sender=OWNER)))
+        assert reply[0].payload[1] == f"{module.CLAIM_MESSAGES['not_logged_in']}\n{activity_url}"
+
+        # 3. Failed (e.g. business error) -> reason + activity_url
+        http.daily_qualified = True
+        http.claim_ret = -3001
+        reply = await collect(plugin.cmd_claim(FakeEvent(sender=OWNER)))
+        assert reply[0].payload[1] == f"{module.CLAIM_MESSAGES['failed']}\n{activity_url}"
+
+        # 4. Success -> CLAIM_MESSAGES["claimed"] and refreshes team points
+        http.claim_ret = 0
+        http.scores = "4,7,2,1"
+        reply = await collect(plugin.cmd_claim(FakeEvent(sender=OWNER)))
+        assert reply[0].payload[1] == module.CLAIM_MESSAGES["claimed"]
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 14
+
+        # 5. Already claimed -> CLAIM_MESSAGES["already"]
+        reply = await collect(plugin.cmd_claim(FakeEvent(sender=OWNER)))
+        assert reply[0].payload[1] == module.CLAIM_MESSAGES["already"]
+
+        # 6. Concurrent trigger reuses team lock without duplicate 522114 requests
+        http.daily_done.clear()
+        gate = asyncio.Event()
+        original_post = http.post
+
+        class GatedResponse(Response):
+            async def __aenter__(self):
+                if self.wait:
+                    await gate.wait()
+                return self
+
+        def gated_post(url, **kwargs):
+            resp = original_post(url, **kwargs)
+            flow = int(kwargs["json"]["flow_id"])
+            gated = GatedResponse(resp.payload)
+            gated.wait = flow == 522114
+            return gated
+
+        http.post = gated_post
+        before_522114 = sum(1 for flow, _ in http.calls if flow == 522114)
+        t1 = asyncio.create_task(collect(plugin.cmd_claim(FakeEvent(sender=OWNER))))
+        t2 = asyncio.create_task(collect(plugin.cmd_claim(FakeEvent(sender=OWNER))))
+        await asyncio.sleep(0.02)
+        gate.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        after_522114 = sum(1 for flow, _ in http.calls if flow == 522114)
+        assert after_522114 - before_522114 == 1
+        assert {r1[0].payload[1], r2[0].payload[1]} == {
+            module.CLAIM_MESSAGES["claimed"],
+            module.CLAIM_MESSAGES["already"],
+        }
 
     asyncio.run(scenario())
 

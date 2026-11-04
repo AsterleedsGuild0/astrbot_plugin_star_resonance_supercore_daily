@@ -716,7 +716,8 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     })
     assert result[0] == "json"
     assert plugin.store.settings_snapshot()["reminder_times"] == ["12:30"]
-    assert plugin.store.settings_snapshot()["claim_times"] == ["12:35"]
+    assert "claim_times" not in plugin.store.settings_snapshot()
+    assert plugin._claim_times() == ["12:20"]
     assert plugin.store.is_bound("aiocqhttp", "123456")
     assert calls == [("reminder, daily_claim, congrats", "stop"),
                      ("reminder, daily_claim, congrats", "start")]
