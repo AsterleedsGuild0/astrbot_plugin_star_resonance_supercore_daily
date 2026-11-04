@@ -204,19 +204,56 @@ function progressCaption(team) {
 }
 
 
+function safeArt(value) {
+  // Plugin Pages signs static asset references only; backend embeds the bundled JPG.
+  return typeof value === "string" && value.length <= 262144
+    && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : "";
+}
+
+function claimedAvatars(members) {
+  if (!members.length) return "";
+  const names = members.map((m) => (m.mapped ? m.group_label || "群成员" : m.label || "队员")).join("、");
+  const items = members.map((member) => {
+    const name = member.mapped ? member.group_label || "群成员" : member.label || "队员";
+    const url = member.mapped ? member.group_avatar || qqAvatar(member.qq) : member.activity_avatar;
+    return `<span class="claimer" title="${esc(name)} 已领取">${avatar(url, name, "avatar-claimer")}</span>`;
+  }).join("");
+  return `<div class="reward-claimers" aria-label="已领取：${esc(names)}">${items}</div>`;
+}
+
+function renderGifts(team) {
+  const gifts = team.gifts || [];
+  if (!gifts.length) return "";
+  const claimed = team.server_team_id
+    ? (team.members || []).filter((member) => member.gift_status === "claimed")
+    : [];
+  const items = gifts.map((item) => {
+    const image = safeArt(item.image);
+    return `<li class="gift-item">
+      <span class="reward-art-well">${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}</span>
+      <div class="reward-description"><h5 class="reward-name">${esc(item.name)}</h5><span class="reward-quantity">× ${esc(item.quantity)}</span>${claimedAvatars(claimed)}</div>
+    </li>`;
+  }).join("");
+  return `<div class="reward-row gift-row">
+    <div class="reward-row-head"><h5>小队成行礼</h5><span class="reward-row-note">每月 8 日开放领取</span></div>
+    <ul class="gift-items" aria-label="小队成行礼">${items}</ul>
+  </div>`;
+}
+
 function renderTiles(team) {
   const items = (team.rewards || []).map((tier) => {
-    // Plugin Pages signs static asset references only; backend embeds the bundled JPG.
-    const image = typeof tier.image === "string" && tier.image.length <= 262144
-      && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(tier.image) ? tier.image : "";
+    const image = safeArt(tier.image);
+    const claimed = team.server_team_id
+      ? (team.members || []).filter((member) => (member.reward_claims || {})[String(tier.value)] === "claimed")
+      : [];
     return `<li class="milestone is-${esc(tier.state)}" style="--fill:${Math.min(1, Math.max(0, Number(tier.fill) || 0))}">
       <span class="milestone-axis" aria-hidden="true"></span>
       <span class="reward-art-well">${image ? `<img class="reward-art" src="${esc(image)}" alt="" loading="lazy">` : ""}</span>
-      <div class="reward-description"><h4 class="reward-name">${esc(tier.name)}</h4><span class="reward-quantity">× ${esc(tier.quantity)}</span></div>
+      <div class="reward-description"><h5 class="reward-name">${esc(tier.name)}</h5><span class="reward-quantity">× ${esc(tier.quantity)}</span>${claimedAvatars(claimed)}</div>
       <div class="tier-summary"><span class="tier-value">${esc(tier.value)}<small> 分</small></span><span class="tier-note">${esc(tier.note)}</span></div>
     </li>`;
   }).join("");
-  return `<ol class="milestones" aria-label="官方奖品与积分门槛">${items}</ol>`;
+  return `<ol class="milestones" aria-label="小队积分档位奖励">${items}</ol>`;
 }
 
 function statusChip(team) {
@@ -231,14 +268,6 @@ function statusChip(team) {
   const when = next && state.overview.activity.active ? relativeDay(next, state.overview.now) : null;
   const tail = when ? ` · ${when.day === "今天" ? "" : when.day}${when.time} 提醒` : "";
   return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人未签${esc(tail)}</span>`;
-}
-
-function claimNote(member) {
-  const claims = member.reward_claims || {};
-  const claimed = TIERS.filter((tier) => claims[String(tier)] === "claimed");
-  const unknown = TIERS.filter((tier) => !["claimed", "unclaimed"].includes(claims[String(tier)]));
-  const summary = claimed.length ? `本人已领取 ${claimed.join(" / ")} 分档` : unknown.length === TIERS.length ? "本人领取状态未知" : "本人已领取：无";
-  return summary + (unknown.length && unknown.length < TIERS.length ? "；其余状态未知" : "");
 }
 
 function mappingControl(member, team) {
@@ -283,15 +312,6 @@ function memberRow(member, team) {
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${dailyLabels[daily]}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
   </li>`;
-}
-
-function personalRewards(team) {
-  if (!team.server_team_id) return "";
-  const giftLabels = { unopened: "未开放", pending: "待领取", claimed: "已领取", unknown: "未知" };
-  return `<div class="personal-rewards"><h4>个人领取情况</h4><table class="claim-table">
-    <thead><tr><th scope="col">队员</th><th scope="col">成行礼</th><th scope="col">档位领取</th></tr></thead>
-    <tbody>${team.members.map((member) => `<tr><td>${esc(member.mapped ? member.group_label || "群成员" : member.label || "队员")}</td><td>${giftLabels[member.gift_status] || "未知"}</td><td>${esc(claimNote(member))}</td></tr>`).join("")}</tbody>
-    </table></div>`;
 }
 
 function teamActions(team) {
@@ -347,8 +367,11 @@ function renderTeam(team) {
       </div>
       <section class="reward-block">
         <h4>活动奖品</h4>
-        ${renderTiles(team)}
-        ${personalRewards(team)}
+        ${renderGifts(team)}
+        <div class="reward-row tier-row">
+          <div class="reward-row-head"><h5>小队积分档位奖励</h5></div>
+          ${renderTiles(team)}
+        </div>
       </section>
     </div>
     <footer class="team-foot">

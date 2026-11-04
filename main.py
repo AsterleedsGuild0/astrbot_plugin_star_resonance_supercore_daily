@@ -1190,6 +1190,7 @@ class SupercoreCheckin(Star):
                         }
                     ),
                     "rewards": rewards.tier_metadata(points, embedded=True),
+                    "gifts": rewards.gift_metadata(embedded=True),
                     "tiers_reached": reminder.tiers_reached(points),
                     "next_tier": next(
                         (tier for tier in rewards.TIER_VALUES if points < tier), None

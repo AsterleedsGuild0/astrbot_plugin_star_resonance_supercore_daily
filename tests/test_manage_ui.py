@@ -32,7 +32,11 @@ this.memberHTML = memberRow(member, team);
 this.caption = progressCaption(team);
 const unmapped = {...member, member_id: "fictional-other", number: 2, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
 this.unmappedHTML = memberRow(unmapped, team);
-this.claimsHTML = personalRewards({...team, members: [member, unmapped]});
+this.giftHTML = renderGifts({...team, members: [member, unmapped], gifts: [
+  {name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ=="},
+  {name: "绑定蔷薇宝石", quantity: 66, image: "data:image/jpeg;base64,Yw=="},
+  {name: "家园币袋子", quantity: 10, image: "data:image/jpeg;base64,ZA=="},
+]});
 this.fallbackHTML = memberRow({...member, group_label: ""}, team);
 this.manualHTML = memberRow({...member, done: true}, {...team, server_team_id: null});
 this.optedOutHTML = memberRow({...member, reminder_enabled: false}, team);
@@ -44,7 +48,7 @@ this.teamHTML = renderTeam(team);
 state.mapping = {team: team.team_id, member: "fictional-other", qq: "", error: "只能对应本群成员"};
 this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
 this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
-this.rewardHTML = renderTiles({...team, rewards: [
+this.rewardHTML = renderTiles({...team, members: [member, unmapped], rewards: [
   {value: 10, name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ==", state: "reached", fill: 1, note: "已达成"},
   {value: 50, name: "染色材料盒", quantity: 2, image: "data:image/jpeg;base64,Yg==", state: "reached", fill: 1, note: "已达成"},
   {value: 100, name: "绑定蔷薇宝石", quantity: 150, image: "data:image/jpeg;base64,Yw==", state: "current", fill: 0.02, note: "51/100"},
@@ -66,7 +70,7 @@ assert(context.pendingChip.includes("chip-warn"));
 assert(context.teamHTML.indexOf('class="roster-block"') < context.teamHTML.indexOf('class="progress-block"'));
 assert(context.teamHTML.indexOf('class="progress-block"') < context.teamHTML.indexOf('class="reward-block"'));
 assert(context.teamHTML.includes('data-action="sync"') && context.teamHTML.includes('data-action="delete"'));
-assert(context.teamHTML.includes('class="claim-table"'));
+assert(visible(context.teamHTML).includes("小队积分档位奖励") && !visible(context.teamHTML).includes("个人领取情况"));
 assert(context.memberHTML.indexOf('src="https://example.invalid/group.jpg"') < context.memberHTML.indexOf('src="https://example.invalid/activity.jpg"'));
 assert(!context.memberHTML.includes('data-action="map"'));
 assert(!visible(context.memberHTML).includes("1002"));
@@ -75,11 +79,10 @@ assert(visible(context.unmappedHTML).includes("2. 浮光"));
 assert(!visible(context.unmappedHTML).includes("群中小岚"));
 assert(context.unmappedHTML.includes("未对应"));
 assert(context.unmappedHTML.includes("不提醒"));
-assert(!context.memberHTML.includes('class="claim-table"'));
-const claimRows = Array.from(context.claimsHTML.matchAll(/<tr>([\s\S]*?)<\/tr>/g)).slice(1);
-assert.equal(claimRows.length, 2);
-assert(visible(claimRows[0][1]).includes("群中小岚") && visible(claimRows[0][1]).includes("10"));
-assert(visible(claimRows[1][1]).includes("浮光"));
+assert(!context.teamHTML.includes('class="claim-table"'));
+assert(visible(context.giftHTML).includes("小队成行礼") && visible(context.giftHTML).includes("家园币袋子") && visible(context.giftHTML).includes("× 66"));
+assert.equal((context.giftHTML.match(/title="群中小岚 已领取"/g) || []).length, 3);
+assert(!context.giftHTML.includes("浮光"));
 assert(!context.unmappedHTML.includes('src="https://example.invalid/group.jpg"'));
 assert(visible(context.fallbackHTML).includes("1. 群成员"));
 assert(visible(context.manualHTML).includes("青岚"));
@@ -88,7 +91,9 @@ assert(context.mappingHTML.includes('name="qq"') && !context.mappingHTML.include
 assert(visible(context.mappingHTML).includes("浮光") && visible(context.mappingHTML).includes("只能对应本群成员"));
 assert(context.sourceNote.includes("09:00"));
 assert.equal((context.rewardHTML.match(/class="milestone is-/g) || []).length, 5);
-assert.equal((context.rewardHTML.match(/<img /g) || []).length, 5);
+assert.equal((context.rewardHTML.match(/class="reward-art"/g) || []).length, 5);
+assert.equal((context.rewardHTML.match(/title="群中小岚 已领取"/g) || []).length, 1);
+assert(!context.rewardHTML.includes("浮光"));
 assert.equal((context.rewardHTML.match(/src="data:image\/jpeg;base64,Yw=="/g) || []).length, 3);
 for (const name of ["超元气甜品", "染色材料盒", "绑定蔷薇宝石"]) assert(visible(context.rewardHTML).includes(name));
 const levels = Array.from(context.rewardHTML.matchAll(/<li class="milestone is-([^"]+)"[^>]*>([\s\S]*?)<\/li>/g));

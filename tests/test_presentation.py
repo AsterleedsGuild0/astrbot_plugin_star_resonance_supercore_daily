@@ -211,6 +211,18 @@ def test_rewards_are_official_static_assets_and_not_claim_states():
         row["image"].startswith("data:image/jpeg;base64,")
         for row in rewards.tier_metadata(0, embedded=True)
     )
+    gifts = rewards.gift_metadata()
+    assert [(row["name"], row["quantity"]) for row in gifts] == [
+        ("超元气甜品", 2),
+        ("绑定蔷薇宝石", 66),
+        ("家园币袋子", 10),
+    ]
+    for row in gifts:
+        assert (root / row["image"]).is_file()
+    assert all(
+        row["image"].startswith("data:image/jpeg;base64,")
+        for row in rewards.gift_metadata(embedded=True)
+    )
 
 
 @pytest.mark.parametrize(

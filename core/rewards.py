@@ -7,6 +7,8 @@ Pillow crop boxes (left, top, right, bottom), original pixels, excluding text/bu
   dessert: (89, 5712, 222, 5826)
   dye-box: (309, 5712, 442, 5826)
   bound-rose-gem: (529, 5712, 662, 5826)
+  home-coin-bag: (478, 4932, 611, 5046)
+The formation gift row reuses dessert and bound-rose-gem alongside home-coin-bag.
 The provided layout WebP was a coordinate guide only, never the pixel source.
 Art belongs to the official activity; update crops and metadata when the activity changes.
 """
@@ -26,10 +28,15 @@ _REWARDS = (
     (200, "绑定蔷薇宝石", 200, "bound-rose-gem"),
     (300, "绑定蔷薇宝石", 250, "bound-rose-gem"),
 )
+_GIFTS = (
+    ("超元气甜品", 2, "dessert"),
+    ("绑定蔷薇宝石", 66, "bound-rose-gem"),
+    ("家园币袋子", 10, "home-coin-bag"),
+)
 _ASSETS = Path(__file__).resolve().parent.parent / "pages" / "manage" / "rewards"
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _embedded_image(name: str) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(
         (_ASSETS / f"{name}.jpg").read_bytes()
@@ -66,3 +73,15 @@ def tier_metadata(points: int, *, embedded: bool = False) -> list[dict[str, Any]
         )
         previous = value
     return result
+
+
+def gift_metadata(*, embedded: bool = False) -> list[dict[str, Any]]:
+    """Return formation gift items (flow 522113)."""
+    return [
+        {
+            "name": name,
+            "quantity": quantity,
+            "image": _embedded_image(asset) if embedded else f"rewards/{asset}.jpg",
+        }
+        for name, quantity, asset in _GIFTS
+    ]

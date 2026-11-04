@@ -1828,7 +1828,7 @@ h1 {
 
 /* 五个等距里程碑；每段填充来自相邻积分门槛之间的进度。 */
 .milestones { list-style: none; margin-top: 16px; padding-left: 8px; }
-.milestone { position: relative; display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; gap: 16px; align-items: center; height: 96px; padding-left: 28px; }
+.milestone { position: relative; display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; gap: 16px; align-items: center; min-height: 96px; padding: 8px 0 8px 28px; }
 .milestone-axis { position: absolute; left: 0; top: -50%; width: 3px; height: 100%; background: var(--line-strong); }
 .milestone:first-child .milestone-axis { top: 0; height: 50%; }
 .milestone-axis::before { content: ""; display: block; width: 100%; height: calc(var(--fill) * 100%); background: var(--accent); }
@@ -2200,18 +2200,21 @@ h1 {
 .mapping-auto { color: var(--ink-3); font-size: 12px; }
 .reward-block { padding-top: 24px; border-top: 1px solid var(--line); }
 .reward-block > h4 { margin: 0; color: var(--ink-2); font-size: 16px; font-weight: 600; }
-.personal-rewards { margin-top: 28px; }
-.personal-rewards > h4 { margin: 0; color: var(--ink-2); font-size: 14px; font-weight: 500; }
-.claim-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 10px; color: var(--ink-2); font-size: 13px; line-height: 1.6; }
-.claim-table th, .claim-table td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line-neutral); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.claim-table th { color: var(--ink-3); font-weight: 400; }
-.claim-table th:first-child { width: 25%; }
-.claim-table th:nth-child(2) { width: 21%; }
-.claim-table td:last-child { color: var(--ink-3); padding-right: 0; }
+.reward-row { margin-top: 22px; }
+.tier-row { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line-neutral); }
+.reward-row-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.reward-row-head > h5 { margin: 0; color: var(--ink-2); font-size: 14px; font-weight: 500; }
+.reward-row-note { color: var(--ink-3); font-size: 12px; }
+.reward-claimers { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.claimer { display: inline-flex; }
+.avatar-claimer { width: 24px; height: 24px; border: 1.5px solid var(--surface); box-shadow: 0 0 0 1px var(--line); font-size: 10px; }
+.gift-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 14px; }
+.gift-item { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 16px; align-items: center; padding: 6px 0; }
 .mapping-surface { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .mapping-form { min-width: 0; display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .mapping-form .field { flex: 1 1 260px; min-width: 0; max-width: 360px; }
 .mapping-form input { width: 100%; }
+.mapping-form .btn { height: 36px; }
 .mapping-form .form-error, .mapping-form small { width: 100%; margin-right: 0; }
 .mapping-form small { color: var(--ink-3); }
 @media (max-width: 700px) {
@@ -2222,6 +2225,7 @@ h1 {
   .server-team .team-body { padding: 20px 16px 24px; }
   .mapping-form .btn, .member-facts > .btn { min-height: 44px; }
   .milestone { grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; padding-left: 20px; }
+  .gift-item { grid-template-columns: 52px minmax(0, 1fr); gap: 12px; }
   .reward-art-well { width: 52px; height: 48px; }
   .reward-art { width: 48px; height: 44px; }
 }
@@ -2257,18 +2261,28 @@ h1 {
   .member-facts { margin-top: auto; padding-top: 12px; }
   .member-facts > .btn, .mapping-auto { margin-left: 0; }
 
+  .gift-items,
   .milestones {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     padding-left: 0;
-    margin-top: 24px;
+    margin-top: 18px;
+  }
+
+  .gift-item {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-items: start;
+    gap: 12px;
+    padding: 0 12px;
+    text-align: center;
   }
 
   .milestone {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 64px 60px auto;
-    gap: 16px;
-    height: auto;
+    gap: 14px;
+    min-height: 0;
     padding: 0 12px;
     align-items: start;
     text-align: center;
