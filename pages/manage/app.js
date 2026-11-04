@@ -456,7 +456,7 @@ function renderTeams() {
   if (!ov.bindings.length) {
     container.innerHTML = `<div class="empty">
       <h2>还没有绑定任何群</h2>
-      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后在群里发送“超核 开启”，或在绑定页打开提醒开关。</p>
+      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核 登录”“超核 建队”等命令，需定时提醒时再发送“超核 开启”或在绑定页打开提醒开关。</p>
       <button class="btn btn-primary" type="button" data-goto="bindings">去绑定</button>
     </div>`;
     return;

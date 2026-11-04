@@ -1066,3 +1066,95 @@ def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypat
         assert "放弃" in cancel.sent[-1].payload[1]
 
     asyncio.run(scenario())
+
+
+def test_issue16_group_login_works_when_reminder_disabled_and_mid_session_toggle(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, bot = setup(tmp_path)
+    umo = "aiocqhttp:GroupMessage:123456"
+    # 群已绑定但未开启提醒
+    assert plugin.store.is_group_enabled(umo) is False
+    bot.members = [
+        {"user_id": OWNER, "card": "虚构大号"},
+        {"user_id": "42", "card": "虚构机器人"},
+    ]
+    sent_group_msgs = []
+    original_call = bot.call_action
+
+    async def call_action(action, **kwargs):
+        if action == "send_group_msg":
+            msg_id = str(8000 + len(sent_group_msgs) + 1)
+            sent_group_msgs.append((msg_id, kwargs))
+            return {"message_id": int(msg_id)}
+        return await original_call(action, **kwargs)
+
+    bot.call_action = call_action
+    qr_instances = []
+
+    class ControllableQR:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+            self.closed = False
+            qr_instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            return False
+
+        async def start(self):
+            self.started.set()
+            return b"FAKE_QR_PNG"
+
+        async def finish(self, owner):
+            await self.gate.wait()
+            return {}, {}
+
+    monkeypatch.setattr(module, "QRLogin", ControllableQR)
+
+    def group_reply(sender, text, reply_id):
+        rp = module.Comp.Reply(sender_id="42", message_str="")
+        rp.id = reply_id
+        return FakeEvent(sender=sender, group_id="123456", text=text, message=[rp])
+
+    async def scenario():
+        # 未开启提醒时直接发起群聊登录成功，不回复「本群未开启超核签到」
+        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        res = await collect(plugin.cmd_login(start_ev))
+        assert res == []
+        assert OWNER in plugin._login_sessions
+        notice_msg_id, _ = sent_group_msgs[0]
+
+        # 开启提醒后在会话中途关闭提醒，「同意」「刷新二维码」「放弃登录」仍然有效
+        plugin.store.set_group(umo, "aiocqhttp", "123456", True)
+        plugin.store.set_group(umo, "aiocqhttp", "123456", False)
+        assert plugin.store.is_group_enabled(umo) is False
+
+        agree_ev = group_reply(OWNER, "同意", notice_msg_id)
+        await collect(plugin.credential_message(agree_ev))
+        assert agree_ev.stopped
+        while not qr_instances:
+            await asyncio.sleep(0.01)
+        await qr_instances[0].started.wait()
+        qr1_msg_id, _ = sent_group_msgs[1]
+
+        refresh_ev = group_reply(OWNER, "刷新二维码", qr1_msg_id)
+        await collect(plugin.credential_message(refresh_ev))
+        assert refresh_ev.stopped
+        while len(qr_instances) < 2:
+            await asyncio.sleep(0.01)
+        await qr_instances[1].started.wait()
+        assert qr_instances[0].closed is True
+        qr2_msg_id, _ = sent_group_msgs[2]
+
+        cancel_ev = group_reply(OWNER, "放弃登录", qr2_msg_id)
+        await collect(plugin.credential_message(cancel_ev))
+        assert cancel_ev.stopped
+        assert OWNER not in plugin._login_sessions
+        assert qr_instances[1].closed is True
+
+    asyncio.run(scenario())

@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.5"
+PLUGIN_VERSION = "v0.7.6"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -577,8 +577,7 @@ class SupercoreCheckin(Star):
         ):
             return
         if group_id:
-            umo = f"{platform_id}:GroupMessage:{group_id}"
-            if not self._bound_event(event) or not self._enabled(umo):
+            if not self._bound_event(event):
                 return
             if not self._is_reply_to_session(event, session):
                 return
@@ -773,14 +772,11 @@ class SupercoreCheckin(Star):
 
     @supercore.command("登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent):
-        """在已开启群聊或已绑定 Bot 的群成员私聊时开始扫码登录。"""
+        """在已绑定群聊或已绑定 Bot 的群成员私聊时开始扫码登录。"""
         umo, platform_id, group_id, owner = self._event_ids(event)
         settings = self.store.settings_snapshot()
         if group_id:
             if not self._bound_event(event):
-                return
-            if not self._enabled(umo):
-                yield event.plain_result("本群未开启超核签到")
                 return
             event.stop_event()
             if not settings.get("group_login_enabled", True):
@@ -933,29 +929,25 @@ class SupercoreCheckin(Star):
             return
         self.store.set_group(umo, platform_id, group_id, True)
         yield event.plain_result(
-            f"已开启超核签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
+            f"已开启本群签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
         )
     @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
         umo, _, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
-            return
         if not await permissions.can_manage_group(event):
             yield event.plain_result("需要群主、群管理员或 Bot 管理员才能关闭")
             return
         self.store.set_group(umo, "", group_id, False)
-        yield event.plain_result("已关闭本群超核签到提醒，小队记录保留")
+        yield event.plain_result("已关闭本群签到提醒，命令照常可用，小队记录保留")
 
     @supercore.command("删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         if not await permissions.can_manage_group(event):
             yield event.plain_result("需要群主、群管理员或 Bot 管理员才能删除小队")
@@ -981,8 +973,7 @@ class SupercoreCheckin(Star):
         umo, platform_id, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         credential = self.credentials.usable_for_initiator(sender)
         if not credential:
@@ -1014,8 +1005,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1049,8 +1039,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1075,8 +1064,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1114,8 +1102,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         teams = self.store.teams(umo)
         if not teams:
@@ -1172,8 +1159,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1191,8 +1177,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1233,8 +1218,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1247,8 +1231,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1293,8 +1276,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1313,8 +1295,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
-        if not group_id or not self._enabled(umo):
-            yield event.plain_result("本群未开启超核签到")
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1376,7 +1357,7 @@ class SupercoreCheckin(Star):
         if not self._is_reply_to_reminder(event):
             return
         umo, _, group_id, sender = self._event_ids(event)
-        if not group_id or not self._enabled(umo):
+        if not group_id:
             return
         team = self._team_for(umo, sender)
         if team is None:
@@ -1794,6 +1775,7 @@ class SupercoreCheckin(Star):
                 team.get("server_team_id") is None
                 or team.get("monthly_summary_sent")
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
+                or not self._enabled(team["umo"])
             ):
                 continue
             members = await group_members(
