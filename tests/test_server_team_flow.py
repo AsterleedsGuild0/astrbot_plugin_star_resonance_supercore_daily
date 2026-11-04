@@ -239,7 +239,7 @@ def test_daily_claim_scheduler_is_silent_deduplicates_per_slot_and_syncs_points(
         assert plugin._claim_times() == ["09:50", "16:50", "20:50"]
         team = await create(plugin)
         await plugin._run_claims()
-        assert [flow for flow, _ in http.calls[2:]] == [522109, 521971, 522114, 521971, 522109, 522121, 521971]
+        assert [flow for flow, _ in http.calls[2:]] == [522109, 521971, 522114, 521971, 522109, 522121]
         assert plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"] == "done"
         assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
         assert plugin.store.day_record(team["team_id"])["claim_slots"] == ["09:50"]
@@ -849,5 +849,146 @@ def test_quoted_confirmation_and_revocation_use_authoritative_status(
         assert "11" not in current["gift_states"]
         assert plugin.store.member_checkin_days(team["team_id"]) == {"11": 1}
         assert not plugin.store.day_record(team["team_id"])["done"]
+
+    asyncio.run(scenario())
+
+
+def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        # 1) 00:05 基准读取记录每名成员积分（11:3, 22:7, 33:2, 44:1）
+        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
+        plugin.store._clock = lambda: base_time
+        plugin.activity.clock = lambda: base_time
+        team = await create(plugin)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        await plugin._run_baseline()
+        baseline, is_early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
+        assert baseline == {"11": 3, "22": 7, "33": 2, "44": 1}
+        assert is_early is False
+
+        # 2) 10:00 刷新：测试 Δ = 0, 1, 2, 3 及本人资格优先于积分推算
+        #    11(OWNER，有本人凭证，521971 显示 pending，即使积分 Δ=1 也以本人资格为准 -> pending)
+        #    22(CAPTAIN，无凭证，积分 7+1=8，Δ=1 -> 已签 · 积分推算)
+        #    33(CROSS，无凭证，积分 2+2=4，Δ=2 -> 未签 · 积分推算)
+        #    44(WX，无凭证，积分 1+3=4，Δ=3 -> 已签 · 积分推算)
+        remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
+        plugin.store._clock = lambda: remind_time
+        plugin.activity.clock = lambda: remind_time
+        http.claimed.add(OWNER)
+        http.scores = "4,8,4,4"
+        await plugin._run_reminders()
+        team_now = plugin.store.get_team(team["team_id"])
+        rows = module.reminder.member_rows(
+            team_now,
+            {},
+            today="2026-11-08",
+            credential_owners=plugin._credential_owners(team_now),
+            baseline=baseline,
+        )
+        by_id = {r["member_id"]: r for r in rows}
+        assert (by_id["11"]["checkin_status"], by_id["11"]["source_label"]) == ("pending", "本人资格")
+        assert (by_id["22"]["checkin_status"], by_id["22"]["source_label"]) == ("done", "积分推算")
+        assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("pending", "积分推算")
+        assert (by_id["44"]["checkin_status"], by_id["44"]["source_label"]) == ("done", "积分推算")
+        # 提醒只 @ 未签的 OWNER(11) 和 CROSS(33)，不 @ 积分推算已签的 CAPTAIN(22) 与 WX(44)
+        assert mentions(module, context.sent[-1][1]) == [OWNER, CROSS]
+
+        # Δ=0 测试：33 积分回到 2（Δ=0 -> 未签 · 积分推算），11 本人资格已签，33 积分 +1（Δ=1 -> 已签）
+        http.scores = "4,8,2,4"
+        team_zero, _ = await plugin._refresh_team(
+            team_now, context.get_platform_inst("aiocqhttp").bot.members
+        )
+        rows_zero = module.reminder.member_rows(
+            team_zero, {}, today="2026-11-08", baseline=baseline
+        )
+        by_id_zero = {r["member_id"]: r for r in rows_zero}
+        assert (by_id_zero["33"]["checkin_status"], by_id_zero["33"]["source_label"]) == ("pending", "积分推算")
+
+        # 3) 与 #4 自动领取共用的 521971 查询结果直接复用，不额外请求，且全员已签只发一次
+        claim_time = datetime(2026, 11, 8, 16, 50, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: claim_time)
+        plugin.store._clock = lambda: claim_time
+        plugin.activity.clock = lambda: claim_time
+        http.scores = "4,8,3,4"
+        http.claimed.add(OWNER)
+        await plugin._run_claims()
+        remind2_time = datetime(2026, 11, 8, 17, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind2_time)
+        plugin.store._clock = lambda: remind2_time
+        plugin.activity.clock = lambda: remind2_time
+        calls_before_remind = len(http.calls)
+        await plugin._run_reminders()
+        # 提醒时刻刷 522109 + 522121，但 11 的 521971 复用自动领取结果，不再发 521971
+        assert [f for f, _ in http.calls[calls_before_remind:]] == [522109, 522121]
+        assert "全员已签到" in texts(module, context.sent[-1][1])
+        sent_count = len(context.sent)
+        await plugin._run_reminders()
+        assert len(context.sent) == sent_count
+
+        # 4) 次日（11月9日）无 00:05 当天基准时，回退到前一天最后一次读数，卡片标注“基准可能偏早”
+        next_day = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: next_day)
+        plugin.store._clock = lambda: next_day
+        plugin.activity.clock = lambda: next_day
+        http.scores = "5,9,3,4"
+        base_9, early_9 = plugin.store.baseline_for_day(team["team_id"], "2026-11-09")
+        assert base_9 == {"11": 4, "22": 8, "33": 3, "44": 4}
+        assert early_9 is True
+        team_9, _ = await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        team_9 = await plugin._refresh_gifts(team_9)
+        rows_9 = module.reminder.member_rows(
+            team_9,
+            {},
+            today="2026-11-09",
+            credential_owners=plugin._credential_owners(team_9),
+            baseline=base_9,
+        )
+        _, card_data_9 = module.reminder.compose_status_card(
+            team=team_9,
+            now=next_day,
+            rows=rows_9,
+            member_labels={},
+            points=21,
+            settings=plugin.store.settings_snapshot(),
+            notes=[],
+            baseline_early=early_9,
+        )
+        assert card_data_9["baseline_early"] is True
+        assert "基准可能偏早" in card_data_9["source_note"]
+
+        # 5) 次日（11月10日）小队没有任何可用凭证、读不到当日积分时：全员状态为未知
+        day_10 = datetime(2026, 11, 10, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: day_10)
+        plugin.store._clock = lambda: day_10
+        plugin.activity.clock = lambda: day_10
+        plugin.credentials.mark_invalid(OWNER)
+        team_10, _ = await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        team_10 = await plugin._refresh_gifts(team_10)
+        base_10, _ = plugin.store.baseline_for_day(team["team_id"], "2026-11-10")
+        rows_10 = module.reminder.member_rows(
+            team_10,
+            {},
+            today="2026-11-10",
+            credential_owners=plugin._credential_owners(team_10),
+            baseline=base_10,
+        )
+        assert all(r["checkin_status"] == "unknown" for r in rows_10)
 
     asyncio.run(scenario())

@@ -488,13 +488,45 @@ class ActivityService:
                 attempts[key] = None
             return result
 
-    async def refresh_gifts(self, team_id: str) -> dict:
+    async def refresh_baseline(self, team_id: str) -> dict:
+        """Read 522121 with one usable team credential and record today's baseline."""
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            if team.get("server_team_id") is None:
+                return team
+            record = self._select(team, None)
+            business = await self._query(record, 522121, team_id)
+            order = list(team.get("activity_order", []))
+            raw_points = business.get("points")
+            if not isinstance(raw_points, str):
+                raise ActivityError("format")
+            parts = raw_points.split(",")
+            if len(parts) != len(order):
+                raise ActivityError("format")
+            values = [_integer(part) for part in parts]
+            total = _integer(business.get("totalPoint"))
+            self._used(record)
+            points_map = dict(zip(order, values))
+            try:
+                return self.store.record_daily_baseline(
+                    team_id,
+                    points_map,
+                    total_points=total,
+                    at=self.clock(),
+                )
+            except OSError:
+                raise ActivityError("storage") from None
+
+    async def refresh_gifts(
+        self, team_id: str, *, reuse_today_claim: bool = False
+    ) -> dict:
         """Read each member's own daily status and reward quotas afresh."""
         async with self._lock(team_id):
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return team
             at = self.clock().astimezone(timeutil.TZ)
+            today = timeutil.today(at)
             month = timeutil.month_of(at)
             states = dict(team.get("gift_states", {}))
             for member_id in team["activity_order"]:
@@ -518,7 +550,17 @@ class ActivityService:
                 prev_same_month = (
                     isinstance(prev, dict) and prev.get("month") == month
                 )
-                if record:
+                if (
+                    record
+                    and reuse_today_claim
+                    and prev_same_month
+                    and str(prev.get("claim_at") or "")[:10] == today
+                    and str(prev.get("checked_at") or "")[:10] == today
+                    and prev.get("credential_revision") == revision
+                    and prev.get("checkin") in {"done", "pending"}
+                ):
+                    state = dict(prev)
+                elif record:
                     try:
                         business = await self._query(record, 521971, team_id)
                         state, _, _ = _personal_quota_state(business, at, revision)
@@ -580,9 +622,32 @@ class ActivityService:
                         "checkin": "unknown",
                     }
                 states[member_id] = state
+            inferred_checkins: dict[str, str] = {}
+            baseline, _ = self.store.baseline_for_day(team_id, today)
+            synced_today = str(team.get("synced_at") or "")[:10] == today
+            if baseline is not None and synced_today:
+                for member_id, member in (team.get("activity_members") or {}).items():
+                    st = states.get(member_id, {})
+                    if (
+                        str(st.get("checked_at") or "")[:10] == today
+                        and st.get("checkin") in {"done", "pending"}
+                    ):
+                        continue
+                    if (
+                        member_id in baseline
+                        and member.get("points") is not None
+                    ):
+                        delta = int(member["points"]) - int(baseline[member_id])
+                        if delta in {0, 1, 2, 3}:
+                            inferred_checkins[member_id] = (
+                                "done" if delta % 2 == 1 else "pending"
+                            )
             try:
                 return self.store.record_activity_observations(
-                    team_id, states, at=at
+                    team_id,
+                    states,
+                    at=at,
+                    inferred_checkins=inferred_checkins,
                 )
             except OSError:
                 raise ActivityError("storage") from None

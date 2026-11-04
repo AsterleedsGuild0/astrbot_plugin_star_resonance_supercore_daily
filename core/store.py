@@ -9,7 +9,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
@@ -402,6 +402,7 @@ class Store:
                 )
                 if registrant not in team["members"]:
                     raise TeamError("建队人未对应到当前群成员，请稍后重试")
+                self._record_points_snapshot(team_id, team)
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
@@ -520,6 +521,27 @@ class Store:
         team.setdefault("pending_invalid_owners", [])
         return team
 
+    def _record_points_snapshot(
+        self,
+        team_id: str,
+        team: dict[str, Any],
+        *,
+        as_baseline: bool = False,
+    ) -> None:
+        synced_at = str(team.get("synced_at") or "")
+        day = synced_at[:10] or timeutil.today(self._clock())
+        bucket = self._day_bucket(team_id, day)
+        pts = {
+            str(member_id): int(member.get("points") or 0)
+            for member_id, member in (team.get("activity_members") or {}).items()
+            if member.get("points") is not None
+        }
+        bucket["last_points"] = dict(pts)
+        bucket["last_points_at"] = synced_at
+        if as_baseline:
+            bucket["baseline"] = dict(pts)
+            bucket["baseline_at"] = synced_at
+
     def bind_activity(
         self,
         team_id: str,
@@ -527,11 +549,13 @@ class Store:
         group_members: list[dict[str, Any]],
         *,
         initial_mappings: dict[str, str] | None = None,
+        as_baseline: bool = False,
     ) -> dict[str, Any]:
         with self._locked():
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
+            previous_days = copy.deepcopy(self.state["days"])
             team = self._activity_team(
                 team_id,
                 current,
@@ -539,9 +563,78 @@ class Store:
                 group_members,
                 initial_mappings=initial_mappings,
             )
-            self._replace_team(team_id, team)
+            self._record_points_snapshot(
+                team_id, team, as_baseline=as_baseline
+            )
+            try:
+                self._replace_team(team_id, team)
+            except OSError:
+                self.state["days"] = previous_days
+                raise
             return {"team_id": team_id, **copy.deepcopy(team)}
 
+    def record_daily_baseline(
+        self,
+        team_id: str,
+        points_map: dict[str, int],
+        *,
+        total_points: int | None = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Record 00:05 daily points baseline and update current member points."""
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None or current.get("server_team_id") is None:
+                raise TeamError("服务器小队不存在")
+            previous_days = copy.deepcopy(self.state["days"])
+            stamp_dt = (at or self._clock()).astimezone(timeutil.TZ)
+            stamp = stamp_dt.isoformat(timespec="seconds")
+            day = timeutil.today(stamp_dt)
+            team = copy.deepcopy(current)
+            members = team.get("activity_members", {})
+            clean_points: dict[str, int] = {}
+            for member_id, value in points_map.items():
+                key = str(member_id)
+                if key in members:
+                    pts = max(0, int(value))
+                    members[key]["points"] = pts
+                    clean_points[key] = pts
+            if total_points is not None:
+                team["server_points"] = max(0, int(total_points))
+            team["synced_at"] = stamp
+            bucket = self._day_bucket(team_id, day)
+            bucket["baseline"] = dict(clean_points)
+            bucket["baseline_at"] = stamp
+            bucket["last_points"] = dict(clean_points)
+            bucket["last_points_at"] = stamp
+            try:
+                self._replace_team(team_id, team)
+            except OSError:
+                self.state["days"] = previous_days
+                raise
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
+    def baseline_for_day(
+        self, team_id: str, day: str | None = None
+    ) -> tuple[dict[str, int] | None, bool]:
+        """Return (baseline_points_by_member_id, is_early_fallback)."""
+        with self._locked():
+            target = day or timeutil.today(self._clock())
+            today_bucket = self.state["days"].get(target, {}).get(team_id, {})
+            if isinstance(today_bucket.get("baseline"), dict):
+                return copy.deepcopy(today_bucket["baseline"]), False
+            try:
+                prev_day = (
+                    datetime.strptime(target, "%Y-%m-%d").date()
+                    - timedelta(days=1)
+                ).strftime("%Y-%m-%d")
+            except ValueError:
+                return None, False
+            prev_bucket = self.state["days"].get(prev_day, {}).get(team_id, {})
+            for field in ("last_points", "baseline"):
+                if isinstance(prev_bucket.get(field), dict):
+                    return copy.deepcopy(prev_bucket[field]), True
+            return None, False
     def map_member(
         self, team_id: str, member_id: str, qq: str, group_members: list[dict[str, Any]]
     ) -> dict[str, Any]:
@@ -706,13 +799,21 @@ class Store:
             return copy.deepcopy(self._day_bucket(team_id, day))
 
     def record_activity_observations(
-        self, team_id: str, states: dict, *, at: datetime | None = None
+        self,
+        team_id: str,
+        states: dict,
+        *,
+        at: datetime | None = None,
+        inferred_checkins: dict[str, str] | None = None,
     ) -> dict:
         """Persist current quotas and verified daily observations by activity ID."""
         with self._locked():
             team = self.state["teams"].get(team_id)
             if team is None or team.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
+            stamp = (at or self._clock()).astimezone(timeutil.TZ).isoformat(
+                timespec="seconds"
+            )
             day = timeutil.today(at or self._clock())
             previous_days = copy.deepcopy(self.state["days"])
             verified = self._day_bucket(team_id, day).setdefault("verified", {})
@@ -725,6 +826,17 @@ class Store:
                     verified[member_id] = {
                         "status": state["checkin"],
                         "at": state["checked_at"],
+                    }
+            for member_id, status in (inferred_checkins or {}).items():
+                if (
+                    member_id in team.get("activity_members", {})
+                    and member_id not in verified
+                    and status in ("done", "pending")
+                ):
+                    verified[member_id] = {
+                        "status": status,
+                        "at": stamp,
+                        "source": "delta",
                     }
             updated = {**team, "gift_states": copy.deepcopy(states)}
             try:

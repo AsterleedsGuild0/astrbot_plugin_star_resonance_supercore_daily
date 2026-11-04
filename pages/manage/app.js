@@ -335,9 +335,11 @@ function memberRow(member, team) {
     : avatar(member.activity_avatar, name, "identity-front");
   const daily = ["done", "pending"].includes(member.checkin_status) ? member.checkin_status : "unknown";
   const dailyLabels = {done: "已签", pending: "未签", unknown: "未知"};
+  const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "server" ? "本人资格" : "");
+  const dailyText = daily !== "unknown" && sourceLabel ? `${dailyLabels[daily]} · ${sourceLabel}` : dailyLabels[daily];
   return `<li class="member activity-member">
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>
-      <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${dailyLabels[daily]}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
+      <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
   </li>`;
 }
@@ -355,7 +357,10 @@ function teamActions(team) {
 
 function syncNote(team) {
   const at = team.synced?.at ? zonedParts(new Date(team.synced.at)) : null;
-  if (team.server_team_id) return `活动服务器 · 最近同步 ${at ? `${shortDate(at.date)} ${at.time}（北京时间）` : "尚无成功同步"}`;
+  if (team.server_team_id) {
+    const tail = team.baseline_early ? " · 基准可能偏早" : "";
+    return `活动服务器 · 最近同步 ${at ? `${shortDate(at.date)} ${at.time}（北京时间）` : "尚无成功同步"}${tail}`;
+  }
   if (!at) return "小队积分（手动记录）";
   return `手动记录：${shortDate(at.date)} ${at.time} 记为 <span class="num">${team.synced.points}</span> 分，此后每次签到 +1`;
 }

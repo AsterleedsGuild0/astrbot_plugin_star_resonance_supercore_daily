@@ -42,6 +42,7 @@ def member_rows(
     *,
     today: str | None = None,
     credential_owners: set[str] | None = None,
+    baseline: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     labels = team.get("member_labels") or {}
     rows: list[dict[str, Any]] = []
@@ -68,16 +69,45 @@ def member_rows(
                 if str(gift.get("checked_at") or "")[:10] == today
                 else "unknown"
             )
-            if checkin not in {"done", "pending"}:
+            if checkin in {"done", "pending"}:
+                source = "server"
+                source_label = "本人资格"
+            else:
                 checkin = "unknown"
+                source = ""
+                source_label = "未知"
+                synced_today = str(team.get("synced_at") or "")[:10] == today
+                member_id = member.get("member_id")
+                pts = member.get("points")
+                if (
+                    synced_today
+                    and baseline is not None
+                    and member_id in baseline
+                    and pts is not None
+                ):
+                    delta = int(pts) - int(baseline[member_id])
+                    if delta in {0, 1, 2, 3}:
+                        checkin = "done" if delta % 2 == 1 else "pending"
+                        source = "delta"
+                        source_label = "积分推算"
             done = checkin == "done"
-            source = "server" if checkin != "unknown" else ""
         else:
             manual = done_map.get(qq)
             server = (server_done or {}).get(qq)
             done = bool(manual or server)
             source = (server or {}).get("source") or (manual or {}).get("source") or ""
             checkin = "done" if done else "pending"
+            source_label = (
+                "自动"
+                if source == "auto"
+                else (
+                    "服务器"
+                    if source == "server"
+                    else "未知"
+                    if checkin == "unknown"
+                    else "手动"
+                )
+            )
         uid = member.get("uid") or ""
         has_cred = (
             uid in credential_owners
@@ -112,9 +142,7 @@ def member_rows(
                 "done": done,
                 "checkin_status": checkin,
                 "source": source,
-                "source_label": "自动"
-                if source == "auto"
-                else ("服务器" if source == "server" else "未知" if checkin == "unknown" else "手动"),
+                "source_label": source_label,
             }
         )
     return rows
@@ -243,6 +271,7 @@ def compose_status_card(
     points: int,
     settings: dict[str, Any],
     notes: list[str],
+    baseline_early: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     today = timeutil.today(now)
     start = settings.get("activity_start") or ""
@@ -304,6 +333,9 @@ def compose_status_card(
         gift_claimers, tier_claimers = [], {}
     for tier in tiers:
         tier["claimers"] = tier_claimers.get(str(tier["value"]), [])
+    source_text = sync_note(team)
+    if baseline_early and any(m.get("source") == "delta" for m in members):
+        source_text += " · 基准可能偏早"
     return cards.STATUS_TEMPLATES[card_theme(settings)], {
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
@@ -319,7 +351,10 @@ def compose_status_card(
         "tiers": tiers,
         "caption": caption,
         "projection": projection,
-        "source_note": sync_note(team),
+        "source_note": source_text,
+        "baseline_early": bool(
+            baseline_early and any(m.get("source") == "delta" for m in members)
+        ),
         "notes": notes,
     }
 

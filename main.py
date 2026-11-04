@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.3"
+PLUGIN_VERSION = "v0.7.4"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -64,6 +64,11 @@ class SupercoreCheckin(Star):
                     "daily_claim",
                     lambda now: timeutil.next_fire(now, self._claim_times()),
                     self._run_claims,
+                ),
+                ScheduledTask(
+                    "daily_baseline",
+                    lambda now: timeutil.next_fire(now, ["00:05"]),
+                    self._run_baseline,
                 ),
                 ScheduledTask("congrats", self._next_end, self._run_congrats),
             ]
@@ -259,9 +264,11 @@ class SupercoreCheckin(Star):
             elif isinstance(exc, ActivityError) and exc.code == "invalid_credential":
                 message = f"活动凭证已失效，请{self._login_prompt(team.get('umo', ''), relogin=True)}。"
             return self.store.get_team(team["team_id"]) or team, message
-    async def _refresh_gifts(self, team):
+    async def _refresh_gifts(self, team, *, reuse_today_claim: bool = False):
         try:
-            return await self.activity.refresh_gifts(team["team_id"])
+            return await self.activity.refresh_gifts(
+                team["team_id"], reuse_today_claim=reuse_today_claim
+            )
         except (ActivityError, TeamError) as exc:
             code = exc.code if isinstance(exc, ActivityError) else "team_conflict"
             logger.info("[超核签到] stage=gift_refresh code=%s success=false", code)
@@ -1168,8 +1175,14 @@ class SupercoreCheckin(Star):
         )
         team, _ = await self._refresh_team(team, members)
         team = await self._refresh_gifts(team)
+        today = timeutil.today()
+        baseline, _ = self.store.baseline_for_day(team["team_id"], today)
         rows = reminder.member_rows(
-            team, {}, today=timeutil.today(), credential_owners=self._credential_owners(team)
+            team,
+            {},
+            today=today,
+            credential_owners=self._credential_owners(team),
+            baseline=baseline,
         )
         row = next((row for row in rows if row.get("qq") == sender), {})
         return {
@@ -1282,8 +1295,15 @@ class SupercoreCheckin(Star):
         now_dt = timeutil.now()
         today = timeutil.today(now_dt)
         day = self.store.day_record(team["team_id"], today)
+        baseline, baseline_early = self.store.baseline_for_day(
+            team["team_id"], today
+        )
         rows = reminder.member_rows(
-            team, day["done"], today=today, credential_owners=self._credential_owners(team)
+            team,
+            day["done"],
+            today=today,
+            credential_owners=self._credential_owners(team),
+            baseline=baseline,
         )
         points = self.store.points(team)
         html = reminder.compose_status_card(
@@ -1293,6 +1313,7 @@ class SupercoreCheckin(Star):
             points=points,
             settings=settings,
             notes=[],
+            baseline_early=baseline_early,
             member_labels=self._member_labels(members),
         )
         card = await self._render_card(html)
@@ -1390,7 +1411,32 @@ class SupercoreCheckin(Star):
                     self.context, team["platform_id"], team["group_id"]
                 )
                 team, _ = await self._refresh_team(team, members)
-                await self._refresh_gifts(team)
+                await self._refresh_gifts(team, reuse_today_claim=True)
+
+    async def _run_baseline(self) -> None:
+        """Record 00:05 daily points baseline via 522121 for each bound server team."""
+        now_dt = timeutil.now()
+        settings = self.store.settings_snapshot()
+        if not timeutil.is_active(
+            now_dt,
+            settings.get("activity_start") or "",
+            settings.get("activity_end") or "",
+        ):
+            return
+        for team in self.store.teams():
+            if (
+                team.get("server_team_id") is None
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
+                continue
+            try:
+                await self.activity.refresh_baseline(team["team_id"])
+            except (ActivityError, TeamError) as error:
+                code = (
+                    error.code if isinstance(error, ActivityError) else "team_conflict"
+                )
+                logger.info("[超核签到] 积分基准读取失败 code=%s", code)
+
     async def _remind_team(
         self,
         team: dict[str, Any],
@@ -1419,12 +1465,19 @@ class SupercoreCheckin(Star):
             team, _ = await self._refresh_team(
                 team, members, slot=now_dt.isoformat(timespec="minutes")
             )
-            team = await self._refresh_gifts(team)
+            team = await self._refresh_gifts(team, reuse_today_claim=True)
         day = self.store.day_record(team["team_id"], today)
+        baseline, baseline_early = self.store.baseline_for_day(
+            team["team_id"], today
+        )
         invalid_owners = list(team.get("pending_invalid_owners") or [])
         present_ids = {str(item.get("user_id")) for item in members or []}
         rows = reminder.member_rows(
-            team, day["done"], today=today, credential_owners=self._credential_owners(team)
+            team,
+            day["done"],
+            today=today,
+            credential_owners=self._credential_owners(team),
+            baseline=baseline,
         )
         pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
         points = self.store.points(team)
@@ -1474,6 +1527,7 @@ class SupercoreCheckin(Star):
                 points=points,
                 settings=settings,
                 notes=[],
+                baseline_early=baseline_early,
                 member_labels=self._member_labels(members),
             )
         )
@@ -1678,15 +1732,19 @@ class SupercoreCheckin(Star):
             if team.get("server_team_id") is not None and self.store.is_bound(
                 team["platform_id"], team["group_id"]
             ):
-                team = await self._refresh_gifts(team)
+                team = await self._refresh_gifts(team, reuse_today_claim=True)
             pair = (team["platform_id"], team["group_id"])
             day = self.store.day_record(team["team_id"], today)
+            baseline, baseline_early = self.store.baseline_for_day(
+                team["team_id"], today
+            )
             points = self.store.points(team)
             members = reminder.member_rows(
                 team,
                 day["done"],
                 today=today,
                 credential_owners=self._credential_owners(team),
+                baseline=baseline,
             )
             for member in members:
                 qq = member.get("qq")
@@ -1742,6 +1800,9 @@ class SupercoreCheckin(Star):
                     "rewards": reward_rows,
                     "gifts": rewards.gift_metadata(embedded=True),
                     "gift_claimers": gift_claimers,
+                    "baseline_early": bool(
+                        baseline_early and any(m.get("source") == "delta" for m in members)
+                    ),
                     "tiers_reached": reminder.tiers_reached(points),
                     "next_tier": next(
                         (tier for tier in rewards.TIER_VALUES if points < tier), None

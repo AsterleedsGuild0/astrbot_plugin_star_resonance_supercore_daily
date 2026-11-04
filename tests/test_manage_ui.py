@@ -35,9 +35,10 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 vm.runInContext(`
 state.overview = {activity: {active: true, days_left: 22}, schedule: {}};
-const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
+const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "本人资格", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
+this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算"}, team);
 this.caption = progressCaption(team);
 const pendingMember = {...member, member_id: "fictional-pending", number: 2, qq: "1003", label: "晚星", group_label: "群中晚星", leader: false, points: 20, gift_status: "pending", reward_claims: {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"}};
 const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
@@ -57,7 +58,7 @@ this.pendingChip = statusChip({...team, members: [{...member, checkin_status: "p
 this.teamHTML = renderTeam(team);
 state.mapping = {team: team.team_id, member: "fictional-other", qq: "", error: "只能对应本群成员"};
 this.mappingHTML = renderTeam({...team, members: [member, unmapped]});
-this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}});
+this.sourceNote = syncNote({...team, synced: {points: 51, at: "2026-11-08T09:00:00+08:00"}, baseline_early: true});
 this.rewardHTML = renderTiles({...team, members: [member, pendingMember, unmapped], rewards: [
   {value: 10, name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ==", state: "reached", fill: 1, note: "已达成"},
   {value: 50, name: "染色材料盒", quantity: 2, image: "data:image/jpeg;base64,Yg==", state: "reached", fill: 1, note: "已达成"},
@@ -71,7 +72,8 @@ const visible = (html) => html.replace(/<[^>]*>/g, "");
 for (const value of ["captain-crown", "群中小岚", "31"]) assert(context.memberHTML.includes(value), value);
 assert(visible(context.memberHTML).includes("1. 群中小岚"));
 assert(visible(context.memberHTML).includes("青岚"));
-assert(context.memberHTML.includes('class="member-daily is-done"'));
+assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 本人资格"));
+assert(visible(context.deltaHTML).includes("已签 · 积分推算"));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
 assert(context.unknownHTML.includes('class="member-daily is-unknown"'));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));
@@ -103,7 +105,7 @@ assert(context.mappingHTML.includes('name="qq"') && !context.mappingHTML.include
 assert(visible(context.mappingHTML).includes("浮光") && visible(context.mappingHTML).includes("只能对应本群成员"));
 assert(!context.teamHTML.includes('data-action="edit-link"'));
 assert(!context.teamHTML.includes("team-link"));
-assert(context.sourceNote.includes("09:00"));
+assert(context.sourceNote.includes("09:00") && context.sourceNote.includes("基准可能偏早"));
 assert.equal((context.rewardHTML.match(/class="milestone is-/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/class="reward-art"/g) || []).length, 5);
 assert.equal((context.rewardHTML.match(/title="群中小岚 已领取"/g) || []).length, 1);
