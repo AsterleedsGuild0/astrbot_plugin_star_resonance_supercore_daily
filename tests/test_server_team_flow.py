@@ -876,8 +876,8 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
 
     async def scenario():
-        # 1) 00:05 基准读取记录每名成员积分（11:3, 22:7, 33:2, 44:1）
-        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        # 1) 00:00 基准读取记录每名成员积分（11:3, 22:7, 33:2, 44:1）
+        base_time = datetime(2026, 11, 8, 0, 0, tzinfo=TZ)
         monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
         plugin.store._clock = lambda: base_time
         plugin.activity.clock = lambda: base_time
@@ -896,7 +896,7 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         # 2) 10:00 刷新：测试 Δ = 0, 1, 2, 3 及本人资格优先于积分推算
         #    11(OWNER，有本人凭证，521971 显示 pending，即使积分 Δ=1 也以本人资格为准 -> pending)
         #    22(CAPTAIN，无凭证，积分 7+1=8，Δ=1 -> 已签 · 积分推算)
-        #    33(CROSS，无凭证，积分 2+2=4，Δ=2 -> 未签 · 积分推算)
+        #    33(CROSS，无凭证，积分 2+2=4，Δ=2 -> 未知 · 积分异常)
         #    44(WX，无凭证，积分 1+3=4，Δ=3 -> 已签 · 积分推算)
         remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
         monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
@@ -916,12 +916,18 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         by_id = {r["member_id"]: r for r in rows}
         assert (by_id["11"]["checkin_status"], by_id["11"]["source_label"]) == ("pending", "官方记录")
         assert (by_id["22"]["checkin_status"], by_id["22"]["source_label"]) == ("done", "积分推算")
-        assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("pending", "积分推算")
+        assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("unknown", "积分异常")
         assert (by_id["44"]["checkin_status"], by_id["44"]["source_label"]) == ("done", "积分推算")
-        # 提醒只 @ 未签的 OWNER(11) 和 CROSS(33)，不 @ 积分推算已签的 CAPTAIN(22) 与 WX(44)
-        assert mentions(module, context.sent[-1][1]) == [OWNER, CROSS]
+        # 提醒只 @ 未签的 OWNER(11)，不 @ 积分推算已签的 CAPTAIN(22)/WX(44) 或未知的 CROSS(33)
+        assert mentions(module, context.sent[-1][1]) == [OWNER]
 
-        # Δ=0 测试：33 积分回到 2（Δ=0 -> 未签 · 积分推算），11 本人资格已签，33 积分 +1（Δ=1 -> 已签）
+        # Δ=0 测试：33 积分原本为 2 时（重置当天的积分快照使 33=2，Δ=0 -> 未签 · 积分推算）
+        plugin.store.record_daily_baseline(
+            team["team_id"],
+            {"11": 3, "22": 7, "33": 2, "44": 1},
+            total_points=13,
+            at=base_time,
+        )
         http.scores = "4,8,2,4"
         team_zero, _ = await plugin._refresh_team(
             team_now, context.get_platform_inst("aiocqhttp").bot.members
@@ -931,8 +937,6 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         )
         by_id_zero = {r["member_id"]: r for r in rows_zero}
         assert (by_id_zero["33"]["checkin_status"], by_id_zero["33"]["source_label"]) == ("pending", "积分推算")
-
-        # 3) 与 #4 自动领取共用的 521971 查询结果直接复用，不额外请求，且全员已签只发一次
         claim_time = datetime(2026, 11, 8, 16, 50, tzinfo=TZ)
         monkeypatch.setattr(module.timeutil, "now", lambda: claim_time)
         plugin.store._clock = lambda: claim_time
@@ -1754,7 +1758,7 @@ def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
         # - 11: 有可用本人凭证，但当日本人查询失败，且无基准无法积分推算 -> 查询失败
         # - 22: 曾有本人凭证但已失效，且无基准 -> 凭证失效
         # - 33: 无凭证，今日已同步但不在基准中 -> 今日无基准
-        # - 44: 无凭证，今日已同步、在基准中但 Δ=5 超出 0..3 -> 积分无法推算
+        # - 44: 无凭证，今日已同步、在基准中但 Δ=5 超出 0/1/3 -> 积分异常
         unknown_team = {
             **team_now,
             "synced_at": "2026-11-08T10:00:00+08:00",
@@ -1805,7 +1809,7 @@ def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
         )
         assert (unknown_by_id["44"]["checkin_status"], unknown_by_id["44"]["source_label"]) == (
             "unknown",
-            "积分无法推算",
+            "积分异常",
         )
 
         # - 无凭证且今天尚未同步过 -> 今日未同步
@@ -1860,8 +1864,183 @@ def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
             "未知 · 凭证失效",
             "未知 · 今日未同步",
             "未知 · 今日无基准",
-            "未知 · 积分无法推算",
+            "未知 · 积分异常",
         ):
             assert expected in u_body
+
+    asyncio.run(scenario())
+
+
+def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        # 1) 验证调度器中 daily_baseline 配置在 00:00 触发
+        runner = plugin._scheduler._runners["daily_baseline"]
+        next_at = runner._next_time(datetime(2026, 11, 7, 23, 50, tzinfo=TZ))
+        assert next_at == datetime(2026, 11, 8, 0, 0, tzinfo=TZ)
+
+        # 先在 11-07 21:00 建队，基准与最后积分均为 11:3, 22:7, 33:2, 44:1
+        t_prev = datetime(2026, 11, 7, 21, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t_prev)
+        plugin.store._clock = lambda: t_prev
+        plugin.activity.clock = lambda: t_prev
+        team = await create(plugin)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+
+        # 2) 零点边界防护：
+        # a) 若计时器在 23:59:59 提前唤醒且等待后仍未跨过零点（或直接调用 refresh_baseline 在 23:59 完成），
+        #    读数只更新 11-07 的 last_points，绝不成为 11-08 的 baseline，也不覆盖 11-07 已有的 baseline
+        plugin.store.record_daily_baseline(
+            team["team_id"],
+            {"11": 2, "22": 6, "33": 1, "44": 1},
+            total_points=10,
+            at=datetime(2026, 11, 7, 0, 0, tzinfo=TZ),
+        )
+        early_clock = datetime(2026, 11, 7, 23, 59, 59, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: early_clock)
+        plugin.store._clock = lambda: early_clock
+        plugin.activity.clock = lambda: early_clock
+
+        async def no_advance_sleep(_delay):
+            return None
+
+        monkeypatch.setattr(module.asyncio, "sleep", no_advance_sleep)
+        http.scores = "3,7,2,1"
+        calls_before = len(http.calls)
+        await plugin._run_baseline()
+        assert len(http.calls) == calls_before  # 23:59 未跨零点不提前发请求
+
+        # 即使 refresh_baseline 在 23:59:59 完成响应，也不会覆盖 11-07 baseline 或写入 11-08 baseline
+        await plugin.activity.refresh_baseline(team["team_id"])
+        base_7, early_7 = plugin.store.baseline_for_day(team["team_id"], "2026-11-07")
+        assert base_7 == {"11": 2, "22": 6, "33": 1, "44": 1}
+        assert early_7 is False
+        assert plugin.store.day_record(team["team_id"], "2026-11-07")["last_points"] == {
+            "11": 3,
+            "22": 7,
+            "33": 2,
+            "44": 1,
+        }
+        assert "baseline" not in plugin.store.day_record(team["team_id"], "2026-11-08")
+
+        # b) 计时器在 23:59:59 提前唤醒，sleep 等待跨过 00:00:00 后正常记录 11-08 零点基准
+        current_clock = [datetime(2026, 11, 7, 23, 59, 59, tzinfo=TZ)]
+        monkeypatch.setattr(module.timeutil, "now", lambda: current_clock[0])
+        plugin.store._clock = lambda: current_clock[0]
+        plugin.activity.clock = lambda: current_clock[0]
+
+        async def advance_to_midnight(_delay):
+            current_clock[0] = datetime(2026, 11, 8, 0, 0, 0, tzinfo=TZ)
+
+        monkeypatch.setattr(module.asyncio, "sleep", advance_to_midnight)
+        await plugin._run_baseline()
+        base_8, early_8 = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
+        assert base_8 == {"11": 3, "22": 7, "33": 2, "44": 1}
+        assert early_8 is False
+        assert plugin.store.get_team(team["team_id"])["synced_at"] == "2026-11-08T00:00:00+08:00"
+
+        # 3) 增量 0/1/3 vs 2/负数/>3 及同日积分回落，以及异常日志去重与脱敏
+        logs: list[str] = []
+        monkeypatch.setattr(
+            module.store_mod.logger if hasattr(module, "store_mod") else plugin.store.__class__.__init__.__globals__["logger"],
+            "warning",
+            lambda msg, *args: logs.append(msg % args if args else str(msg)),
+        )
+        t_morning = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        current_clock[0] = t_morning
+        # 11: 3->4 (Δ=1, 无可用凭证因把 11 凭证也标为失效或仅看 22/33/44)
+        # 让 OWNER(11) 本人资格已签，测试 22/33/44 无凭证队员：
+        # 第一次同步：22: 7->9 (Δ=2 异常), 33: 2->1 (Δ=-1 负数异常且回落), 44: 1->6 (Δ=5 >3 异常)
+        http.daily_done.add(OWNER)
+        http.claimed.add(OWNER)
+        http.scores = "4,9,1,6"
+        await plugin._run_reminders()
+        _, overview1 = await plugin.panel_overview()
+        m1 = {m["member_id"]: m for m in overview1["teams"][0]["members"]}
+        assert (m1["22"]["checkin_status"], m1["22"]["source_label"]) == ("unknown", "积分异常")
+        assert (m1["33"]["checkin_status"], m1["33"]["source_label"]) == ("unknown", "积分异常")
+        assert (m1["44"]["checkin_status"], m1["44"]["source_label"]) == ("unknown", "积分异常")
+        # 提醒发送状态卡但均不 @ 未知或已签成员
+        assert mentions(module, context.sent[-1][1]) == []
+        anomaly_logs = [line for line in logs if "stage=delta_anomaly" in line]
+        assert anomaly_logs == [
+            "[超核签到] stage=delta_anomaly delta=2 baseline=today",
+            "[超核签到] stage=delta_anomaly delta=-1 baseline=today",
+            "[超核签到] stage=delta_anomaly delta=5 baseline=today",
+        ]
+        # 再次以相同积分刷新，同一天同一异常不重复刷日志
+        await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        assert [line for line in logs if "stage=delta_anomaly" in line] == anomaly_logs
+
+        # 4) 同日积分回落判定：
+        # 先让 22 涨到 10 (Δ=3 -> 已签 · 积分推算)，随后同日下一次同步回落到 8 (相对基准 Δ=1，但比上一次读数 10 少 -> 未知 · 积分异常)
+        t_noon = datetime(2026, 11, 8, 12, 0, tzinfo=TZ)
+        current_clock[0] = t_noon
+        http.scores = "4,10,2,4"  # 22: 7+3=10(Δ=3, 不低于上次9), 33: 2+0=2(Δ=0, 高于上次1), 44: 1+3=4(Δ=3, 低于上次6 -> 回落!)
+        team_noon, _ = await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        team_noon = await plugin._refresh_gifts(team_noon)
+        _, overview2 = await plugin.panel_overview()
+        m2 = {m["member_id"]: m for m in overview2["teams"][0]["members"]}
+        assert (m2["22"]["checkin_status"], m2["22"]["source_label"]) == ("done", "积分推算")
+        assert (m2["33"]["checkin_status"], m2["33"]["source_label"]) == ("pending", "积分推算")
+        # 44 虽然相对基准 Δ=3，但从 6 回落到 4，判为 未知 · 积分异常
+        assert (m2["44"]["checkin_status"], m2["44"]["source_label"]) == ("unknown", "积分异常")
+        # 且 44 不计入 verified 已核实签到
+        assert "44" not in plugin.store.day_record(team["team_id"], "2026-11-08").get("verified", {})
+
+        # 接下来 22 从 10 回落到 8（相对基准 Δ=1，但低于上次 10 -> 未知 · 积分异常）
+        http.scores = "4,8,2,4"
+        await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        _, overview3 = await plugin.panel_overview()
+        m3 = {m["member_id"]: m for m in overview3["teams"][0]["members"]}
+        assert (m3["22"]["checkin_status"], m3["22"]["source_label"]) == ("unknown", "积分异常")
+
+        # 5) 次日（11-09）无零点基准回退到前一天读数（22=8, 33=2, 44=4），若发生异常（如 22: 8->10, Δ=2），日志标记 baseline=fallback
+        current_clock[0] = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        http.scores = "4,10,2,4"
+        await plugin._refresh_team(
+            plugin.store.get_team(team["team_id"]),
+            context.get_platform_inst("aiocqhttp").bot.members,
+        )
+        assert "[超核签到] stage=delta_anomaly delta=2 baseline=fallback" in logs
+
+        # 所有异常日志均不含任何 QQ、昵称、member_id、team_id 或群号
+        forbidden = {
+            OWNER,
+            CAPTAIN,
+            CROSS,
+            WX,
+            team["team_id"],
+            str(team["server_team_id"]),
+            "11",
+            "22",
+            "33",
+            "44",
+            "示例远帆",
+            "示例松果",
+            "示例云雀",
+            "示例苔原",
+        }
+        for line in logs:
+            if "stage=delta_anomaly" in line:
+                for token in forbidden:
+                    assert token not in f" {line} "
 
     asyncio.run(scenario())

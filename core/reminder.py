@@ -44,6 +44,7 @@ def member_rows(
     credential_owners: set[str] | None = None,
     usable_credential_owners: set[str] | None = None,
     baseline: dict[str, int] | None = None,
+    points_dropped: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     labels = team.get("member_labels") or {}
     rows: list[dict[str, Any]] = []
@@ -120,12 +121,14 @@ def member_rows(
                         and pts is not None
                     ):
                         delta = int(pts) - int(baseline[member_id])
-                        if delta in {0, 1, 2, 3}:
-                            checkin = "done" if delta % 2 == 1 else "pending"
+                        if points_dropped and str(member_id) in points_dropped:
+                            source_label = "积分异常"
+                        elif delta in {0, 1, 3}:
+                            checkin = "done" if delta in {1, 3} else "pending"
                             source = "delta"
                             source_label = "积分推算"
                         else:
-                            source_label = "积分无法推算"
+                            source_label = "积分异常"
                     elif has_usable_cred:
                         source_label = "查询失败"
                     elif has_cred or uid in (team.get("pending_invalid_owners") or []):
@@ -135,7 +138,7 @@ def member_rows(
                     elif baseline is None or member_id not in baseline:
                         source_label = "今日无基准"
                     else:
-                        source_label = "积分无法推算"
+                        source_label = "积分异常"
             done = checkin == "done"
         else:
             manual = done_map.get(qq)

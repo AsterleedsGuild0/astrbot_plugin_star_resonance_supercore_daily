@@ -557,17 +557,70 @@ class Store:
         synced_at = str(team.get("synced_at") or "")
         day = synced_at[:10] or timeutil.today(self._clock())
         bucket = self._day_bucket(team_id, day)
+        prev_last = (
+            bucket.get("last_points")
+            if isinstance(bucket.get("last_points"), dict)
+            else {}
+        )
+        dropped = set(bucket.get("points_dropped") or [])
         pts = {
             str(member_id): int(member.get("points") or 0)
             for member_id, member in (team.get("activity_members") or {}).items()
             if member.get("points") is not None
         }
+        for member_id, value in pts.items():
+            if member_id in prev_last and value < int(prev_last[member_id]):
+                dropped.add(member_id)
+            elif member_id in prev_last and value >= int(prev_last[member_id]):
+                dropped.discard(member_id)
+        if as_baseline:
+            dropped.clear()
+        if dropped:
+            bucket["points_dropped"] = sorted(dropped)
+        else:
+            bucket.pop("points_dropped", None)
         bucket["last_points"] = dict(pts)
         bucket["last_points_at"] = synced_at
         if as_baseline:
             bucket["baseline"] = dict(pts)
             bucket["baseline_at"] = synced_at
+        baseline, baseline_early = self.baseline_for_day(team_id, day)
+        if baseline is not None:
+            for member_id, value in pts.items():
+                if member_id not in baseline:
+                    continue
+                delta = value - int(baseline[member_id])
+                if member_id in dropped or delta not in {0, 1, 3}:
+                    self._log_delta_anomaly(
+                        team_id,
+                        day,
+                        member_id,
+                        delta=delta,
+                        baseline_early=baseline_early,
+                    )
 
+    def _log_delta_anomaly(
+        self,
+        team_id: str,
+        day: str,
+        member_id: str,
+        *,
+        delta: int,
+        baseline_early: bool,
+    ) -> None:
+        bucket = self._day_bucket(team_id, day)
+        logged = set(bucket.get("anomaly_logged") or [])
+        baseline_tag = "fallback" if baseline_early else "today"
+        key = f"{member_id}:{delta}:{baseline_tag}"
+        if key in logged:
+            return
+        logged.add(key)
+        bucket["anomaly_logged"] = sorted(logged)
+        logger.warning(
+            "[超核签到] stage=delta_anomaly delta=%d baseline=%s",
+            delta,
+            baseline_tag,
+        )
     def bind_activity(
         self,
         team_id: str,
@@ -614,7 +667,7 @@ class Store:
         total_points: int | None = None,
         at: datetime | None = None,
     ) -> dict[str, Any]:
-        """Record 00:05 daily points baseline and update current member points."""
+        """Record 00:00 daily points baseline and update current member points."""
         with self._locked():
             current = self.state["teams"].get(team_id)
             if current is None or current.get("server_team_id") is None:
@@ -625,21 +678,47 @@ class Store:
             day = timeutil.today(stamp_dt)
             team = copy.deepcopy(current)
             members = team.get("activity_members", {})
-            clean_points: dict[str, int] = {}
             for member_id, value in points_map.items():
                 key = str(member_id)
                 if key in members:
-                    pts = max(0, int(value))
-                    members[key]["points"] = pts
-                    clean_points[key] = pts
+                    members[key]["points"] = max(0, int(value))
             if total_points is not None:
                 team["server_points"] = max(0, int(total_points))
             team["synced_at"] = stamp
-            bucket = self._day_bucket(team_id, day)
-            bucket["baseline"] = dict(clean_points)
-            bucket["baseline_at"] = stamp
-            bucket["last_points"] = dict(clean_points)
-            bucket["last_points_at"] = stamp
+            self._record_points_snapshot(team_id, team, as_baseline=True)
+            try:
+                self._replace_team(team_id, team)
+            except OSError:
+                self.state["days"] = previous_days
+                raise
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
+    def record_points_only(
+        self,
+        team_id: str,
+        points_map: dict[str, int],
+        *,
+        total_points: int | None = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Update current member points and day snapshot without setting day baseline."""
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None or current.get("server_team_id") is None:
+                raise TeamError("服务器小队不存在")
+            previous_days = copy.deepcopy(self.state["days"])
+            stamp_dt = (at or self._clock()).astimezone(timeutil.TZ)
+            stamp = stamp_dt.isoformat(timespec="seconds")
+            team = copy.deepcopy(current)
+            members = team.get("activity_members", {})
+            for member_id, value in points_map.items():
+                key = str(member_id)
+                if key in members:
+                    members[key]["points"] = max(0, int(value))
+            if total_points is not None:
+                team["server_points"] = max(0, int(total_points))
+            team["synced_at"] = stamp
+            self._record_points_snapshot(team_id, team, as_baseline=False)
             try:
                 self._replace_team(team_id, team)
             except OSError:

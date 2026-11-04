@@ -529,12 +529,20 @@ class ActivityService:
             total = _integer(business.get("totalPoint"))
             self._used(record)
             points_map = dict(zip(order, values))
+            at = self.clock().astimezone(timeutil.TZ)
             try:
+                if (at.hour, at.minute) == (23, 59):
+                    return self.store.record_points_only(
+                        team_id,
+                        points_map,
+                        total_points=total,
+                        at=at,
+                    )
                 return self.store.record_daily_baseline(
                     team_id,
                     points_map,
                     total_points=total,
-                    at=self.clock(),
+                    at=at,
                 )
             except OSError:
                 raise ActivityError("storage") from None
@@ -646,6 +654,9 @@ class ActivityService:
                 states[member_id] = state
             inferred_checkins: dict[str, str] = {}
             baseline, _ = self.store.baseline_for_day(team_id, today)
+            dropped = set(
+                self.store.day_record(team_id, today).get("points_dropped") or []
+            )
             synced_today = str(team.get("synced_at") or "")[:10] == today
             if baseline is not None and synced_today:
                 for member_id, member in (team.get("activity_members") or {}).items():
@@ -657,12 +668,13 @@ class ActivityService:
                         continue
                     if (
                         member_id in baseline
+                        and str(member_id) not in dropped
                         and member.get("points") is not None
                     ):
                         delta = int(member["points"]) - int(baseline[member_id])
-                        if delta in {0, 1, 2, 3}:
+                        if delta in {0, 1, 3}:
                             inferred_checkins[member_id] = (
-                                "done" if delta % 2 == 1 else "pending"
+                                "done" if delta in {1, 3} else "pending"
                             )
             try:
                 return self.store.record_activity_observations(

@@ -27,7 +27,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.12"
+PLUGIN_VERSION = "v0.7.13"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -70,7 +70,7 @@ class SupercoreCheckin(Star):
                 ),
                 ScheduledTask(
                     "daily_baseline",
-                    lambda now: timeutil.next_fire(now, ["00:05"]),
+                    lambda now: timeutil.next_fire(now, ["00:00"]),
                     self._run_baseline,
                 ),
                 ScheduledTask(
@@ -1263,6 +1263,7 @@ class SupercoreCheckin(Star):
             credential_owners=self._credential_owners(team),
             usable_credential_owners=self._usable_credential_owners(team),
             baseline=baseline,
+            points_dropped=set(day.get("points_dropped") or []),
         )
         row = next((row for row in rows if row.get("qq") == sender), {})
         return {
@@ -1386,6 +1387,7 @@ class SupercoreCheckin(Star):
             credential_owners=self._credential_owners(team),
             usable_credential_owners=self._usable_credential_owners(team),
             baseline=baseline,
+            points_dropped=set(day.get("points_dropped") or []),
         )
         points = self.store.points(team)
         html = reminder.compose_status_card(
@@ -1496,8 +1498,17 @@ class SupercoreCheckin(Star):
                 await self._refresh_gifts(team, reuse_today_claim=True)
 
     async def _run_baseline(self) -> None:
-        """Record 00:05 daily points baseline via 522121 for each bound server team."""
+        """Record 00:00 daily points baseline via 522121 for each bound server team."""
         now_dt = timeutil.now()
+        if (now_dt.hour, now_dt.minute) == (23, 59):
+            target = timeutil.next_fire(now_dt, ["00:00"])
+            if target is not None:
+                delay = (target - now_dt).total_seconds()
+                if 0 < delay <= 60:
+                    await asyncio.sleep(delay + 0.05)
+                    now_dt = timeutil.now()
+            if (now_dt.hour, now_dt.minute) == (23, 59):
+                return
         settings = self.store.settings_snapshot()
         if not timeutil.is_active(
             now_dt,
@@ -1561,6 +1572,7 @@ class SupercoreCheckin(Star):
             credential_owners=self._credential_owners(team),
             usable_credential_owners=self._usable_credential_owners(team),
             baseline=baseline,
+            points_dropped=set(day.get("points_dropped") or []),
         )
         pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
         points = self.store.points(team)
@@ -1991,6 +2003,7 @@ class SupercoreCheckin(Star):
                 credential_owners=self._credential_owners(team),
                 usable_credential_owners=self._usable_credential_owners(team),
                 baseline=baseline,
+                points_dropped=set(day.get("points_dropped") or []),
             )
             for member in members:
                 qq = member.get("qq")
