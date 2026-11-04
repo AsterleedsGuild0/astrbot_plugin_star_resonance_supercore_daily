@@ -1,8 +1,8 @@
 # 超核活动接口调查记录
 
-- 调查日期：2026-11-02（接口重放）、2026-11-03（扫码登录）
-- 活动：星痕共鸣“超核定制-福利全开”，活动编号（`actId`）31015
-- 证据：活动页前端脚本 `app.784d9e7d.js`、`chunk-vendors.dfac3b41.js`，以及一名已登录队员（QQ 登录）浏览器导出的请求和用该凭证发起的只读重放
+- 调查日期：2026-11-02（接口重放）、2026-11-03（扫码登录）、2026-11-04（全页 39 个流程配置与前端源码静态分析）
+- 活动：星痕共鸣“超核定制-福利全开”，活动编号（`actId`）31015，游戏 `gid=1488`（`game_code="bpm"`）
+- 证据：活动页前端脚本 `app.784d9e7d.js`、`chunk-vendors.dfac3b41.js`、`474.12b922e7.js`，一名已登录队员（QQ 登录）浏览器导出的请求和用该凭证发起的只读重放，以及已打开活动页内存中的只读组件状态摘要（本次未额外发起网络请求）
 - 扫码证据：本活动实际加载的登录配置、QQ 登录页脚本，以及两个独立的单进程纯 HTTP 扫码会话；详见第 8 节
 - 本文不含任何 token、openid、QQ 号或队员昵称；示例值均为占位符
 
@@ -108,22 +108,62 @@ Content-Type: application/json
 - `remain` 只反映是否已领，不反映是否满足条件：小队总积分只有 2 分时，10 分档礼包 522116 的 `remain` 仍为 1。
 - 只能查询凭证所属队员本人。
 
-### 3.4 其他
+### 3.4 其他只读流程与整页自动请求清单
 
-| flowId | 用途 | 样本返回 |
-|---|---|---|
-| 522122 | 组队规则 | `member_count=5`、`leave_mode=allow`、`confirm_mode=manual`、`max_team_count=1` 等 |
-| 522010 | 页面上的一个剩余量显示 | `{"ret": 0, "value": 0}` |
+活动页配置（`app.784d9e7d.js` 模块 `35575`）中共有 6 个 `c-text-dynamic`（模块 `56162`/`39175`）动态文本组件。当 `quaFlowId=521971` 返回并写入 `quaInfo` 后，这 6 个组件各自在 `refreshFromAPI()` 中延迟 `400–1400ms` 自动发起 `flowRequest`（配置中 `forceRole=false`、`forbiddenRequireRole=false`，若当前页面 `isRoleReady=true` 则自动附带 `roleInfo`，否则发空 `role`）。连同 `521971` 与组队配置 `522122`，整页加载时自动发出 8 个 `WPEIndex` 请求（以及 1 次 `amp2.RoleSrv/GetBindRole`）：
+
+| flowId | 页面组件与位置 | 用途与前端消费方式 | 样本返回（`business` 层） | 只读判断依据 |
+|---|---|---|---|---|
+| 521971 | 画布 `canvasConfig.quaFlowId` | 本人全部领取/抽奖/助力流程的资格与剩余次数，写入 Vuex `quaInfo`（解析 `business.holdList`，共 22 个键） | `{"ret": 0, "holdList": {"522114": {"giftQualified": 1, "gift_remain_day": 0, "gift_remain_month": 0, "gift_remain_total": 0, "gift_remain_week": 0, "remain": 0, "total": 1, "used": 1}, ...}}` | Vuex `refreshQua` 初始化及操作后自动刷新调用，纯资格查询 |
+| 522122 | `c-group-team-new` (`queryFlowIdGetTeamConfig`, `top=4535px`) | 组队规则配置，写入 `teamConfig`；因为返回 `queryGroupNeedRole=true`，页面需等待 `isRoleReady` 后才自动调 `522109` | `{"ret": 0, "account_limit_type": 1, "config": "play_team_<uuid>", "confirm_mode": "manual", "cycle": "total", "leave_mode": "allow", "member_count": 5, "tick_out": 1}` | 登录后 `getGroupTeamConfig` 自动调用（`role: {}`），仅读取组队参数 |
+| 521977 | `c-text-dynamic`（`剩余量PT-qt`, `top=2737px`） | 累登礼区域显示 `累计登录 {{remain}} 天` | `{"ret": 0, "remain": 0, "total": 0}` | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅渲染文本 |
+| 522010 | `c-text-dynamic`（`剩余量RdWW3`, `top=3623px`） | 累消档位区域显示 `当月超核消费 {{value}} 元` | `{"ret": 0, "value": 0}` | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅渲染文本 |
+| 522121 | `c-text-dynamic`（`剩余量FjnRb`, `top=6207px`） | 小队积分区域显示 `小队总积分 {{totalPoint}} 分`，同时返回全队每人累计积分 `points` | `{"ret": 0, "status": 0, "maxPoint": 3, "minPoint": 2, "avgPoint": 2.8, "points": "3,3,2,3,3", "totalPoint": 14, "errCode": 0}` | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅渲染文本 |
+| 521987 | `c-text-dynamic`（`剩余量hANtn`, `top=6789px, left=57px`） | 抽奖区左侧奖池限量展示 `剩量 {{monthLeft}} 份` | `{"ret": 0, "dayLeft": -1, "weekLeft": -1, "monthLeft": 5, "totalLeft": -1, "total": 0, "list": null}` | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅读取奖池余量 |
+| 521988 | `c-text-dynamic`（`剩余量dmXV_`, `top=6789px, left=505px`） | 抽奖区右侧奖池限量展示 `剩量 {{monthLeft}} 个` | `{"ret": 0, "dayLeft": -1, "weekLeft": -1, "monthLeft": 3, "totalLeft": -1, "total": 0, "list": null}` | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅读取奖池余量 |
+| 521978 | `c-text-dynamic`（`剩余量Ly3cf`, `top=7547px`） | 抽奖区底部展示 `剩余抽奖次数： {{num}} 次`；无资格或次数为 0 时业务层可返回 `40006`（组件回退显示默认值 `"0"`） | `{"ret": 40006, "msg": "<提示文案>"}`（有次数时读取 `num` 字段） | `CTextDynamic.refreshFromAPI` 页面加载自动调用，仅读取剩余抽奖次数 |
+
+此外，代码中还配置了 2 个按需触发的只读查询流程（页面加载时不自动请求，本次调查未调用）：
+
+| flowId | 页面组件与配置项 | 用途与触发时机 | 只读判断依据 |
+|---|---|---|---|
+| 522110 | `c-group-team-new` (`queryFlowIdInviteInfo`) | 根据邀请码查询队伍名称、邀请人昵称与头像（参数 `data: {"group_team": {"invite_code": "..."}}`） | URL 含匹配的 `team_inv_code` 或搜索队伍时由 `getTeamInviteInfo` 调用，仅填充弹窗预览信息 |
+| 521984 | `c-popup-address` (`checkFlowID`, `top=7542px`) | 查询本人已绑定的实物收货地址（读取 `business.addr` 的 `Address`、`Phone`、`Name`、`Email`） | 打开填写地址弹窗时由 `check()` 调用，仅回填表单；提交保存使用的是 `bindFlowID: 521985` |
+
+### 3.5 组队组件 `c-group-team-new` 的成员状态与指标扩展机制
+
+在 `chunk-vendors.dfac3b41.js` 模块 `43287`（`@tencent/ceiba-act-public-group-team-new:1.0.20`）源码中，组件预留了两套逐成员状态/指标查询机制，但在本活动（`actId=31015`）的配置中**均未启用**：
+
+1. **成员状态检查（`statusConfig`）**：组件支持配置 `statusConfig.statusCheckFlowId` 与 `statusConditionOption`。启用时，`getTeamInfo()` 拿到 `team_mates` 后会调用 `refreshMemberStatus()`，对每名队员并发请求 `flowRequest({flowId: statusCheckFlowId, params: {data: JSON.stringify({gameOpenId: t.game_openid || ""})}})`，将返回 `data.status > 0 || data.count > 0` 写入 `team_mates[i].status`。**本活动配置中 `statusCheckFlowId: 0`、`statusConditionOption: 0`**（且残留默认错误文案 `"还未在游戏内体验语音助手哦"`），`refreshMemberStatus()` 在首行 `if (0 === e || 0 === t) return false` 直接返回，不发起任何请求。
+2. **成员指标查询（`metricsQueryFlowId`）**：组件支持在 `getTeamInfo()` 后调用 `getTeamMetrics()` 请求 `configurationData.metricsQueryFlowId`。**本活动配置中未设置 `metricsQueryFlowId`**，`getTeamMetrics()` 直接返回。
 
 ## 4. 有副作用的流程（调查中除第 5 节外未调用）
 
-| flowId | 用途 |
-|---|---|
-| 522114 | 每日登录游戏 · 领取积分*1 |
-| 522115 | 每日消费10元及以上 · 领取积分*2 |
-| 522116–522120 | 小队 10/50/100/200/300 分档礼包 |
-| 522106 / 522107 / 522108 / 522112 | 创建队伍 / 加入队伍 / 确认 / 退出队伍 |
-| 522111 | 获取邀请码（可能生成新邀请码，未调用） |
+本活动 `app.784d9e7d.js` 共出现 39 个 `52xxxx` 流程号：除第 3 节的 9 个只读流程（`521971`、`522109`、`522121`、`522122`、`521977`、`521978`、`521987`、`521988`、`522010`）和 2 个按需只读查询流程（`522110`、`521984`）外，其余 28 个均为领取、抽奖、邀请前置、地址保存或组队写操作流程。其中 22 个流程受 `521971` 的 `holdList` 资格表管理：
+
+| flowId | 页面组件与名称 | 活动板块与用途 | 是否在 `521971` `holdList`（样本 `total`） |
+|---|---|---|---|
+| 521989 | `c-public-user-invite-share`（`新版邀请Ph8sq`, `preConditionFlowId`, `top=1349px`） | 每日任务区【立即前往】按钮前置流程（`handleInvitePreCondition` 点击时调用，成功后调 `refreshQua()` 解锁 `521972`） | 是（`total: 1`，按日重置） |
+| 521972 | `c-button-reward`（`分享领取`, `top=1349px`） | 每日任务礼领取（完成【立即前往】任务后每日限领 1 次） | 是（未完成前置时 `total: 0, remain: 0`） |
+| 521975 | `c-button-reward`（`签到第一天`, `top=2015px`） | 个人每日登录礼领取（每日登录游戏后限领 1 次，次日 0 点重置；注意与小队每日签到 `522114` 是上下两个独立板块） | 是（`total: 1`） |
+| 521976 | `c-button-reward`（`消费100`, `top=2640px, left=90px`） | 累计登录 7 天礼包领取（组件内部命名为“消费100”，但页面坐标位于累登礼第一档） | 是（`total: 1`） |
+| 521979 | `c-button-reward`（`领奖按钮KIbkA`, `top=2640px, left=309px`） | 累计登录 15 天礼包领取 | 是（`total: 1`） |
+| 521980 | `c-button-reward`（`领奖按钮Sl4rM`, `top=2642px, left=528px`） | 累计登录 28 天礼包领取 | 是（`total: 1`） |
+| 521973 | `c-button-reward`（`消费328`, `top=3254px`） | 每日消费满 100 元礼包领取（组件内部命名为“消费328”，位于“实际消费满100元,即可领取每日消费礼”下方） | 是（`total: 1`） |
+| 521990 | `c-button-reward`（`Tab组件vrpRS` slot `0`, `top=3681px`） | 当月累计消费满 198 元档位礼包领取 | 是（`total: 1`） |
+| 521991 | `c-button-reward`（`Tab组件vrpRS` slot `1`） | 当月累计消费满 328 元档位礼包领取 | 是（`total: 1`） |
+| 521974 | `c-button-reward`（`Tab组件vrpRS` slot `2`） | 当月累计消费满 648 元档位礼包领取 | 是（`total: 1`） |
+| 521981 | `c-button-reward`（`Tab组件vrpRS` slot `3`） | 当月累计消费满 1280 元档位礼包领取 | 是（`total: 1`） |
+| 521982 | `c-button-reward`（`Tab组件vrpRS` slot `4`） | 当月累计消费满 1980 元档位礼包领取 | 是（`total: 1`） |
+| 521983 | `c-button-reward`（`Tab组件vrpRS` slot `5`） | 当月累计消费满 3280 元档位礼包领取 | 是（`total: 1`） |
+| 522113 | `c-button-reward`（`领奖按钮5aCgq`, `top=5097px`） | 小队成行礼领取（每自然月 8 号开启，入队后限领 1 份） | 是（`total: 1`） |
+| 522114 | `c-button-reward`（`领奖按钮ScDgu`, `top=6285px`） | 小队集结助力：每日登录游戏 · 领取积分*1 | 是（`total: 1`） |
+| 522115 | `c-button-reward`（`领奖按钮Mz4zn`, `top=6378px`） | 小队集结助力：每日消费 10 元及以上 · 领取积分*2 | 是（`total: 1`） |
+| 522116–522120 | `c-button-reward`（`top=5865px` / `6139px`） | 小队 10 / 50 / 100 / 200 / 300 分档礼包领取 | 是（各 `total: 1`） |
+| 521993 | `c-supercore-repeatedly-lottery`（`top=7077px` 单抽 / `7198px` 十连） | 消费满 328 元获赠抽奖（参数 `data: {"pNum": 1}` 或 `10`，上限 200 次） | 是（`total: 200`） |
+| 521985 | `c-popup-address`（`bindFlowID`, `top=7542px`） | 提交并绑定实物收货地址 | 否 |
+| 522106 / 522107 / 522108 / 522112 | `c-group-team-new` | 创建队伍 / 加入队伍 / 队长确认成团 / 退出队伍 | 否 |
+| 522111 | `c-group-team-new` (`queryFlowIdGetInviteCode`) | 获取本人小队邀请码（本活动 `enablePasscodeMode: false`，仅在点击邀请按钮且无缓存时携带昵称头像调用，未调用） | 否 |
 
 ## 5. 领取流程 522114 的返回
 
@@ -160,7 +200,12 @@ Content-Type: application/json
 
 - QQ 登录队员的 `uid` 是 QQ 号。
 - `points` 顺序与 `team_mates` 一致。
-- 每人累计积分由 522121 一次给出；当天是否已签到需要用本人凭证查询 521971 的剩余次数。
+- **不存在用单份队员凭证直接读取全队每名成员当日签到状态的接口（Issue #15 结论）**：
+  1. 活动整页加载自动请求的 8 个流程（`521971`、`521977`、`521978`、`521987`、`521988`、`522010`、`522121`、`522122`）及小队信息 `522109` 中，没有任何流程返回其他队员的当日签到布尔状态。唯一包含全队每名成员数据的流程是 `522109`（成员身份信息）与 `522121`（`points` 逗号分隔的每名成员**累计总积分**，与 `team_mates` 按数组下标顺序一一对应）。
+  2. 以上 9 个流程在前端源码中均确认为只读查询：`521971` 由 Vuex `refreshQua` 调用；`522122`、`522109` 由组队组件初始化调用；`521977`、`521978`、`521987`、`521988`、`522010`、`522121` 均由 `c-text-dynamic` 的 `refreshFromAPI()` 在页面加载时自动调用以渲染文本。组队组件虽在代码层面支持 `statusConfig.statusCheckFlowId`（逐成员检查状态）和 `metricsQueryFlowId`，但本活动配置中均为 `0`/未配置，前端实际不调用。
+  3. 状态含义与重置时间：`521971` 中 `holdList["522114"].remain=0`（`used=1`）仅代表凭证**本人**当天的“每日登录游戏 · 领取积分*1”已领取，不含每日消费满 10 元积分（消费积分为独立的 `holdList["522115"]`），跨自然日 0 点重置；而 `522121` 的 `points` 是每名成员当月累计总积分（含每日签到 +1 分与每日消费 +2 分，跨 0 点不重置）。
+  4. 单份队员凭证调用 `521971` 只能读到**本人**的各项领取状态；调用 `522109` 与 `522121` 能读到**全队**成员列表与每名成员的累计总积分。
+  5. **对 #7 签到判断与后续功能扩展的建议**：维持现有双轨方案不变——有本人可用凭证时优先查 `521971` 的 `holdList["522114"].remain`（及 `522115` 消费积分资格）；无本人凭证时使用 `522121` `points` 相对当日 00:05 基准快照的增量 `Δ` 推算（`Δ` 为奇数代表已签，无需修改 #7 或阻塞 #18）。若后续扩展个人提醒或面板展示，可直接复用 `521971` `holdList` 中已一并返回的个人每日登录礼（`521975`）、累登 7/15/28 天礼（`521976/521979/521980`）、每日任务礼（`521989/521972`）、每日消费礼（`521973`）及累消各档礼包（`521990/521991/521974/521981/521982/521983`）剩余次数，无需新增额外只读请求。
 - 522114 当天已领取返回 `40006`；不带角色返回 `50003`；带已绑定角色且 `carryRoleFlag:true` 时成功，返回 `0`（见 5.1）。
 
 未确认：
