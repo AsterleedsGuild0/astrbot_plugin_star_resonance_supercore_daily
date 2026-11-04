@@ -217,11 +217,6 @@ def test_manual_correspondence_controls_mentions_not_credentials(tmp_path, monke
                     FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
                 )
             )
-        await collect(
-            plugin.cmd_map_member(
-                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=WX)]), 1
-            )
-        )
         current = plugin.store.get_team(team["team_id"])
         assert current["activity_members"]["22"]["reminder_qq"] == CAPTAIN
         assert current["activity_members"]["33"]["reminder_qq"] == CROSS

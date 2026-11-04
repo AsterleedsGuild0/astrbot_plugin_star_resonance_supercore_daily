@@ -72,7 +72,7 @@ assert(context.teamHTML.indexOf('class="progress-block"') < context.teamHTML.ind
 assert(context.teamHTML.includes('data-action="sync"') && context.teamHTML.includes('data-action="delete"'));
 assert(visible(context.teamHTML).includes("小队积分档位奖励") && !visible(context.teamHTML).includes("个人领取情况"));
 assert(context.memberHTML.indexOf('src="https://example.invalid/group.jpg"') < context.memberHTML.indexOf('src="https://example.invalid/activity.jpg"'));
-assert(!context.memberHTML.includes('data-action="map"'));
+assert(context.memberHTML.includes('data-action="map"'));
 assert(!visible(context.memberHTML).includes("1002"));
 assert(!visible(context.memberHTML).includes("QQ"));
 assert(visible(context.unmappedHTML).includes("2. 浮光"));

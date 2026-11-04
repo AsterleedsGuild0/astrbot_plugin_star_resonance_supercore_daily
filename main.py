@@ -516,8 +516,6 @@ class SupercoreCheckin(Star):
                 mapped_qq = initiator
             if mapped_qq == initiator:
                 return None
-            if mapped_qq is not None and mapped_qq != initiator:
-                raise CredentialError("identity", "mapped_other")
             members = list(group_members_list or [])
             if not any(str(item.get("user_id")) == initiator for item in members):
                 members.append({"user_id": initiator})

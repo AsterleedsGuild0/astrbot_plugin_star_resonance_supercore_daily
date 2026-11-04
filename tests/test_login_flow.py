@@ -900,10 +900,10 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     )
     assert "凭证已加密保存" in ev_same.sent[-1].payload[1]
 
-    # 4) 队伍已登记但该游戏账号已对应其他群成员 -> 拒绝并丢弃凭证，回复“该游戏账号已对应其他群成员”
+    # 4) 队伍已登记但发起人在本队已对应另一位活动队员 -> 拒绝并丢弃凭证，回复“该游戏账号已对应其他群成员”
     plugin.credentials.delete(ALT_QQ)
     ev_conflict = run_scan_with_metadata(
-        CROSS,
+        CAPTAIN,
         {
             "verified": True,
             "team_id": 8123,
@@ -916,10 +916,26 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     assert plugin.credentials.get(ALT_QQ) is None
     assert "该游戏账号已对应其他群成员" in ev_conflict.sent[-1].payload[1]
 
-    # 5) 队伍已登记且该队员尚未对应任何群成员 -> 接受并对应到发起人，回复“已将游戏账号 <活动昵称> 对应到你”
-    # 队员 11（uid=OUTSIDER_GAME，名称“示例松果”）在已登记小队中尚未对应任何群成员
-    ev_map = run_scan_with_metadata(
+    # 5) 队伍已登记：无论是尚未对应任何群成员（11），还是已对应他人（33 原本对应 OWNER）但新的未占用群成员 CROSS 发起登录并由该活动号扫码 -> 均可对应/改绑到发起人 CROSS
+    ev_rebind = run_scan_with_metadata(
         CROSS,
+        {
+            "verified": True,
+            "team_id": 8123,
+            "team_name": "虚构观测小队",
+            "owner_qq": ALT_QQ,
+            "self_name": "示例云雀",
+            "self_member_id": "33",
+        },
+    )
+    assert "已将游戏账号 示例云雀 对应到你" in ev_rebind.sent[-1].payload[1]
+    updated = plugin.store.get_team(team["team_id"])
+    assert updated["activity_members"]["33"]["reminder_qq"] == CROSS
+    assert CROSS in updated["members"] and OWNER not in updated["members"]
+    assert plugin.credentials.get(ALT_QQ)["initiator_qq"] == CROSS
+
+    ev_map = run_scan_with_metadata(
+        OWNER,
         {
             "verified": True,
             "team_id": 8123,
@@ -931,10 +947,9 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     )
     assert "已将游戏账号 示例松果 对应到你" in ev_map.sent[-1].payload[1]
     updated = plugin.store.get_team(team["team_id"])
-    assert updated["activity_members"]["11"]["reminder_qq"] == CROSS
-    assert CROSS in updated["members"]
-    assert plugin.credentials.get(OUTSIDER_GAME)["initiator_qq"] == CROSS
-
+    assert updated["activity_members"]["11"]["reminder_qq"] == OWNER
+    assert OWNER in updated["members"]
+    assert plugin.credentials.get(OUTSIDER_GAME)["initiator_qq"] == OWNER
 def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypatch):
     module, plugin, _, _ = setup(tmp_path)
     instances = []

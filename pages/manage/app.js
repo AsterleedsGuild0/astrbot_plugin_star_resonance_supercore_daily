@@ -271,10 +271,10 @@ function statusChip(team) {
 }
 
 function mappingControl(member, team) {
-  if (member.mapping_source === "auto") return '<span class="mapping-auto">自动对应</span>';
   const editor = state.mapping;
   const selected = editor?.team === team.team_id && editor.member === member.member_id;
-  return `<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>`;
+  const autoBadge = member.mapping_source === "auto" ? '<span class="mapping-auto">自动对应</span>' : "";
+  return `${autoBadge}<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>`;
 }
 
 function mappingEditor(team) {
@@ -289,7 +289,7 @@ function mappingEditor(team) {
       <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存对应"}</button>
       <button class="btn btn-quiet btn-small" type="button" data-action="cancel-map" ${editor.saving ? "disabled" : ""}>取消</button>
       ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
-      <small>保存前会核对该 QQ 在本群。只改变提醒对象，不转移凭证；自动对应不可修改。</small>
+      <small>保存前会核对该 QQ 在本群。只改变提醒对象，不转移凭证。</small>
     </form>
   </div>`;
 }

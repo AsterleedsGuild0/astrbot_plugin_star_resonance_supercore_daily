@@ -428,12 +428,11 @@ def test_manual_mapping_works_for_alt_account_and_wechat_without_transferring_cr
     assert restored["activity_members"] == team["activity_members"]
 
 
-def test_mapping_rejects_auto_duplicate_nonmember_and_other_team_occupation(harness):
+def test_mapping_rejects_duplicate_nonmember_and_other_team_occupation(harness):
     team = asyncio.run(harness.create())
     team_id = team["team_id"]
     harness.manual(SPARE, group="992")
     for member_id, qq, message in (
-        ("402", REMINDER_ALT, "自动对应"),
         ("401", CAPTAIN, "已经对应"),
         ("401", "990111099", "本群成员"),
         ("401", SPARE, "其他小队"),
@@ -443,7 +442,6 @@ def test_mapping_rejects_auto_duplicate_nonmember_and_other_team_occupation(harn
         with pytest.raises(TeamError, match=message):
             harness.store.map_member(team_id, member_id, qq, GROUP)
         assert harness.store.snapshot() == before
-
 
 def test_remapping_removes_old_queue_target_and_explicitly_rejoins_new_target(harness):
     team = asyncio.run(harness.create())
@@ -942,7 +940,7 @@ def test_quota_refresh_after_restart_reads_current_state(harness):
     asyncio.run(run())
 
 
-def test_auto_mapping_survives_absence_and_cannot_be_rewritten(harness):
+def test_auto_mapping_survives_absence_and_can_be_rewritten(harness):
     async def run():
         team = await harness.create()
         team_id = team["team_id"]
@@ -953,12 +951,13 @@ def test_auto_mapping_survives_absence_and_cannot_be_rewritten(harness):
         assert OWNER not in team["members"]
         assert team["activity_members"]["403"]["reminder_qq"] == OWNER
         assert team["activity_members"]["403"]["mapping_source"] == "auto"
-        with pytest.raises(TeamError, match="自动对应"):
-            harness.store.map_member(team_id, "403", REMINDER_ALT, GROUP)
+        team = harness.store.map_member(team_id, "403", REMINDER_ALT, GROUP)
+        assert team["activity_members"]["403"]["reminder_qq"] == REMINDER_ALT
+        assert team["activity_members"]["403"]["mapping_source"] == "manual"
         harness.client.responses.extend([info(), points()])
         team = await harness.service.refresh(team_id, GROUP)
-        assert OWNER not in team["members"] and OWNER in team["opted_out"]
-        assert team["activity_members"]["403"]["reminder_qq"] == OWNER
+        assert REMINDER_ALT in team["members"] and OWNER not in team["members"]
+        assert team["activity_members"]["403"]["reminder_qq"] == REMINDER_ALT
 
     asyncio.run(run())
 

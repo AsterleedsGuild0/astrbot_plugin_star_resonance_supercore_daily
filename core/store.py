@@ -416,19 +416,14 @@ class Store:
         for member in members.values():
             member["reminder_qq"] = None
             member["mapping_source"] = None
-        # Exact account identity takes precedence; a conflicting QQ is never stolen.
-        for member_id in team["activity_order"]:
-            member = members[member_id]
-            qq = member["uid"]
-            old = previous.get(member_id, {})
-            already_auto = (
-                old.get("mapping_source") == "auto"
-                and old.get("uid") == qq
-                and old.get("reminder_qq") == qq
-            )
-            if (qq in present or already_auto) and available(qq):
-                member.update(reminder_qq=qq, mapping_source="auto")
-                used.add(qq)
+        # Explicit manual/QR mapping takes precedence over default same-QQ auto mapping.
+        if initial_mappings:
+            for member_id in team["activity_order"]:
+                member = members[member_id]
+                target = initial_mappings.get(member["uid"])
+                if target and target in present and available(target):
+                    member.update(reminder_qq=target, mapping_source="manual")
+                    used.add(target)
         for member_id in team["activity_order"]:
             member = members[member_id]
             old = previous.get(member_id, {})
@@ -441,18 +436,22 @@ class Store:
             ):
                 member.update(reminder_qq=qq, mapping_source="manual")
                 used.add(qq)
-        if initial_mappings:
-            for member_id in team["activity_order"]:
-                member = members[member_id]
-                target = initial_mappings.get(member["uid"])
-                if (
-                    member["reminder_qq"] is None
-                    and target
-                    and target in present
-                    and available(target)
-                ):
-                    member.update(reminder_qq=target, mapping_source="manual")
-                    used.add(target)
+        for member_id in team["activity_order"]:
+            member = members[member_id]
+            qq = member["uid"]
+            old = previous.get(member_id, {})
+            already_auto = (
+                old.get("mapping_source") == "auto"
+                and old.get("uid") == qq
+                and old.get("reminder_qq") == qq
+            )
+            if (
+                member["reminder_qq"] is None
+                and (qq in present or already_auto)
+                and available(qq)
+            ):
+                member.update(reminder_qq=qq, mapping_source="auto")
+                used.add(qq)
         opted_out = set(team.get("opted_out", []))
         team["members"] = [
             members[member_id]["reminder_qq"]
@@ -519,8 +518,6 @@ class Store:
             member = members.get(str(member_id))
             if member is None:
                 raise TeamError("活动队员不存在")
-            if member.get("mapping_source") == "auto":
-                raise TeamError("自动对应的活动队员不能手动改写")
             if qq not in _group_qqs(group_members):
                 raise TeamError("只能对应本群成员")
             if any(
