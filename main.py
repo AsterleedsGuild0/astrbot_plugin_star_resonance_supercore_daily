@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.6"
+PLUGIN_VERSION = "v0.7.7"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -1577,7 +1577,7 @@ class SupercoreCheckin(Star):
             )
             chain: list[Any] = [
                 Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 已达成本月奖励目标（{goal_points} 分）"
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n已达成本月奖励目标（{goal_points} 分）"
                 )
             ]
             for qq, eligible in reward_notices:
@@ -1636,7 +1636,7 @@ class SupercoreCheckin(Star):
         elif pending:
             chain.append(
                 Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 今天尚未签到："
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n今天尚未签到："
                 )
             )
             chain.extend(Comp.At(qq=qq) for qq in pending)
@@ -1806,7 +1806,7 @@ class SupercoreCheckin(Star):
             )
             chain: list[Any] = [
                 Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'} 本月集结助力总结：总积分 {points} 分（{reached_text}）\n"
+                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n本月集结助力总结：总积分 {points} 分（{reached_text}）\n"
                 )
             ]
             if card:

@@ -259,6 +259,8 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         "done": True,
         "checkin_status": "done",
         "days": 3,
+        "source": "server",
+        "source_label": "本人资格",
         "gift_label": "CLAIM_DETAIL_SENTINEL",
         "claim_note": "CLAIM_NOTE_SENTINEL",
     }
@@ -277,7 +279,8 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         "members": [member],
         "server_mode": True,
         "points": 125,
-        "caption": "积分说明",
+        "goal_caption": "目标 100 分（已达标）",
+        "caption": "下一档 200 分，还差 75 分",
         "projection": "",
         "source_note": "服务器",
         "monthly_checkins": 3,
@@ -337,7 +340,9 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
     assert body.index('class="avatar group-avatar"') < body.index(
         'class="avatar activity-avatar"'
     )
-    assert ('class="daily-status is-done"' in body) is not summary
+    assert ('class="daily-status is-done">已签</span>' in body) is not summary
+    assert "本人资格" not in body
+    assert "积分推算" not in body
     assert ('class="member-days">3</span>' in body) is summary
 
 

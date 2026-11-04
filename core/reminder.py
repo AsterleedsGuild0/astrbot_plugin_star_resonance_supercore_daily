@@ -314,17 +314,16 @@ def compose_status_card(
     )
     goal_reached = points >= goal_points
     next_tier = next((tier for tier in rewards.TIER_VALUES if points < tier), None)
-    tier_part = (
+    caption = (
         f"下一档 {next_tier} 分，还差 {next_tier - points} 分"
         if next_tier
         else "已达到全部档位"
     )
-    goal_part = (
+    goal_caption = (
         f"目标 {goal_points} 分（已达标）"
         if goal_reached
         else f"目标 {goal_points} 分（差 {goal_points - points} 分）"
     )
-    caption = f"{goal_part} · {tier_part}"
     projection = ""
     if projected is not None:
         projection = f"全勤到活动结束约 {projected} 分"
@@ -367,6 +366,7 @@ def compose_status_card(
         "gifts": gifts,
         "gift_claimers": gift_claimers,
         "tiers": tiers,
+        "goal_caption": goal_caption,
         "caption": caption,
         "projection": projection,
         "source_note": source_text,
@@ -410,6 +410,7 @@ def compose_tier_congrats_card(
         "crossed_tiers": ordered,
         "crossed_label": crossed_label,
         "top_crossed": max(ordered),
+        "goal_caption": status["goal_caption"],
         "caption": status["caption"],
         "gifts": status["gifts"],
         "gift_claimers": status["gift_claimers"],
@@ -488,4 +489,4 @@ def all_done_text(
     team_name: str, total: int, member_count: int, *, verified: bool = False
 ) -> str:
     basis = "已核实签到" if verified else "已签到"
-    return f"{REMINDER_MARKER}{team_name} 今天全员已签到，本月{basis} {total} 人次（共 {member_count} 人）"
+    return f"{REMINDER_MARKER}{team_name}\n今天全员已签到，本月{basis} {total} 人次（共 {member_count} 人）"

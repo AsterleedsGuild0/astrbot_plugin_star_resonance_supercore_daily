@@ -253,7 +253,7 @@ _IDENTITY = """
         <span class="avatar">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
         {% endif %}
       </span>
-      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}{% if show_daily|default(false) %}<span class="daily-status is-{{ member.checkin_status|default('unknown')|e }}">{% if member.checkin_status == 'done' %}已签{% elif member.checkin_status == 'pending' %}未签{% else %}未知{% endif %}{% if member.checkin_status in ('done', 'pending') and member.source_label %} · {{ member.source_label|e }}{% endif %}</span>{% endif %}</span>
+      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}{% if show_daily|default(false) %}<span class="daily-status is-{{ member.checkin_status|default('unknown')|e }}">{% if member.checkin_status == 'done' %}已签{% elif member.checkin_status == 'pending' %}未签{% else %}未知{% endif %}</span>{% endif %}</span>
       <span class="personal-points">{% if member.points is not none %}{{ member.points|e }} 分{% else %}未知{% endif %}<small>累计积分</small></span>
 """
 
@@ -294,7 +294,7 @@ _STATUS_BODY = (
       <span class="member-name">{{ member.label|e }}</span>
       {% if member.done %}<span class="member-state">"""
     + _CHECK
-    + """已签{% if member.source_note %} · {{ member.source_note|e }}{% endif %}</span>{% else %}<span class="member-state">"""
+    + """已签</span>{% else %}<span class="member-state">"""
     + _RING
     + """未签</span>{% endif %}
       {% endif %}
@@ -306,6 +306,7 @@ _STATUS_BODY = (
 </section>
 <section class="section">
   <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">小队积分</span></div>
+  <p class="caption">{{ goal_caption|e }}</p>
   <p class="caption">{{ caption|e }}</p>
   {% if projection %}<p class="caption">{{ projection|e }}</p>{% endif %}
 </section>
@@ -326,6 +327,7 @@ _TIER_CONGRATS_BODY = (
 </header>
 <section class="section">
   <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">小队积分 · 目标 {{ goal_points|e }} 分{% if goal_reached %}（已达标）{% endif %}</span></div>
+  <p class="caption">{{ goal_caption|e }}</p>
   <p class="caption">{{ caption|e }}</p>
 </section>
 <section class="section">

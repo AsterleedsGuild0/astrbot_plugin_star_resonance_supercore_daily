@@ -1245,3 +1245,97 @@ def test_issue16_commands_work_without_reminder_and_reminders_respect_switch(
         assert "已删除小队" in res_del[0].payload[1]
 
     asyncio.run(scenario())
+
+
+def test_issue17_reminder_title_newline_and_card_omits_source_label_and_splits_goal_caption(
+    tmp_path, monkeypatch
+):
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
+
+    async def scenario():
+        base_time = datetime(2026, 11, 8, 0, 5, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: base_time)
+        plugin.store._clock = lambda: base_time
+        plugin.activity.clock = lambda: base_time
+        team = await create(plugin)
+        await plugin._run_baseline()
+
+        remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
+        plugin.store._clock = lambda: remind_time
+        plugin.activity.clock = lambda: remind_time
+        # 11(OWNER) 本人资格已签，22(CAPTAIN) 积分推算已签（7->8），33 未签，44 未对应
+        http.daily_done.add(OWNER)
+        http.scores = "4,8,2,1"
+        await collect(
+            plugin.cmd_map_member(
+                FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
+            )
+        )
+        context.sent.clear()
+        await plugin._run_reminders()
+        chain = context.sent[-1][1]
+        rendered_msg = "".join(
+            item.text
+            if isinstance(item, module.Comp.Plain)
+            else f"@{item.qq}"
+            if isinstance(item, module.Comp.At)
+            else "[CARD]"
+            for item in chain.chain
+        )
+        msg_lines = rendered_msg.splitlines()
+        # 1) 提醒文本标题后紧跟换行，第二行才是尚未签到与 @
+        assert msg_lines[0] == "【超核签到】示例远帆 的小队"
+        assert msg_lines[1] == f"今天尚未签到：@{CROSS}"
+
+        # 全员已签与达标领奖提醒同样标题单独一行
+        all_done_lines = module.reminder.all_done_text(
+            "示例远帆 的小队", 5, 4, verified=True
+        ).splitlines()
+        assert all_done_lines[0] == "【超核签到】示例远帆 的小队"
+        assert all_done_lines[1].startswith("今天全员已签到")
+
+        # 2) 群卡片不含签到来源标签（如“本人资格”“积分推算”），且目标与下一档分两行显示
+        team_now = plugin.store.get_team(team["team_id"])
+        baseline, early = plugin.store.baseline_for_day(
+            team["team_id"], "2026-11-08"
+        )
+        rows = module.reminder.member_rows(
+            team_now,
+            {},
+            today="2026-11-08",
+            credential_owners=plugin._credential_owners(team_now),
+            baseline=baseline,
+        )
+        for theme in ("light", "dark"):
+            tmpl, card_data = module.reminder.compose_status_card(
+                team=team_now,
+                now=remind_time,
+                rows=rows,
+                member_labels={},
+                points=15,
+                settings={**plugin.store.settings_snapshot(), "card_theme": theme},
+                notes=[],
+                baseline_early=early,
+            )
+            assert card_data["goal_caption"] == "目标 100 分（差 85 分）"
+            assert card_data["caption"] == "下一档 50 分，还差 35 分"
+            html = SandboxedEnvironment().from_string(tmpl).render(**card_data)
+            body = html.split("<body>", 1)[1]
+            assert "本人资格" not in body
+            assert "积分推算" not in body
+            assert '<p class="caption">目标 100 分（差 85 分）</p>' in body
+            assert '<p class="caption">下一档 50 分，还差 35 分</p>' in body
+
+        # 3) 管理页 overview 仍保留 source 与 source_label
+        module.request.username = "admin"
+        _, overview = await plugin.panel_overview()
+        panel_members = {
+            m["member_id"]: m for m in overview["teams"][0]["members"]
+        }
+        assert panel_members["11"]["source_label"] == "本人资格"
+        assert panel_members["22"]["source_label"] == "积分推算"
+
+    asyncio.run(scenario())
