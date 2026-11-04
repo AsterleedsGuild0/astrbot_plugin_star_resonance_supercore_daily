@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+from astrbot.api import logger
+
 from . import timeutil
 
 STATE_SCHEMA_VERSION = 1
@@ -22,7 +24,6 @@ STATE_SCHEMA_VERSION = 1
 DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
     "reminder_times": ["10:00", "17:00", "21:00"],
-    "claim_times": ["10:05", "17:05", "21:05"],
     "activity_start": "2026-11-01 00:00",
     "activity_end": "2026-11-30 23:59",
     "activity_url": "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html",
@@ -157,20 +158,21 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError(f"最多绑定 {MAX_BINDINGS} 个群")
     merged["bindings"] = normalized
 
-    for key, label in (("reminder_times", "提醒时刻"), ("claim_times", "领取时刻")):
-        times = merged.get(key)
-        if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
-            raise SettingsError(f"{label}必须是时间字符串列表")
-        stripped = [item.strip() for item in times]
-        if any(timeutil.parse_hhmm(item) is None for item in stripped):
-            raise SettingsError(f"{label}格式应为 HH:MM")
-        valid_times = sorted(set(stripped))
-        if len(valid_times) != len(stripped):
-            raise SettingsError(f"{label}不能重复")
-        if len(valid_times) > 24:
-            raise SettingsError(f"{label}最多设置 24 个")
-        merged[key] = valid_times
-
+    times = merged.get("reminder_times")
+    if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
+        raise SettingsError("提醒时刻必须是时间字符串列表")
+    stripped = [item.strip() for item in times]
+    parsed_times = [timeutil.parse_hhmm(item) for item in stripped]
+    if any(parsed is None for parsed in parsed_times):
+        raise SettingsError("提醒时刻格式应为 HH:MM")
+    if any(parsed <= (0, 10) for parsed in parsed_times if parsed is not None):
+        raise SettingsError("提醒时刻不得设置为 00:10 及之前")
+    valid_times = [ f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed_times)) ]  # type: ignore[misc]
+    if len(valid_times) != len(stripped):
+        raise SettingsError("提醒时刻不能重复")
+    if len(valid_times) > 24:
+        raise SettingsError("提醒时刻最多设置 24 个")
+    merged["reminder_times"] = valid_times
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
         if not isinstance(value, str) or (value and timeutil.parse_datetime(value) is None):
@@ -213,9 +215,24 @@ class Store:
         self.settings_path = self.data_dir / "settings.json"
         self.state_path = self.data_dir / "state.json"
 
-        loaded_settings = _read_json(self.settings_path) or {}
+        loaded_settings = dict(_read_json(self.settings_path) or {})
+        loaded_settings.pop("claim_times", None)
+        raw_times = loaded_settings.get("reminder_times")
+        if isinstance(raw_times, list):
+            kept_times: list[str] = []
+            for item in raw_times:
+                parsed = timeutil.parse_hhmm(item) if isinstance(item, str) else None
+                if parsed is None or parsed <= (0, 10):
+                    logger.warning("[超核签到] 丢弃不合规的旧提醒时刻: %r", item)
+                    continue
+                normalized = f"{parsed[0]:02d}:{parsed[1]:02d}"
+                if normalized not in kept_times:
+                    kept_times.append(normalized)
+            loaded_settings["reminder_times"] = sorted(kept_times)[:24]
+        elif "reminder_times" in loaded_settings:
+            logger.warning("[超核签到] 丢弃不合规的旧提醒时刻设置")
+            loaded_settings.pop("reminder_times", None)
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
-
         self.state = _read_json(self.state_path) or _empty_state(self._month())
         self.state.setdefault("groups", {})
         self.state.setdefault("teams", {})
@@ -798,24 +815,15 @@ class Store:
             self._save_state()
             return True
 
-    def mark_claim_date(self, team_id: str, day: str | None = None) -> None:
+    def mark_claim_slot(self, team_id: str, slot: str, day: str | None = None) -> None:
         with self._locked():
-            team = self.state["teams"].get(team_id)
-            if team is None:
+            if team_id not in self.state["teams"]:
                 raise TeamError("小队不存在")
-            team["claim_date"] = day or timeutil.today(self._clock())
+            bucket = self._day_bucket(team_id, day)
+            slots = bucket.setdefault("claim_slots", [])
+            if slot not in slots:
+                slots.append(slot)
             self._save_state()
-
-    def acknowledge_claim_results(self, team_id: str, member_ids: list[str]) -> None:
-        with self._locked():
-            bucket = self._day_bucket(team_id)
-            notified = bucket.setdefault("claim_notified", {})
-            for member_id in member_ids:
-                claim = bucket.get("claims", {}).get(member_id)
-                if claim:
-                    notified[member_id] = copy.deepcopy(claim)
-            self._save_state()
-
     def mark_all_done_sent(self, team_id: str) -> None:
         with self._locked():
             bucket = self._day_bucket(team_id)

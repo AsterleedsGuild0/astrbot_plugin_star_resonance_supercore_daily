@@ -44,6 +44,17 @@ def parse_datetime(value: str) -> datetime | None:
         return None
 
 
+def derive_claim_times(reminder_times: list[str]) -> list[str]:
+    """每个提醒时刻前 10 分钟执行一次领取（提醒时刻已限制 > 00:10，不跨日）。"""
+    derived: list[str] = []
+    for item in reminder_times:
+        parsed = parse_hhmm(item)
+        if parsed is None or parsed <= (0, 10):
+            continue
+        total = parsed[0] * 60 + parsed[1] - 10
+        derived.append(f"{total // 60:02d}:{total % 60:02d}")
+    return sorted(set(derived))
+
 def next_fire(now_dt: datetime, times: list[str]) -> datetime | None:
     """返回严格晚于 now_dt 的下一个提醒时刻。"""
     candidates: list[datetime] = []

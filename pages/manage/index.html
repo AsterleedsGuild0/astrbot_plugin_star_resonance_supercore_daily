@@ -103,23 +103,12 @@
           <form class="settings" id="settings-form" novalidate>
             <fieldset class="field-group">
               <legend>提醒时刻</legend>
-              <p class="section-note">按北京时间在每个已开启的群里提醒当天未签到的队员；全员已签后当天不再提醒。</p>
+              <p class="section-note">按北京时间在每个已开启的群里提醒当天未签到的队员；每个提醒时刻前 10 分钟自动为有可用凭证的队员领取每日签到积分（不得设为 00:10 及之前）。全员已签后当天不再提醒。</p>
               <ul class="time-list" id="time-list"></ul>
               <div class="time-add">
                 <label class="visually-hidden" for="time-input">新增提醒时刻</label>
                 <input type="time" id="time-input" step="60" />
                 <button class="btn btn-quiet" type="button" id="time-add">添加</button>
-              </div>
-            </fieldset>
-
-            <fieldset class="field-group">
-              <legend>自动领取签到积分</legend>
-              <p class="section-note">按北京时间在已绑定群的小队中使用每个队员本人的凭证和角色调用 522114，只领取每日登录游戏积分，不代替登录游戏，也不领取其他礼包；与群提醒开关独立。已领取时不会重复请求。留空不自动领取。</p>
-              <ul class="time-list" id="claim-time-list"></ul>
-              <div class="time-add">
-                <label class="visually-hidden" for="claim-time-input">新增领取时刻</label>
-                <input type="time" id="claim-time-input" step="60" />
-                <button class="btn btn-quiet" type="button" id="claim-time-add">添加</button>
               </div>
             </fieldset>
 
@@ -189,7 +178,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">凭证和本人角色用于小队查询及配置时刻的每日签到积分领取。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">凭证和本人角色用于小队查询及提醒前 10 分钟的每日签到积分领取。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

@@ -533,7 +533,9 @@ class ActivityService:
             except OSError:
                 raise ActivityError("storage") from None
 
-    async def claim_daily(self, team_id: str) -> list[dict]:
+    async def claim_daily(
+        self, team_id: str, *, target_qq: str | None = None
+    ) -> list[dict]:
         """Refresh each owner's role, then claim at most once per owner per run."""
         async with self._lock(team_id):
             results = []
@@ -543,7 +545,19 @@ class ActivityService:
             states = dict(team.get("gift_states", {}))
             at = self.clock().astimezone(timeutil.TZ)
             month = timeutil.month_of(at)
-            for member_id in list(team.get("activity_order", [])):
+            order = list(team.get("activity_order", []))
+            if target_qq is not None:
+                order = [
+                    member_id
+                    for member_id in order
+                    if team.get("activity_members", {}).get(member_id, {}).get("reminder_qq")
+                    == target_qq
+                    or team.get("activity_members", {}).get(member_id, {}).get("uid")
+                    == target_qq
+                ]
+                if not order:
+                    return results
+            for member_id in order:
                 # A prior member's invalidation clears only that member's observations.
                 team = self._team(team_id)
                 member = team.get("activity_members", {}).get(member_id, {})

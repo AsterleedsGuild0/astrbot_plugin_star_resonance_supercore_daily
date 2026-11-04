@@ -26,7 +26,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError, normalize_team_link
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.0"
+PLUGIN_VERSION = "v0.7.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -104,7 +104,7 @@ class SupercoreCheckin(Star):
         return list(self.store.settings_snapshot().get("reminder_times") or [])
 
     def _claim_times(self) -> list[str]:
-        return list(self.store.settings_snapshot().get("claim_times") or [])
+        return timeutil.derive_claim_times(self._reminder_times())
 
     def _next_end(self, now):
         end = timeutil.parse_datetime(self.store.settings_snapshot()["activity_end"])
@@ -1211,6 +1211,52 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result(await self._confirm_checkin(team, sender))
 
+    @supercore.command("签到", priority=HANDLER_PRIORITY)
+    async def cmd_claim(self, event: AstrMessageEvent):
+        umo, _, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
+        if not group_id or not self._enabled(umo):
+            yield event.plain_result("本群未开启超核签到")
+            return
+        team = self._team_for(umo, sender)
+        if team is None:
+            yield event.plain_result("仅超核小队成员可用")
+            return
+        if team.get("server_team_id") is None:
+            yield event.plain_result(self._login_prompt(umo))
+            return
+        activity_url = (
+            self.store.settings_snapshot().get("activity_url")
+            or "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
+        )
+        try:
+            results = await self.activity.claim_daily(
+                team["team_id"], target_qq=sender
+            )
+        except (ActivityError, TeamError):
+            yield event.plain_result(f"{CLAIM_MESSAGES['failed']}\n{activity_url}")
+            return
+        if not results:
+            yield event.plain_result(self._login_prompt(umo))
+            return
+        status = results[0]["status"]
+        if status == "no_credential":
+            yield event.plain_result(self._login_prompt(umo))
+            return
+        if status == "claimed":
+            members = await group_members(
+                self.context, team["platform_id"], team["group_id"]
+            )
+            team, _ = await self._refresh_team(team, members)
+            await self._refresh_gifts(team)
+            yield event.plain_result(CLAIM_MESSAGES["claimed"])
+            return
+        if status == "already":
+            yield event.plain_result(CLAIM_MESSAGES["already"])
+            return
+        yield event.plain_result(f"{CLAIM_MESSAGES[status]}\n{activity_url}")
+
     @supercore.command("撤销", priority=HANDLER_PRIORITY)
     async def cmd_unmark(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -1334,23 +1380,20 @@ class SupercoreCheckin(Star):
             settings.get("activity_end") or "",
         ):
             return
+        today = timeutil.today(now_dt)
+        current_hhmm = now_dt.strftime("%H:%M")
+        due_slots = [slot for slot in claim_times if slot <= current_hhmm]
+        if not due_slots:
+            return
+        slot = due_slots[-1]
         for team in self.store.teams():
             if (
                 team.get("server_team_id") is None
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
             ):
                 continue
-            current = self.store.get_team(team["team_id"])
-            claim_time = (
-                timeutil.parse_datetime(f"{timeutil.today(now_dt)} {max(claim_times)}")
-                if claim_times
-                else None
-            )
-            if (
-                current
-                and current.get("claim_date") == timeutil.today(now_dt)
-                and (claim_time is None or now_dt > claim_time)
-            ):
+            day = self.store.day_record(team["team_id"], today)
+            if slot in day.get("claim_slots", []):
                 continue
             try:
                 results = await self.activity.claim_daily(team["team_id"])
@@ -1358,41 +1401,13 @@ class SupercoreCheckin(Star):
                 code = error.code if isinstance(error, ActivityError) else "team_conflict"
                 logger.info("[超核签到] 自动领取失败 code=%s", code)
                 continue
-            self.store.mark_claim_date(team["team_id"], timeutil.today(now_dt))
-            members = await group_members(
-                self.context, team["platform_id"], team["group_id"]
-            )
-            present = {
-                str(item.get("user_id")) for item in members or []
-            }
-            day = self.store.day_record(team["team_id"], timeutil.today(now_dt))
-            notified = day.get("claim_notified", {})
-            targets = []
-            notified_ids = []
-            for result in results:
-                if result["status"] == "already":
-                    continue
-                if notified.get(result["member_id"], {}).get("status") == result["status"]:
-                    continue
-                qq = result.get("reminder_qq")
-                if qq not in present or qq not in team["members"]:
-                    continue
-                targets.append((qq, CLAIM_MESSAGES[result["status"]]))
-                notified_ids.append(result["member_id"])
-            if targets:
-                chain: list[Any] = [
-                    Comp.Plain(f"【超核签到】{team.get('name') or '小队'} 自动领取结果：")
-                ]
-                for qq, message in targets:
-                    chain.extend(
-                        [Comp.Plain("\n"), Comp.At(qq=qq), Comp.Plain(f" {message}")]
-                    )
-                if await self._send_chain(team["umo"], chain):
-                    self.store.acknowledge_claim_results(team["team_id"], notified_ids)
+            self.store.mark_claim_slot(team["team_id"], slot, today)
             if any(result["status"] == "claimed" for result in results):
+                members = await group_members(
+                    self.context, team["platform_id"], team["group_id"]
+                )
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team)
-
     async def _remind_team(
         self,
         team: dict[str, Any],
@@ -1663,8 +1678,9 @@ class SupercoreCheckin(Star):
         settings = self.store.settings_snapshot()
         settings.pop("bindings", None)
         end = timeutil.parse_datetime(settings["activity_end"])
+        claim_times = timeutil.derive_claim_times(settings["reminder_times"])
         next_reminder = timeutil.next_fire(now, settings["reminder_times"])
-        next_claim = timeutil.next_fire(now, settings["claim_times"])
+        next_claim = timeutil.next_fire(now, claim_times)
         all_teams = self.store.teams()
         bindings = self._binding_rows()
         names = await self._group_names(
@@ -1757,7 +1773,7 @@ class SupercoreCheckin(Star):
             "schedule": {
                 "reminder_times": settings["reminder_times"],
                 "next_reminder": next_reminder.isoformat() if next_reminder else None,
-                "claim_times": settings["claim_times"],
+                "claim_times": claim_times,
                 "next_claim": next_claim.isoformat() if next_claim else None,
             },
             "settings": settings, "bindings": bindings, "teams": teams,
