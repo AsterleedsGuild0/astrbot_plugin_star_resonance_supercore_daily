@@ -1,5 +1,6 @@
 """Exercise shipped renderer functions with fictional data, without a browser."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -88,11 +89,10 @@ assert(!context.unmappedHTML.includes('data-action="member-checkin"'));
 assert(context.deltaHTML.includes('data-action="member-checkin"') && context.deltaHTML.includes('data-done="true"') && visible(context.deltaHTML).includes("今日已签"));
 assert(context.selfHTML.includes('data-action="member-checkin"') && context.selfHTML.includes('data-done="false"') && visible(context.selfHTML).includes("撤销"));
 assert(context.adminHTML.includes('data-action="member-checkin"') && context.adminHTML.includes('data-done="false"') && visible(context.adminHTML).includes("撤销"));
-assert(context.memberHTML.includes('data-action="member-claim"') && visible(context.memberHTML).includes("签到"));
-assert(!context.deltaHTML.includes('data-action="member-claim"'));
-assert(!context.unmappedHTML.includes('data-action="member-claim"'));
-assert(context.claimingSelfHTML.includes('disabled aria-busy="true"') && visible(context.claimingSelfHTML).includes("正在签到…"));
-assert(context.claimingPeerHTML.includes('disabled aria-busy="true"'));
+assert(context.memberHTML.includes('data-action="toggle-claim-menu"') && visible(context.memberHTML).includes("签到"));
+assert(!context.deltaHTML.includes('data-action="toggle-claim-menu"'));
+assert(!context.unmappedHTML.includes('data-action="toggle-claim-menu"'));
+assert(context.claimingSelfHTML.includes("disabled") && context.claimingPeerHTML.includes("disabled"));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
 assert(context.unknownHTML.includes('class="member-daily is-unknown"') && visible(context.unknownHTML).includes("未知 · 查询失败"));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));
@@ -148,6 +148,102 @@ assert(visible(namedHead).includes("示例群聊") && !visible(namedHead).includ
 assert.equal((visible(namedHead).match(/100001/g) || []).length, 1);
 assert(!visible(bareHead).includes("群 100001"));
 assert.equal((visible(bareHead).match(/100001/g) || []).length, 1);
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_dropdown_hosts_are_not_clipped_by_card_overflow():
+    """Cards that host a dropdown must not clip the popup at their edge."""
+    root = Path(__file__).resolve().parents[1] / "pages/manage/style.css"
+    style = root.read_text(encoding="utf-8")
+
+    def rules(selector):
+        return [
+            body
+            for found, body in re.findall(r"([^{}]+)\{([^{}]*)\}", style)
+            if any(part.strip() == selector for part in found.split(","))
+        ]
+
+    # The sign-in picker lives in a team card; the theme selects live in settings.
+    for selector in (".team", ".settings"):
+        declarations = [decl.strip() for body in rules(selector) for decl in body.split(";")]
+        assert not any(
+            item == "overflow: hidden" or item.startswith("overflow:")
+            and item.split(":", 1)[1].strip() == "hidden"
+            for item in declarations
+        ), f"{selector} must not set overflow: hidden around a dropdown"
+    # The popups still need to sit above neighbouring cards.
+    claim_menu = " ".join(rules(".claim-menu"))
+    assert "z-index" in claim_menu and "position: absolute" in claim_menu
+    assert "z-index" in " ".join(rules(".select-menu"))
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_claim_task_picker_defaults_orders_and_posts_selected_tasks():
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {documentElement: {dataset: {scheme: "light"}}, addEventListener() {}},
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(source, context);
+vm.runInContext(`
+state.overview = {
+  activity: {active: true, days_left: 22},
+  schedule: {},
+  claim_tasks: [
+    {id: "daily_checkin", label: "每日签到", note: "默认", default: true},
+    {id: "paid_checkin", label: "消费签到", note: "当天消费满 10 元才可领", default: false},
+    {id: "daily_login_reward", label: "每日登录礼", note: "超核专属", default: false},
+  ],
+};
+const member = {member_id: "m-1", number: 1, qq: "1002", label: "青岚", leader: false, points: 5, mapped: true, reminder_enabled: true, checkin_status: "pending", source: "server", source_label: "官方记录", has_usable_credential: true};
+const team = {team_id: "t-1", server_team_id: "s-1", members: [member], points: 5, bound: true, member_count: 1};
+this.defaultSelection = claimSelection(member, team);
+state.claimOpen = "t-1:m-1";
+this.openHTML = claimTaskPicker(member, team);
+state.claimTasks.set("t-1:m-1", ["daily_login_reward", "daily_checkin"]);
+this.orderedHTML = claimTaskPicker(member, team);
+state.claimTasks.set("t-1:m-1", []);
+this.emptyHTML = claimTaskPicker(member, team);
+`, context);
+const visible = (html) => html.replace(/<[^>]*>/g, "");
+// Default selection is exactly the daily sign-in.
+assert.deepEqual(Array.from(context.defaultSelection), ["daily_checkin"]);
+// The open panel is a multi-select listbox with one item selected by default.
+assert(context.openHTML.includes('role="listbox"') && context.openHTML.includes('aria-multiselectable="true"'));
+assert.equal((context.openHTML.match(/aria-selected="true"/g) || []).length, 1);
+assert(context.openHTML.includes('data-task="daily_checkin"'));
+assert(visible(context.openHTML).includes("每日签到") && visible(context.openHTML).includes("超核专属"));
+assert(visible(context.openHTML).includes("按勾选顺序执行，任务间隔 1 秒"));
+// Selection order drives the summary arrow and the 1/2 order badges.
+assert(visible(context.orderedHTML).includes("每日登录礼 → 每日签到"));
+const optionBlocks = Array.from(context.orderedHTML.matchAll(/<li>(<button[^>]*>[\s\S]*?)<\/li>/g)).map((m) => m[1]);
+const badgeOf = (id) => {
+  const block = optionBlocks.find((html) => html.includes(`data-task="${id}"`));
+  const badge = block && block.match(/<span class="claim-order"[^>]*>(\d+)</);
+  return badge ? badge[1] : null;
+};
+assert.equal(badgeOf("daily_login_reward"), "1");
+assert.equal(badgeOf("daily_checkin"), "2");
+assert.equal(badgeOf("paid_checkin"), null);
+// Nothing selected disables execution.
+assert(visible(context.emptyHTML).includes("请选择任务"));
+assert(/data-action="member-claim"[^>]*disabled/.test(context.emptyHTML));
+assert(!/data-action="member-claim"[^>]*disabled/.test(context.openHTML));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],

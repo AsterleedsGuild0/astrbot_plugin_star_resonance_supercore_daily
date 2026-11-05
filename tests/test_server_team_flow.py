@@ -48,6 +48,7 @@ class ActivityHTTP:
         self.daily_qualified = True
         self.claim_ret = 0
         self.reward_remains = {"522116": 1}
+        self.reward_written = set()
 
     def post(self, url, **kwargs):
         if url.endswith("/GetRecentRoleList"):
@@ -61,7 +62,11 @@ class ActivityHTTP:
                 "area_id": 1001, "plat_id": 1,
             }]})
         flow = int(kwargs["json"]["flow_id"])
-        assert flow in {522109, 522121, 521971, 522114}
+        assert flow in {
+            522109, 522121, 521971, 522114, 522115, 521975,
+            521976, 521979, 521980, 521973,
+            521990, 521991, 521974, 521981, 521982, 521983,
+        }
         owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
         self.calls.append((flow, owner))
         if self.fail:
@@ -120,22 +125,38 @@ class ActivityHTTP:
             if self.claim_ret == 0:
                 self.daily_done.add(owner)
             business = {"ret": self.claim_ret}
-        else:
+        elif flow == 521971:
             business = {
                 "ret": 0,
                 "holdList": {
                     "522113": {"remain": 0 if owner in self.claimed else 1, "total": 1},
+                    # Every panel task flow reports a quota unless a test overrides it.
                     **{
-                        flow: {"remain": 0 if owner in self.claimed else remain}
-                        for flow, remain in self.reward_remains.items()
+                        str(reward): {"remain": 1}
+                        for reward in (
+                            522115, 521975, 521976, 521979, 521980,
+                            521973, 521990, 521991, 521974, 521981, 521982, 521983,
+                        )
+                    },
+                    **{
+                        reward: {"remain": 0 if owner in self.claimed else remain}
+                        for reward, remain in self.reward_remains.items()
                     },
                 },
             }
+            # Panel reward writes flip that flow's quota to 0 so the post-check confirms.
+            for reward in self.reward_written:
+                business["holdList"][str(reward)] = {"remain": 0}
             if owner not in self.daily_unknown:
                 business["holdList"]["522114"] = {
                     "remain": 0 if owner in self.daily_done else 1,
                     "giftQualified": 1 if self.daily_qualified else 0,
                 }
+        else:
+            # Panel reward write flows (522115, 521975-521980, 521973, 521990-521983).
+            if self.claim_ret == 0:
+                self.reward_written.add(flow)
+            business = {"ret": self.claim_ret}
         return Response({"ret": 0, "data": json.dumps(business)})
 
 
@@ -2055,61 +2076,127 @@ def test_panel_claim_member_outcomes_auth_and_busy_lock(tmp_path, monkeypatch):
 
         # 1. 未登录 Dashboard 返回 401
         module.request.username = None
-        module.request.body = {"member_id": "11"}
+        module.request.body = {"member_id": "11", "tasks": ["daily_checkin"]}
         res_unauth = await plugin.panel_claim_member(team["team_id"])
         assert res_unauth[0] == "error" and res_unauth[2] == 401
         assert http.calls == []
 
         # 2. 对没有可用凭证的队员调用返回 400
         module.request.username = "admin"
-        module.request.body = {"member_id": "22"}
+        module.request.body = {"member_id": "22", "tasks": ["daily_checkin"]}
         res_no_cred = await plugin.panel_claim_member(team["team_id"])
         assert res_no_cred == ("error", module.CLAIM_MESSAGES["no_credential"], 400)
         assert http.calls == []
 
         # 3. 同一小队已有领取在执行时 (_lock(team_id)) 返回 409，不重复提交
         async with plugin.activity._lock(team["team_id"]):
-            module.request.body = {"member_id": "11"}
+            module.request.body = {"member_id": "11", "tasks": ["daily_checkin"]}
             res_busy = await plugin.panel_claim_member(team["team_id"])
             assert res_busy[0] == "error" and res_busy[2] == 409
         assert http.calls == []
 
-        # 4. 有凭证的队员首次未领：执行 claim_daily、请求 522114 并刷新小队积分与资格，记 INFO 日志且不含凭证
+        # 4. 非法任务清单在发出任何请求前返回 400
+        for tasks in ([], ["share_daily_task"], ["522113"], ["daily_checkin", "522116"]):
+            module.request.body = {"member_id": "11", "tasks": tasks}
+            res_bad = await plugin.panel_claim_member(team["team_id"])
+            assert res_bad[0] == "error" and res_bad[2] == 400
+        assert http.calls == []
+
+        # 5. 队员不存在返回 404
+        module.request.body = {"member_id": "not-a-member", "tasks": ["daily_checkin"]}
+        res_missing = await plugin.panel_claim_member(team["team_id"])
+        assert res_missing[0] == "error" and res_missing[2] == 404
+
+        # 6. 有凭证的队员首次未领：请求 522114 并刷新小队积分与资格，INFO 日志不含凭证
         http.scores = "4,7,2,1"
-        module.request.body = {"member_id": "11"}
+        module.request.body = {"member_id": "11", "tasks": ["daily_checkin"]}
         res_claimed = await plugin.panel_claim_member(team["team_id"])
-        assert res_claimed == (
-            "json",
-            {"status": "claimed", "message": module.CLAIM_MESSAGES["claimed"]},
-        )
+        assert res_claimed[0] == "json"
+        assert res_claimed[1]["results"] == [
+            {
+                "task": "daily_checkin",
+                "status": "claimed",
+                "message": module.CLAIM_MESSAGES["claimed"],
+            }
+        ]
         assert [flow for flow, _ in http.calls].count(522114) == 1
         assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 14
         cmd_logs = [line for line in logged if "command_received command=panel_claim" in line]
         assert len(cmd_logs) == 1
+        assert "tasks=daily_checkin" in cmd_logs[0]
         assert "fictional-token-" not in cmd_logs[0] and "fictional-openid-" not in cmd_logs[0]
 
-        # 5. 资格表显示已领时不再请求 522114
+        # 7. 资格表显示已领时不再请求 522114
         http.calls.clear()
         res_already = await plugin.panel_claim_member(team["team_id"])
-        assert res_already == (
-            "json",
-            {"status": "already", "message": module.CLAIM_MESSAGES["already"]},
-        )
+        assert res_already[1]["results"] == [
+            {
+                "task": "daily_checkin",
+                "status": "already",
+                "message": module.CLAIM_MESSAGES["already"],
+            }
+        ]
         assert any(flow == 521971 for flow, _ in http.calls)
         assert all(flow != 522114 for flow, _ in http.calls)
 
-        # 6. 凭证失效 (7001) 与命令共用同一处理：标记失效后再次调用返回 400
+        # 8. 凭证失效 (7001) 与命令共用同一处理：标记失效后再次调用返回 400
         http.fail = 7001
         res_invalid = await plugin.panel_claim_member(team["team_id"])
-        assert res_invalid == (
-            "json",
+        assert res_invalid[1]["results"] == [
             {
+                "task": "daily_checkin",
                 "status": "invalid_credential",
                 "message": module.CLAIM_MESSAGES["invalid_credential"],
-            },
-        )
+            }
+        ]
         assert plugin.credentials.usable(OWNER) is None
         res_after_invalid = await plugin.panel_claim_member(team["team_id"])
         assert res_after_invalid[0] == "error" and res_after_invalid[2] == 400
+
+    asyncio.run(scenario())
+
+
+def test_panel_claim_member_runs_multiple_tasks_in_selected_order(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    waits: list[float] = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    plugin.activity._sleep = fake_sleep
+
+    async def scenario():
+        team = await create(plugin)
+        http.calls.clear()
+        http.daily_done.add(OWNER)
+        module.request.username = "admin"
+        module.request.body = {
+            "member_id": "11",
+            "tasks": ["daily_login_reward", "paid_checkin", "daily_checkin"],
+        }
+        res = await plugin.panel_claim_member(team["team_id"])
+        assert res[0] == "json"
+        assert [row["task"] for row in res[1]["results"]] == [
+            "daily_login_reward", "paid_checkin", "daily_checkin"
+        ]
+        assert [row["status"] for row in res[1]["results"]] == [
+            "claimed", "claimed", "already"
+        ]
+        flows = [flow for flow, _ in http.calls]
+        # Selected order is execution order, and each write happens once.
+        assert flows.index(521975) < flows.index(522115)
+        assert 522114 not in flows
+        # One gap between each pair of tasks: three tasks, two waits.
+        assert waits == [1.0, 1.0]
+        # Duplicates are dropped but keep their first position.
+        http.calls.clear()
+        module.request.body = {
+            "member_id": "11",
+            "tasks": ["daily_checkin", "daily_login_reward", "daily_checkin"],
+        }
+        dup = await plugin.panel_claim_member(team["team_id"])
+        assert [row["task"] for row in dup[1]["results"]] == [
+            "daily_checkin", "daily_login_reward"
+        ]
 
     asyncio.run(scenario())

@@ -1347,3 +1347,233 @@ def test_server_team_name_follows_leader_across_refresh_and_reload(harness, tmp_
         assert reloaded.get_team(team["team_id"])["name"] == "虚构新队长 的小队"
 
     asyncio.run(run())
+
+
+class SleepRecorder:
+    """Records requested waits so task spacing is asserted without real delays."""
+
+    def __init__(self):
+        self.waits = []
+
+    async def __call__(self, seconds):
+        self.waits.append(seconds)
+
+
+def test_panel_tasks_run_in_selected_order_with_one_second_spacing(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 0}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 0}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_login_reward", "daily_checkin"],
+            sleep=sleeps,
+        )
+        assert [row["task"] for row in results] == [
+            "daily_login_reward", "daily_checkin"
+        ]
+        assert [row["status"] for row in results] == ["claimed", "claimed"]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows.index(521975) < flows.index(522114)
+        # Exactly one gap between the two tasks; task internals never wait.
+        assert sleeps.waits == [1.0]
+        assert len(harness.client.role_calls) == 1
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_skip_claimed_quota_and_keep_later_tasks_running(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
+            ({"ret": 50003}, 200),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "daily_login_reward"],
+            sleep=sleeps,
+        )
+        # The first task is already claimed, the failing second one still ran.
+        assert [row["status"] for row in results] == ["already", "failed"]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        # The already-claimed daily sign-in never sends 522114.
+        assert 522114 not in flows
+        assert 521975 in flows
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_abort_remaining_tasks_after_invalid_credential(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
+            ({"ret": 7001, "data": {}}, 200),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "daily_login_reward"],
+            sleep=sleeps,
+        )
+        assert [row["status"] for row in results] == [
+            "invalid_credential", "invalid_credential"
+        ]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows.count(522114) == 1 and 521975 not in flows
+        assert harness.credentials.usable(OWNER) is None
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_reject_unknown_task_without_any_request(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        for tasks in ([], ["share_daily_task"], ["522113"], ["daily_checkin", "x"]):
+            with pytest.raises(ActivityError) as error:
+                await harness.service.run_panel_tasks(
+                    team["team_id"], target_qq=OWNER, tasks=tasks
+                )
+            assert error.value.code == "invalid_task"
+        assert harness.client.calls == []
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_report_no_credential_for_every_task(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.credentials.delete(OWNER)
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "daily_login_reward"],
+        )
+        assert [row["status"] for row in results] == [
+            "no_credential", "no_credential"
+        ]
+        assert harness.client.calls == []
+        # Nothing was sent, so the member's stored state is left untouched.
+        assert "claims" not in harness.store.day_record(team["team_id"])
+
+    asyncio.run(run())
+
+
+def test_panel_rewards_never_send_unknown_quota_and_report_ineligible(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 521975 has no `remain` at all; 521973 is explicitly disqualified.
+        harness.client.responses.extend([
+            info(),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521973": {"remain": 1, "giftQualified": 0},
+                }
+            ),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_login_reward", "daily_spend_reward"],
+            sleep=SleepRecorder(),
+        )
+        assert [row["status"] for row in results] == ["failed", "ineligible"]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521975 not in flows and 521973 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_rewards_confirm_partial_success_as_unconfirmed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521976": {"remain": 1},
+                    "521979": {"remain": 1},
+                }
+            ),
+            envelope({"ret": 0}),
+            envelope({"ret": 0}),
+            # Only 521976 actually flipped; 521979 did not.
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521976": {"remain": 0},
+                    "521979": {"remain": 1},
+                }
+            ),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["login_streak_reward"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "unconfirmed"
+
+    asyncio.run(run())
+
+
+def test_panel_reward_only_run_keeps_the_signin_ledger_untouched(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 0}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_login_reward"]
+        )
+        assert results[0]["status"] == "claimed"
+        # `claims` is the sign-in ledger; a reward-only run must not write to it.
+        assert harness.store.day_record(team["team_id"]).get("claims", {}) == {}
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_record_claim_results_for_the_member(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}}),
+        ])
+        await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_checkin"]
+        )
+        claims = harness.store.day_record(team["team_id"])["claims"]
+        assert claims["403"]["status"] == "claimed"
+        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"] == "done"
+
+    asyncio.run(run())

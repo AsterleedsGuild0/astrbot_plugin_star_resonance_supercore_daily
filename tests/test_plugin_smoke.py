@@ -643,7 +643,17 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     consume(plugin.cmd_mark(FakeEvent()))
     kind, data = panel_call(module, plugin, "panel_overview")
     assert kind == "json"
-    assert set(data) == {"version", "now", "activity", "schedule", "settings", "bindings", "teams"}
+    assert set(data) == {
+        "version", "now", "activity", "schedule", "settings", "bindings", "teams",
+        "claim_tasks",
+    }
+    # 面板任务清单与定时任务共用同一份映射；默认只勾每日签到。
+    assert [task["id"] for task in data["claim_tasks"]][0] == "daily_checkin"
+    assert [task["id"] for task in data["claim_tasks"] if task["default"]] == ["daily_checkin"]
+    assert {task["id"] for task in data["claim_tasks"]} == {
+        "daily_checkin", "paid_checkin", "daily_login_reward",
+        "login_streak_reward", "daily_spend_reward", "spend_streak_reward",
+    }
     # 管理页面显示的版本必须与 WebUI 读取的 metadata.yaml 一致。
     metadata = (Path(__file__).resolve().parent.parent / "metadata.yaml").read_text(encoding="utf-8")
     assert f"version: {data['version']}" in metadata.splitlines()
