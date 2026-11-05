@@ -2754,22 +2754,42 @@ h1 {
 
 /* ------------------------------------------------------------------ 日志 */
 
+.logs-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
 .logs-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 24px;
-  margin-bottom: 16px;
+  padding: 21px 24px 18px;
+  border-bottom: 1px solid var(--line-neutral);
+}
+
+.logs-kicker {
+  display: block;
+  color: var(--accent-strong);
+  font: 11px/1.2 var(--font-num), sans-serif;
+  letter-spacing: 0.14em;
+}
+
+.logs-heading .section-title {
+  margin-top: 5px;
 }
 
 .logs-actions {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 10px;
   flex: none;
 }
 
-.log-level {
+.logs-level-filter {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2777,37 +2797,85 @@ h1 {
   font-size: 12px;
 }
 
-.log-level select {
-  min-width: 88px;
-  height: 34px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface-2);
-  color: var(--ink);
+.logs-level-filter .custom-select {
+  width: 128px;
+}
+
+.logs-level-filter .select-trigger {
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+
+.logs-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 24px;
+}
+
+.logs-status-line .section-note {
+  margin-top: 0;
+  font-size: 12px;
+}
+
+.logs-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--signed);
+  box-shadow: 0 0 0 3px var(--signed-soft);
 }
 
 .logs-list {
   display: grid;
-  gap: 1px;
-  overflow: hidden;
-  border: 1px solid var(--line);
+  gap: 7px;
+  max-height: min(620px, 65vh);
+  margin: 0 12px 12px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line-neutral);
   border-radius: var(--radius);
-  background: var(--line-neutral);
+  background: var(--surface-2);
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .log-row {
-  display: grid;
-  grid-template-columns: 190px 80px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 14px;
-  min-height: 42px;
-  padding: 9px 14px;
+  position: relative;
+  display: block;
+  padding: 11px 14px 12px 18px;
+  border: 1px solid var(--line-neutral);
+  border-radius: var(--radius);
   background: var(--surface);
+  transition: border-color 160ms ease-out, background 160ms ease-out, transform 160ms ease-out;
+}
+
+.log-row::before {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 7px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  content: "";
 }
 
 .log-row:hover {
+  border-color: var(--line-strong);
   background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.log-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
 }
 
 .log-time {
@@ -2816,19 +2884,38 @@ h1 {
   white-space: nowrap;
 }
 
-.log-level-chip {
+.log-level-chip,
+.log-source {
   width: max-content;
   padding: 2px 7px;
   border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.log-level-chip {
   background: var(--accent-soft);
   color: var(--accent-strong);
-  font-size: 11px;
   font-weight: 700;
+}
+
+.log-source {
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+}
+
+.log-warning::before {
+  background: var(--warn);
 }
 
 .log-warning .log-level-chip {
   background: var(--warn-soft);
   color: var(--warn);
+}
+
+.log-error::before,
+.log-critical::before {
+  background: var(--bad);
 }
 
 .log-error .log-level-chip,
@@ -2838,7 +2925,9 @@ h1 {
 }
 
 .log-message {
+  display: block;
   min-width: 0;
+  margin-top: 8px;
   overflow-wrap: anywhere;
   color: var(--ink-2);
   font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -2847,6 +2936,8 @@ h1 {
 
 .logs-empty {
   padding: 44px 20px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink-3);
   text-align: center;
@@ -2859,18 +2950,22 @@ h1 {
 @media (max-width: 720px) {
   .logs-head {
     display: block;
+    padding: 18px;
   }
 
   .logs-actions {
-    margin-top: 14px;
+    margin-top: 16px;
   }
 
-  .log-row {
-    grid-template-columns: 1fr auto;
-    gap: 6px 10px;
+  .logs-status-line {
+    padding: 0 18px;
   }
 
-  .log-message {
-    grid-column: 1 / -1;
+  .logs-list {
+    margin: 0 8px 8px;
+  }
+
+  .logs-level-filter .custom-select {
+    width: 112px;
   }
 }

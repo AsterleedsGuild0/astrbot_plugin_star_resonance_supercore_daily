@@ -219,28 +219,34 @@
         </section>
 
         <section class="panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-          <div class="logs-head">
-            <div>
-              <h2 class="section-title">插件日志</h2>
-              <p class="section-note">仅展示本插件最近运行期间的日志，最多保留 500 条；重启或重载插件后清空，不读取 AstrBot 全局日志。</p>
+          <div class="logs-card">
+            <div class="logs-head">
+              <div class="logs-heading">
+                <span class="logs-kicker">RUNTIME LOG</span>
+                <h2 class="section-title">插件日志</h2>
+                <p class="section-note">仅展示本插件最近运行期间的日志，最多保留 500 条；重启或重载插件后清空，不读取 AstrBot 全局日志。</p>
+              </div>
+              <div class="logs-actions">
+                <label class="logs-level-filter">
+                  <span>级别</span>
+                  <select id="logs-level">
+                    <option value="">全部</option>
+                    <option value="DEBUG">调试</option>
+                    <option value="INFO">信息</option>
+                    <option value="WARNING">警告</option>
+                    <option value="ERROR">错误</option>
+                    <option value="CRITICAL">严重</option>
+                  </select>
+                </label>
+                <button class="btn btn-quiet" type="button" id="logs-refresh">刷新日志</button>
+              </div>
             </div>
-            <div class="logs-actions">
-              <label class="log-level">
-                <span>级别</span>
-                <select id="logs-level">
-                  <option value="">全部</option>
-                  <option value="DEBUG">调试</option>
-                  <option value="INFO">信息</option>
-                  <option value="WARNING">警告</option>
-                  <option value="ERROR">错误</option>
-                  <option value="CRITICAL">严重</option>
-                </select>
-              </label>
-              <button class="btn btn-quiet" type="button" id="logs-refresh">刷新日志</button>
+            <div class="logs-status-line">
+              <span class="logs-status-dot" aria-hidden="true"></span>
+              <p id="logs-status" class="section-note" role="status" aria-live="polite"></p>
             </div>
+            <div id="logs-list" class="logs-list" aria-live="polite" aria-busy="false"></div>
           </div>
-          <p id="logs-status" class="section-note" role="status" aria-live="polite"></p>
-          <div id="logs-list" class="logs-list" aria-live="polite" aria-busy="false"></div>
         </section>
       </main>
 

@@ -201,8 +201,11 @@ function renderLogs() {
   }
   list.innerHTML = state.logs.items.map((row) => `
     <article class="log-row log-${esc(String(row.level || "INFO").toLowerCase())}">
-      <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
-      <span class="log-level-chip">${esc(row.level)}</span>
+      <div class="log-row-meta">
+        <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
+        <span class="log-level-chip">${esc(row.level)}</span>
+        <span class="log-source">超核签到</span>
+      </div>
       <code class="log-message">${esc(row.message)}</code>
     </article>`).join("");
 }
@@ -1205,6 +1208,7 @@ function createTimePicker(input, label) {
 
 function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
+  enhanceSelect($("logs-level"));
   createTimePicker($("time-input"), "新增提醒时刻");
   createDateTimePicker($("activity-start"), "活动开始时间");
   createDateTimePicker($("activity-end"), "活动结束时间");
