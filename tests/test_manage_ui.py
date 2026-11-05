@@ -69,6 +69,10 @@ this.rewardHTML = renderTiles({...team, members: [member, pendingMember, unmappe
   {value: 300, name: "绑定蔷薇宝石", quantity: 250, image: "data:image/jpeg;base64,Yw==", state: "locked", fill: 0, note: "差 249"},
 ]});
 this.rejectedRewardHTML = renderTiles({...team, rewards: [{image: "data:image/svg+xml;base64,YQ=="}]});
+state.claiming.set(team.team_id, member.member_id);
+this.claimingSelfHTML = memberRow(member, team);
+this.claimingPeerHTML = memberRow(pendingMember, team);
+state.claiming.clear();
 `, context);
 const visible = (html) => html.replace(/<[^>]*>/g, "");
 for (const value of ["captain-crown", "群中小岚", "31"]) assert(context.memberHTML.includes(value), value);
@@ -84,6 +88,11 @@ assert(!context.unmappedHTML.includes('data-action="member-checkin"'));
 assert(context.deltaHTML.includes('data-action="member-checkin"') && context.deltaHTML.includes('data-done="true"') && visible(context.deltaHTML).includes("今日已签"));
 assert(context.selfHTML.includes('data-action="member-checkin"') && context.selfHTML.includes('data-done="false"') && visible(context.selfHTML).includes("撤销"));
 assert(context.adminHTML.includes('data-action="member-checkin"') && context.adminHTML.includes('data-done="false"') && visible(context.adminHTML).includes("撤销"));
+assert(context.memberHTML.includes('data-action="member-claim"') && visible(context.memberHTML).includes("签到"));
+assert(!context.deltaHTML.includes('data-action="member-claim"'));
+assert(!context.unmappedHTML.includes('data-action="member-claim"'));
+assert(context.claimingSelfHTML.includes('disabled aria-busy="true"') && visible(context.claimingSelfHTML).includes("正在签到…"));
+assert(context.claimingPeerHTML.includes('disabled aria-busy="true"'));
 assert(context.pendingHTML.includes('class="member-daily is-pending"'));
 assert(context.unknownHTML.includes('class="member-daily is-unknown"') && visible(context.unknownHTML).includes("未知 · 查询失败"));
 assert(context.optedOutHTML.includes('class="member-daily is-done"'));

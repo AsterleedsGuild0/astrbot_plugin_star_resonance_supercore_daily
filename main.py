@@ -27,7 +27,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.4"
+PLUGIN_VERSION = "v0.9.5"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -133,6 +133,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
+            ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -1387,6 +1388,28 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result(await self._confirm_checkin(team, sender))
 
+    async def _claim_member(
+        self, team: dict[str, Any], target_qq: str
+    ) -> tuple[str, str]:
+        try:
+            results = await self.activity.claim_daily(
+                team["team_id"], target_qq=target_qq
+            )
+        except (ActivityError, TeamError):
+            return "failed", CLAIM_MESSAGES["failed"]
+        if not results:
+            return "no_credential", CLAIM_MESSAGES["no_credential"]
+        status = str(results[0].get("status") or "failed")
+        if status not in CLAIM_MESSAGES:
+            status = "failed"
+        if status == "claimed":
+            members = await group_members(
+                self.context, team["platform_id"], team["group_id"]
+            )
+            team, _ = await self._refresh_team(team, members)
+            await self._refresh_gifts(team)
+        return status, CLAIM_MESSAGES[status]
+
     @supercore.command("签到", priority=HANDLER_PRIORITY)
     async def cmd_claim(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -1402,36 +1425,18 @@ class SupercoreCheckin(Star):
         if team.get("server_team_id") is None:
             yield event.plain_result(self._login_prompt(umo))
             return
+        status, message = await self._claim_member(team, sender)
+        if status == "no_credential":
+            yield event.plain_result(self._login_prompt(umo))
+            return
+        if status in {"claimed", "already"}:
+            yield event.plain_result(message)
+            return
         activity_url = (
             self.store.settings_snapshot().get("activity_url")
             or "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
         )
-        try:
-            results = await self.activity.claim_daily(
-                team["team_id"], target_qq=sender
-            )
-        except (ActivityError, TeamError):
-            yield event.plain_result(f"{CLAIM_MESSAGES['failed']}\n{activity_url}")
-            return
-        if not results:
-            yield event.plain_result(self._login_prompt(umo))
-            return
-        status = results[0]["status"]
-        if status == "no_credential":
-            yield event.plain_result(self._login_prompt(umo))
-            return
-        if status == "claimed":
-            members = await group_members(
-                self.context, team["platform_id"], team["group_id"]
-            )
-            team, _ = await self._refresh_team(team, members)
-            await self._refresh_gifts(team)
-            yield event.plain_result(CLAIM_MESSAGES["claimed"])
-            return
-        if status == "already":
-            yield event.plain_result(CLAIM_MESSAGES["already"])
-            return
-        yield event.plain_result(f"{CLAIM_MESSAGES[status]}\n{activity_url}")
+        yield event.plain_result(f"{message}\n{activity_url}")
 
     @supercore.command("撤销", priority=HANDLER_PRIORITY)
     async def cmd_unmark(self, event: AstrMessageEvent):
@@ -2244,6 +2249,7 @@ class SupercoreCheckin(Star):
                     "done_today": sum(member["done"] for member in members),
                     "member_count": len(members),
                     "monthly_summary_sent": bool(team.get("monthly_summary_sent")),
+                    "claiming": self.activity._lock(team["team_id"]).locked(),
                 }
             )
         for item in bindings:
@@ -2500,6 +2506,44 @@ class SupercoreCheckin(Star):
             return json_response({"done": False, "unmarked": self.store.unmark_done(team_id, qq)})
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
+
+    async def panel_claim_member(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("member_id"), str)
+            or not payload["member_id"].strip()
+        ):
+            return error_response("请指定活动成员", status_code=400)
+        if team.get("server_team_id") is None:
+            return error_response("仅支持已绑定活动服务器的小队", status_code=400)
+        member_id = payload["member_id"].strip()
+        mate = (team.get("activity_members") or {}).get(member_id)
+        if mate is None:
+            return error_response("活动队员不存在", status_code=404)
+        uid = mate.get("uid") or ""
+        try:
+            record = self.credentials.usable(uid) if uid else None
+        except CredentialError:
+            record = None
+        if not record or str(record.get("team_id")) != str(team.get("server_team_id")):
+            return error_response(CLAIM_MESSAGES["no_credential"], status_code=400)
+        if self.activity._lock(team_id).locked():
+            return error_response("该小队正在执行签到，请稍后再试", status_code=409)
+        logger.info(
+            "[超核签到] command_received command=panel_claim team=%s member=%s",
+            team_id,
+            member_id,
+        )
+        target_qq = mate.get("reminder_qq") or uid
+        status, message = await self._claim_member(team, target_qq)
+        return json_response({"status": status, "message": message})
 
     async def panel_logs(self):
         denied = self._panel_denied()

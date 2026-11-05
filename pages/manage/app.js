@@ -18,6 +18,7 @@ const state = {
   refreshing: new Set(),
   savingGoal: new Set(),
   markingCheckin: new Set(),
+  claiming: new Map(),
   mapping: null,
   times: [],
   activeTab: "teams",
@@ -545,8 +546,15 @@ function statusChip(team) {
 }
 
 function checkinControl(member, team) {
+  if (!team.server_team_id) return "";
   const hasUsable = member.has_usable_credential ?? (member.has_credential || member.source === "server");
-  if (!team.server_team_id || !member.mapped || hasUsable) return "";
+  if (hasUsable) {
+    const claimingMember = state.claiming.get(team.team_id);
+    const busy = Boolean(claimingMember || team.claiming);
+    const active = claimingMember === member.member_id || (!claimingMember && Boolean(team.claiming));
+    return `<button class="btn btn-quiet btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? "正在签到…" : "签到"}</button>`;
+  }
+  if (!member.mapped) return "";
   const marked = member.source === "self" || member.source === "admin";
   const key = `${team.team_id}:${member.member_id}`;
   const busy = state.markingCheckin.has(key);
@@ -1619,6 +1627,25 @@ document.addEventListener("click", async (event) => {
       showToast(error.message || "操作失败", "bad");
     } finally {
       state.markingCheckin.delete(key);
+      renderTeams();
+    }
+  } else if (action === "member-claim") {
+    const id = target.dataset.team;
+    const memberId = target.dataset.member;
+    const team = state.overview?.teams?.find((item) => item.team_id === id);
+    if (!id || !memberId || state.claiming.has(id) || team?.claiming) return;
+    state.claiming.set(id, memberId);
+    renderTeams();
+    try {
+      const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId });
+      await loadOverview();
+      renderAll();
+      const ok = res?.status === "claimed" || res?.status === "already";
+      showToast(res?.message || (ok ? "今日签到积分已领取" : "操作未完成"), ok ? "ok" : "bad");
+    } catch (error) {
+      showToast(error.message || "签到失败", "bad");
+    } finally {
+      state.claiming.delete(id);
       renderTeams();
     }
   } else if (action === "set-goal") {

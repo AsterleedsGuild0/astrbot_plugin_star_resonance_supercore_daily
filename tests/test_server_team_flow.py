@@ -2036,3 +2036,80 @@ def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary
                     assert token not in f" {line} "
 
     asyncio.run(scenario())
+
+
+def test_panel_claim_member_outcomes_auth_and_busy_lock(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    logged: list[str] = []
+    orig_info = module.logger.info
+
+    def capture_info(msg, *args, **kwargs):
+        logged.append(msg % args if args else str(msg))
+        return orig_info(msg, *args, **kwargs)
+
+    monkeypatch.setattr(module.logger, "info", capture_info)
+
+    async def scenario():
+        team = await create(plugin)
+        http.calls.clear()
+
+        # 1. 未登录 Dashboard 返回 401
+        module.request.username = None
+        module.request.body = {"member_id": "11"}
+        res_unauth = await plugin.panel_claim_member(team["team_id"])
+        assert res_unauth[0] == "error" and res_unauth[2] == 401
+        assert http.calls == []
+
+        # 2. 对没有可用凭证的队员调用返回 400
+        module.request.username = "admin"
+        module.request.body = {"member_id": "22"}
+        res_no_cred = await plugin.panel_claim_member(team["team_id"])
+        assert res_no_cred == ("error", module.CLAIM_MESSAGES["no_credential"], 400)
+        assert http.calls == []
+
+        # 3. 同一小队已有领取在执行时 (_lock(team_id)) 返回 409，不重复提交
+        async with plugin.activity._lock(team["team_id"]):
+            module.request.body = {"member_id": "11"}
+            res_busy = await plugin.panel_claim_member(team["team_id"])
+            assert res_busy[0] == "error" and res_busy[2] == 409
+        assert http.calls == []
+
+        # 4. 有凭证的队员首次未领：执行 claim_daily、请求 522114 并刷新小队积分与资格，记 INFO 日志且不含凭证
+        http.scores = "4,7,2,1"
+        module.request.body = {"member_id": "11"}
+        res_claimed = await plugin.panel_claim_member(team["team_id"])
+        assert res_claimed == (
+            "json",
+            {"status": "claimed", "message": module.CLAIM_MESSAGES["claimed"]},
+        )
+        assert [flow for flow, _ in http.calls].count(522114) == 1
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 14
+        cmd_logs = [line for line in logged if "command_received command=panel_claim" in line]
+        assert len(cmd_logs) == 1
+        assert "fictional-token-" not in cmd_logs[0] and "fictional-openid-" not in cmd_logs[0]
+
+        # 5. 资格表显示已领时不再请求 522114
+        http.calls.clear()
+        res_already = await plugin.panel_claim_member(team["team_id"])
+        assert res_already == (
+            "json",
+            {"status": "already", "message": module.CLAIM_MESSAGES["already"]},
+        )
+        assert any(flow == 521971 for flow, _ in http.calls)
+        assert all(flow != 522114 for flow, _ in http.calls)
+
+        # 6. 凭证失效 (7001) 与命令共用同一处理：标记失效后再次调用返回 400
+        http.fail = 7001
+        res_invalid = await plugin.panel_claim_member(team["team_id"])
+        assert res_invalid == (
+            "json",
+            {
+                "status": "invalid_credential",
+                "message": module.CLAIM_MESSAGES["invalid_credential"],
+            },
+        )
+        assert plugin.credentials.usable(OWNER) is None
+        res_after_invalid = await plugin.panel_claim_member(team["team_id"])
+        assert res_after_invalid[0] == "error" and res_after_invalid[2] == 400
+
+    asyncio.run(scenario())
