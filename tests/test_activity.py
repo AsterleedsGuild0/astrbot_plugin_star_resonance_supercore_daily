@@ -1479,6 +1479,86 @@ def test_panel_tasks_report_no_credential_for_every_task(harness):
     asyncio.run(run())
 
 
+def test_panel_share_runs_share_before_claim_and_reports_claimed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 521972 reads remain=0 before the share; 521989 still has its share left.
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522114": {"remain": 0},
+                "521989": {"remain": 1},
+                "521972": {"remain": 0},
+            }),
+            envelope({"ret": 0}),
+            envelope({"ret": 0}),
+            quota(rewards={
+                "522114": {"remain": 0},
+                "521989": {"remain": 0},
+                "521972": {"remain": 0},
+            }),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
+        )
+        assert results[0]["status"] == "claimed"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        # The share precondition must precede the claim, in that order.
+        assert flows == [522109, 521971, 521989, 521972, 521971]
+
+    asyncio.run(run())
+
+
+def test_panel_share_skips_when_today_reward_already_taken(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # Share spent and reward gone: nothing left to do today.
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522114": {"remain": 0},
+                "521989": {"remain": 0},
+                "521972": {"remain": 0},
+            }),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
+        )
+        assert results[0]["status"] == "already"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521989 not in flows and 521972 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_share_aborts_on_invalid_credential_at_share(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522114": {"remain": 0},
+                "521989": {"remain": 1},
+                "521972": {"remain": 0},
+            }),
+            envelope({"ret": 7001}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task", "daily_login_reward"]
+        )
+        # 7001 on the share stops the claim and every later task.
+        assert [row["status"] for row in results] == [
+            "invalid_credential", "invalid_credential"
+        ]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521972 not in flows and 521975 not in flows
+
+    asyncio.run(run())
+
+
 def test_panel_rewards_never_send_unknown_quota_and_report_ineligible(harness):
     async def run():
         team = await harness.create()

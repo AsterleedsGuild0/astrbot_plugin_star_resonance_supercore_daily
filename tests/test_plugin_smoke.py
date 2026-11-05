@@ -651,7 +651,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert [task["id"] for task in data["claim_tasks"]][0] == "daily_checkin"
     assert [task["id"] for task in data["claim_tasks"] if task["default"]] == ["daily_checkin"]
     assert {task["id"] for task in data["claim_tasks"]} == {
-        "daily_checkin", "paid_checkin", "daily_login_reward",
+        "daily_checkin", "paid_checkin", "daily_login_reward", "daily_task",
         "login_streak_reward", "daily_spend_reward", "spend_streak_reward",
     }
     # 管理页面显示的版本必须与 WebUI 读取的 metadata.yaml 一致。
