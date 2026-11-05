@@ -49,6 +49,7 @@ class ActivityHTTP:
         self.claim_ret = 0
         self.reward_remains = {"522116": 1}
         self.reward_written = set()
+        self.flow_responses: dict[int, object] = {}
 
     def post(self, url, **kwargs):
         if url.endswith("/GetRecentRoleList"):
@@ -154,9 +155,17 @@ class ActivityHTTP:
                 }
         else:
             # Panel reward write flows (522115, 521975-521980, 521973, 521990-521983).
-            if self.claim_ret == 0:
-                self.reward_written.add(flow)
-            business = {"ret": self.claim_ret}
+            override = self.flow_responses.get(flow)
+            if isinstance(override, Exception):
+                raise override
+            if isinstance(override, dict):
+                business = override
+                if business.get("ret") == 0:
+                    self.reward_written.add(flow)
+            else:
+                if self.claim_ret == 0:
+                    self.reward_written.add(flow)
+                business = {"ret": self.claim_ret}
         return Response({"ret": 0, "data": json.dumps(business)})
 
 
@@ -2096,7 +2105,15 @@ def test_panel_claim_member_outcomes_auth_and_busy_lock(tmp_path, monkeypatch):
         assert http.calls == []
 
         # 4. 非法任务清单在发出任何请求前返回 400
-        for tasks in ([], ["share_daily_task"], ["522113"], ["daily_checkin", "522116"]):
+        for tasks in (
+            [],
+            ["daily_task"],
+            ["share_daily_task"],
+            ["521989"],
+            ["522113"],
+            ["daily_checkin", "522116"],
+            ["daily_checkin", "paid_checkin", "daily_login_reward", "login_streak_reward", "daily_spend_reward", "spend_streak_reward", "extra"],
+        ):
             module.request.body = {"member_id": "11", "tasks": tasks}
             res_bad = await plugin.panel_claim_member(team["team_id"])
             assert res_bad[0] == "error" and res_bad[2] == 400
@@ -2182,12 +2199,16 @@ def test_panel_claim_member_runs_multiple_tasks_in_selected_order(tmp_path, monk
         assert [row["status"] for row in res[1]["results"]] == [
             "claimed", "claimed", "already"
         ]
+        assert [row["message"] for row in res[1]["results"]] == [
+            "已领取", "已领取", module.CLAIM_MESSAGES["already"]
+        ]
         flows = [flow for flow, _ in http.calls]
-        # Selected order is execution order, and each write happens once.
+        # Selected order is execution order; skipped daily_checkin neither sends 522114 nor sleeps.
         assert flows.index(521975) < flows.index(522115)
         assert 522114 not in flows
-        # One gap between each pair of tasks: three tasks, two waits.
-        assert waits == [1.0, 1.0]
+        assert waits == [1.0]
+        # paid_checkin claimed -> refreshed 522121 points.
+        assert 522121 in flows
         # Duplicates are dropped but keep their first position.
         http.calls.clear()
         module.request.body = {
@@ -2197,6 +2218,128 @@ def test_panel_claim_member_runs_multiple_tasks_in_selected_order(tmp_path, monk
         dup = await plugin.panel_claim_member(team["team_id"])
         assert [row["task"] for row in dup[1]["results"]] == [
             "daily_checkin", "daily_login_reward"
+        ]
+        assert [row["message"] for row in dup[1]["results"]] == [
+            module.CLAIM_MESSAGES["already"], "今日已领取"
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_panel_claim_member_messages_error_isolation_and_refresh_scope(
+    tmp_path, monkeypatch
+):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    plugin.activity._sleep = lambda _: asyncio.sleep(0)
+
+    async def scenario():
+        team = await create(plugin)
+        module.request.username = "admin"
+
+        # 1. Non-supercore member checks daily_checkin (already) -> daily_login_reward (40006 仅限超核)
+        http.daily_done.add(OWNER)
+        http.flow_responses[521975] = {
+            "ret": 40006,
+            "msg": "抱歉，仅限超核玩家才可参与",
+        }
+        http.calls.clear()
+        module.request.body = {
+            "member_id": "11",
+            "tasks": ["daily_checkin", "daily_login_reward"],
+        }
+        res_non_sc = await plugin.panel_claim_member(team["team_id"])
+        assert res_non_sc == (
+            "json",
+            {
+                "results": [
+                    {
+                        "task": "daily_checkin",
+                        "status": "already",
+                        "message": module.CLAIM_MESSAGES["already"],
+                    },
+                    {
+                        "task": "daily_login_reward",
+                        "status": "not_supercore",
+                        "message": "仅限超核玩家",
+                    },
+                ]
+            },
+            200,
+        ) if len(res_non_sc) == 3 else res_non_sc[1] == {
+            "results": [
+                {
+                    "task": "daily_checkin",
+                    "status": "already",
+                    "message": module.CLAIM_MESSAGES["already"],
+                },
+                {
+                    "task": "daily_login_reward",
+                    "status": "not_supercore",
+                    "message": "仅限超核玩家",
+                },
+            ]
+        }
+        assert 522121 not in [flow for flow, _ in http.calls]
+
+        # 2. Claiming only a supercore gift does NOT trigger 522121 team-points refresh.
+        http.flow_responses[521975] = {
+            "ret": 0,
+            "msg": "恭喜您获得了礼包： 每日登录礼 ",
+        }
+        http.calls.clear()
+        module.request.body = {
+            "member_id": "11",
+            "tasks": ["daily_login_reward"],
+        }
+        res_gift_only = await plugin.panel_claim_member(team["team_id"])
+        assert res_gift_only[1]["results"] == [
+            {
+                "task": "daily_login_reward",
+                "status": "claimed",
+                "message": "已领取",
+            }
+        ]
+        assert 522121 not in [flow for flow, _ in http.calls]
+
+        # 3. 3 tasks where task 2 throws network error: returns 200 JSON (no 500),
+        # task 3 still executes, task 1 persists, and refresh reuses today's claim.
+        http.daily_done.discard(OWNER)
+        http.flow_responses[521973] = OSError("synthetic reset")
+        http.flow_responses[522115] = {
+            "ret": 40006,
+            "msg": "抱歉，你当前尚未满足条件，无法领取奖励",
+        }
+        http.scores = "5,7,2,1"
+        http.calls.clear()
+        module.request.body = {
+            "member_id": "11",
+            "tasks": ["daily_checkin", "daily_spend_reward", "paid_checkin"],
+        }
+        res_partial = await plugin.panel_claim_member(team["team_id"])
+        assert res_partial[0] == "json"
+        assert res_partial[1]["results"] == [
+            {
+                "task": "daily_checkin",
+                "status": "claimed",
+                "message": module.CLAIM_MESSAGES["claimed"],
+            },
+            {
+                "task": "daily_spend_reward",
+                "status": "failed",
+                "message": "失败",
+            },
+            {
+                "task": "paid_checkin",
+                "status": "ineligible",
+                "message": "不满足条件",
+            },
+        ]
+        assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
+        assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 15
+        # reuse_today_claim=True skips re-reading 521971 for OWNER during _refresh_after_claim:
+        # 521971 was called only twice (prepare + 522114 confirm).
+        assert [flow for flow, who in http.calls if flow == 521971 and who == OWNER] == [
+            521971, 521971
         ]
 
     asyncio.run(scenario())

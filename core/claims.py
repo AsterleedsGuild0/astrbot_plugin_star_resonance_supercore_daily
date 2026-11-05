@@ -7,9 +7,8 @@ import json
 # Panel multi-task catalogue. `keys` are DEFAULT_FLOW_MAP names, so the panel and
 # the scheduled jobs share one mapping. Order here is display order only: the
 # panel executes tasks in the order the administrator selects them.
-# 521989 is the share precondition for 521972, so `daily_task` sends both in that
-# order; 521972 reports remain=0 until the share runs, so it cannot be treated as
-# already claimed. 522113 and 522116-522120 stay out of ACTIVITY_FLOW_IDS.
+# 521989 -> 521972 (share precondition + daily task gift), 522113, and
+# 522116-522120 stay out of PANEL_TASKS.
 PANEL_TASKS = (
     {"id": "daily_checkin", "label": "每日签到", "keys": ("daily_checkin",), "note": "默认"},
     {
@@ -23,12 +22,6 @@ PANEL_TASKS = (
         "label": "每日登录礼",
         "keys": ("daily_login_reward",),
         "note": "超核专属",
-    },
-    {
-        "id": "daily_task",
-        "label": "每日分享礼",
-        "keys": ("share_daily_task", "claim_daily_task"),
-        "note": "先分享再领取",
     },
     {
         "id": "login_streak_reward",
@@ -62,15 +55,28 @@ CLAIM_MESSAGES = {
     "no_role": "未找到本人游戏角色，请登录游戏后刷新",
     "not_logged_in": "今天尚未登录游戏，登录后可再次领取",
     "ineligible": "当前账号暂不符合领取条件",
+    "not_supercore": "仅限超核玩家",
     "unconfirmed": "领取结果尚未确认，请稍后刷新",
     "failed": "活动服务器暂时无法完成领取",
     "invalid_credential": "活动凭证已失效，请重新登录",
 }
 
-# Known business codes are mapped conservatively. Do not infer a specific
-# prerequisite or forward arbitrary server messages for codes without evidence.
+PANEL_REWARD_MESSAGES = {
+    "claimed": "已领取",
+    "already": "今日已领取",
+    "no_credential": CLAIM_MESSAGES["no_credential"],
+    "no_role": CLAIM_MESSAGES["no_role"],
+    "not_logged_in": "不满足条件",
+    "ineligible": "不满足条件",
+    "not_supercore": "仅限超核玩家",
+    "unconfirmed": "未确认",
+    "failed": "失败",
+    "invalid_credential": "凭证失效",
+}
+
+# Known business codes are mapped conservatively. 40006 is flow- and msg-dependent
+# and is handled explicitly in `claim_outcome`, never mapped blindly to `already`.
 _BUSINESS_RESULTS = {
-    40006: "already",
     40004: "ineligible",
     40005: "ineligible",
     9001: "ineligible",
@@ -82,12 +88,30 @@ _BUSINESS_RESULTS = {
 }
 
 
-def claim_outcome(payload: object) -> str:
-    """Classify a 522114 response without forwarding arbitrary server text."""
+def _code(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if type(value) is str:
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def panel_task_message(task: str, status: str) -> str:
+    """Return daily sign-in copy for `daily_checkin` and general copy for other tasks."""
+    if task == "daily_checkin":
+        return CLAIM_MESSAGES.get(status, CLAIM_MESSAGES["failed"])
+    return PANEL_REWARD_MESSAGES.get(status, PANEL_REWARD_MESSAGES["failed"])
+
+
+def claim_outcome(payload: object, *, flow_id: int) -> str:
+    """Classify a write-flow response without echoing arbitrary server text."""
     if not isinstance(payload, dict):
         return "failed"
-    outer = payload.get("ret")
-    if type(outer) in (str, int) and str(outer) == "7001":
+    outer = _code(payload.get("ret"))
+    if outer == 7001:
         return "invalid_credential"
     business = payload.get("data")
     if isinstance(business, str):
@@ -97,16 +121,22 @@ def claim_outcome(payload: object) -> str:
             return "failed"
     if not isinstance(business, dict):
         return "failed"
-    for value in (outer, business.get("ret")):
-        if type(value) in (str, int) and str(value) == "7001":
-            return "invalid_credential"
-    for value in (business.get("ret"), outer):
-        if type(value) in (str, int):
-            try:
-                code = int(value)
-            except ValueError:
-                continue
-            if code == 0:
-                return "claimed"
-            return _BUSINESS_RESULTS.get(code, "failed")
-    return "failed"
+    biz = _code(business.get("ret"))
+    err = _code(business.get("errCode"))
+    if 7001 in (biz, err):
+        return "invalid_credential"
+    if outer != 0 or biz is None:
+        return "failed"
+    if biz == 0:
+        return "claimed"
+    if biz == 40006:
+        raw_msg = business.get("msg")
+        msg = raw_msg if isinstance(raw_msg, str) else ""
+        if "仅限超核" in msg:
+            return "not_supercore"
+        if "尚未满足条件" in msg or "天数不足" in msg:
+            return "ineligible"
+        if int(flow_id) == 522114 or "已领" in msg or "次数已用完" in msg:
+            return "already"
+        return "ineligible"
+    return _BUSINESS_RESULTS.get(biz, "failed")

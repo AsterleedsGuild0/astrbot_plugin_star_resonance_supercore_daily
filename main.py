@@ -19,7 +19,11 @@ from .core import avatars, binding, cards, permissions, reminder, rewards, timeu
 from .core.activity import ActivityError, ActivityService
 from .core.binding import BoundGroupFilter, CredentialMessageFilter
 from .core.claims import (
-    CLAIM_MESSAGES, DEFAULT_PANEL_TASKS, PANEL_TASK_IDS, PANEL_TASKS,
+    CLAIM_MESSAGES,
+    DEFAULT_PANEL_TASKS,
+    PANEL_TASK_IDS,
+    PANEL_TASKS,
+    panel_task_message,
 )
 from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
 from .core.qr_login import QRLogin
@@ -1409,7 +1413,7 @@ class SupercoreCheckin(Star):
                 self.context, team["platform_id"], team["group_id"]
             )
             team, _ = await self._refresh_team(team, members)
-            await self._refresh_gifts(team)
+            await self._refresh_gifts(team, reuse_today_claim=True)
         return status, CLAIM_MESSAGES[status]
 
     @supercore.command("签到", priority=HANDLER_PRIORITY)
@@ -1658,7 +1662,7 @@ class SupercoreCheckin(Star):
                 logger.info("[超核签到] 自动奖励领取失败 kind=%s code=%s", kind, getattr(error, "code", "team_conflict"))
                 continue
             for result in results:
-                if result.get("status") not in {"ok", "no_credential"}:
+                if result.get("status") not in {"claimed", "already", "no_credential"}:
                     logger.info(
                         "[超核签到] 自动奖励领取 kind=%s flow=%s status=%s",
                         kind, result.get("flow_id"), result.get("status"),
@@ -2569,8 +2573,12 @@ class SupercoreCheckin(Star):
                 code,
             )
             return error_response("签到执行失败，请稍后重试", status_code=502)
-        if any(result["status"] == "claimed" for result in results):
-            # Only a real write changes team points; already-claimed runs skip the reads.
+        if any(
+            result["task"] in {"daily_checkin", "paid_checkin"}
+            and result["status"] == "claimed"
+            for result in results
+        ):
+            # Only daily_checkin (+1) and paid_checkin (+2) change team points.
             await self._refresh_after_claim(team)
         return json_response(
             {
@@ -2578,8 +2586,8 @@ class SupercoreCheckin(Star):
                     {
                         "task": result["task"],
                         "status": result["status"],
-                        "message": CLAIM_MESSAGES.get(
-                            str(result["status"]), CLAIM_MESSAGES["failed"]
+                        "message": panel_task_message(
+                            str(result["task"]), str(result["status"])
                         ),
                     }
                     for result in results
@@ -2601,13 +2609,12 @@ class SupercoreCheckin(Star):
         return tasks
 
     async def _refresh_after_claim(self, team: dict) -> None:
-        """Refresh team points and gift states after a panel run that wrote data."""
+        """Refresh team points and gift states after a panel run that changed points."""
         members = await group_members(
             self.context, team["platform_id"], team["group_id"]
         )
         refreshed, _ = await self._refresh_team(team, members)
-        await self._refresh_gifts(refreshed)
-
+        await self._refresh_gifts(refreshed, reuse_today_claim=True)
     async def panel_logs(self):
         denied = self._panel_denied()
         if denied is not None:

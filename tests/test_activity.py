@@ -7,7 +7,8 @@ from datetime import datetime
 import pytest
 
 from core.activity import ActivityError, ActivityService
-from core.credentials import CredentialStore
+from core.claims import claim_outcome
+from core.credentials import CredentialError, CredentialStore
 from core.store import Store, TeamError
 from core.timeutil import TZ
 
@@ -1391,6 +1392,55 @@ def test_panel_tasks_run_in_selected_order_with_one_second_spacing(harness):
     asyncio.run(run())
 
 
+def test_panel_tasks_symmetric_order_daily_checkin_then_login_reward(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 0}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "daily_login_reward"],
+            sleep=sleeps,
+        )
+        assert [row["task"] for row in results] == [
+            "daily_checkin", "daily_login_reward"
+        ]
+        assert [row["status"] for row in results] == ["claimed", "claimed"]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows.index(522114) < flows.index(521975)
+        assert sleeps.waits == [1.0]
+
+        # Pre-check skip on 521975 sends no write and does not wait.
+        harness.client.calls.clear()
+        skip_sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 0}}),
+        ])
+        skipped = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_login_reward"],
+            sleep=skip_sleeps,
+        )
+        assert [row["status"] for row in skipped] == ["already"]
+        assert [req["json"]["flow_id"] for _, req in harness.client.calls] == [
+            522109, 521971
+        ]
+        assert skip_sleeps.waits == []
+
+    asyncio.run(run())
+
+
 def test_panel_tasks_skip_claimed_quota_and_keep_later_tasks_running(harness):
     async def run():
         team = await harness.create()
@@ -1400,7 +1450,6 @@ def test_panel_tasks_skip_claimed_quota_and_keep_later_tasks_running(harness):
             info(),
             quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
             ({"ret": 50003}, 200),
-            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
         ])
         results = await harness.service.run_panel_tasks(
             team["team_id"],
@@ -1408,21 +1457,37 @@ def test_panel_tasks_skip_claimed_quota_and_keep_later_tasks_running(harness):
             tasks=["daily_checkin", "daily_login_reward"],
             sleep=sleeps,
         )
-        # The first task is already claimed, the failing second one still ran.
+        # Skipped pre-check neither sends 522114 nor sleeps before the first real write;
+        # failed write does not trigger a redundant 521971 re-read.
         assert [row["status"] for row in results] == ["already", "failed"]
         flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        # The already-claimed daily sign-in never sends 522114.
-        assert 522114 not in flows
-        assert 521975 in flows
+        assert flows == [522109, 521971, 521975]
+        assert sleeps.waits == []
 
     asyncio.run(run())
 
 
-def test_panel_tasks_abort_remaining_tasks_after_invalid_credential(harness):
+def test_panel_tasks_abort_remaining_tasks_and_preserve_unknown_checkin_after_7001(harness):
     async def run():
+        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
         team = await harness.create()
+        harness.client.responses.append(
+            quota(
+                0,
+                rewards={
+                    "522114": {"remain": 1},
+                    "522116": {"remain": 0},
+                },
+            )
+        )
+        await harness.service.refresh_gifts(team["team_id"])
+        before_gift = harness.store.get_team(team["team_id"])["gift_states"]["403"]
+        assert before_gift["checkin"] == "pending"
+        assert before_gift["credential_revision"] is not None
+
         harness.client.calls.clear()
         sleeps = SleepRecorder()
+        harness.clock.value = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
         harness.client.responses.extend([
             info(),
             quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
@@ -1440,6 +1505,16 @@ def test_panel_tasks_abort_remaining_tasks_after_invalid_credential(harness):
         flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
         assert flows.count(522114) == 1 and 521975 not in flows
         assert harness.credentials.usable(OWNER) is None
+        updated_team = harness.store.get_team(team["team_id"])
+        assert updated_team["pending_invalid_owners"] == [OWNER]
+        after_gift = updated_team["gift_states"]["403"]
+        assert after_gift["checkin"] == "unknown"
+        assert after_gift["credential_revision"] is None
+        assert after_gift["status"] == "claimed"
+        assert after_gift["rewards"]["10"] == "claimed"
+        assert "403" not in harness.store.day_record(team["team_id"], "2026-11-09").get(
+            "verified", {}
+        )
 
     asyncio.run(run())
 
@@ -1448,7 +1523,14 @@ def test_panel_tasks_reject_unknown_task_without_any_request(harness):
     async def run():
         team = await harness.create()
         harness.client.calls.clear()
-        for tasks in ([], ["share_daily_task"], ["522113"], ["daily_checkin", "x"]):
+        for tasks in (
+            [],
+            ["daily_task"],
+            ["share_daily_task"],
+            ["521989"],
+            ["522113"],
+            ["daily_checkin", "x"],
+        ):
             with pytest.raises(ActivityError) as error:
                 await harness.service.run_panel_tasks(
                     team["team_id"], target_qq=OWNER, tasks=tasks
@@ -1477,87 +1559,6 @@ def test_panel_tasks_report_no_credential_for_every_task(harness):
         assert "claims" not in harness.store.day_record(team["team_id"])
 
     asyncio.run(run())
-
-
-def test_panel_share_runs_share_before_claim_and_reports_claimed(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        # 521972 reads remain=0 before the share; 521989 still has its share left.
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={
-                "522114": {"remain": 0},
-                "521989": {"remain": 1},
-                "521972": {"remain": 0},
-            }),
-            envelope({"ret": 0}),
-            envelope({"ret": 0}),
-            quota(rewards={
-                "522114": {"remain": 0},
-                "521989": {"remain": 0},
-                "521972": {"remain": 0},
-            }),
-        ])
-        results = await harness.service.run_panel_tasks(
-            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
-        )
-        assert results[0]["status"] == "claimed"
-        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        # The share precondition must precede the claim, in that order.
-        assert flows == [522109, 521971, 521989, 521972, 521971]
-
-    asyncio.run(run())
-
-
-def test_panel_share_skips_when_today_reward_already_taken(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        # Share spent and reward gone: nothing left to do today.
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={
-                "522114": {"remain": 0},
-                "521989": {"remain": 0},
-                "521972": {"remain": 0},
-            }),
-        ])
-        results = await harness.service.run_panel_tasks(
-            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
-        )
-        assert results[0]["status"] == "already"
-        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        assert 521989 not in flows and 521972 not in flows
-
-    asyncio.run(run())
-
-
-def test_panel_share_aborts_on_invalid_credential_at_share(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={
-                "522114": {"remain": 0},
-                "521989": {"remain": 1},
-                "521972": {"remain": 0},
-            }),
-            envelope({"ret": 7001}),
-        ])
-        results = await harness.service.run_panel_tasks(
-            team["team_id"], target_qq=OWNER, tasks=["daily_task", "daily_login_reward"]
-        )
-        # 7001 on the share stops the claim and every later task.
-        assert [row["status"] for row in results] == [
-            "invalid_credential", "invalid_credential"
-        ]
-        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        assert 521972 not in flows and 521975 not in flows
-
-    asyncio.run(run())
-
 
 def test_panel_rewards_never_send_unknown_quota_and_report_ineligible(harness):
     async def run():
@@ -1655,5 +1656,226 @@ def test_panel_tasks_record_claim_results_for_the_member(harness):
         claims = harness.store.day_record(team["team_id"])["claims"]
         assert claims["403"]["status"] == "claimed"
         assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"] == "done"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "flow_id,payload,expected",
+    [
+        # 20:00 non-supercore spend_streak_reward & daily_spend_reward
+        *(
+            (
+                flow,
+                envelope({"ret": 40006, "msg": "很抱歉，活动仅限超核玩家参与。"}),
+                "not_supercore",
+            )
+            for flow in (521990, 521991, 521974, 521981, 521982, 521983, 521973)
+        ),
+        # 20:00 supercore spend_streak_reward & daily_spend_reward unmet condition
+        *(
+            (
+                flow,
+                envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+                "ineligible",
+            )
+            for flow in (521990, 521991, 521974, 521981, 521982, 521983, 521973)
+        ),
+        # 20:00 non-supercore login_streak_reward & daily_login_reward
+        *(
+            (
+                flow,
+                envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}),
+                "not_supercore",
+            )
+            for flow in (521976, 521979, 521980, 521975)
+        ),
+        # 20:00 supercore login_streak_reward insufficient days
+        *(
+            (flow, envelope({"ret": 40006, "msg": "签到天数不足"}), "ineligible")
+            for flow in (521976, 521979, 521980)
+        ),
+        # 20:00 supercore daily_login_reward claimed
+        (
+            521975,
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包： 每日登录礼 "}),
+            "claimed",
+        ),
+        # 20:50 paid_checkin unmet spend (both supercore and non-supercore)
+        (
+            522115,
+            envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+            "ineligible",
+        ),
+        # 522114 repeat claim and explicit already-claimed messages
+        (522114, envelope({"ret": 40006, "msg": "很抱歉，领取次数已用完"}), "already"),
+        (522114, envelope({"ret": 40006, "msg": ""}), "already"),
+        (521975, envelope({"ret": 40006, "msg": "今日已领取"}), "already"),
+        (522115, envelope({"ret": 40006, "msg": "领取次数已用完"}), "already"),
+        # Unknown 40006 on non-522114 must fall back to ineligible, never already
+        (521975, envelope({"ret": 40006, "msg": "活动条件校验未通过"}), "ineligible"),
+        (522115, envelope({"ret": 40006, "msg": ""}), "ineligible"),
+        # Invalid credential and outer failure boundaries
+        (521975, {"ret": 7001, "data": {}}, "invalid_credential"),
+        (521975, envelope({"ret": 7001, "msg": "登录态失效"}), "invalid_credential"),
+        (521975, {"ret": 50003, "data": {"ret": 0}}, "failed"),
+    ],
+)
+def test_claim_outcome_classifies_real_sample_shapes(flow_id, payload, expected):
+    assert claim_outcome(payload, flow_id=flow_id) == expected
+
+
+def test_reward_flows_use_claim_outcome_without_echoing_server_msg(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}),
+            envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包： 每日登录礼 "}),
+        ])
+        results = await harness.service.run_reward_flows(
+            team["team_id"], [521975, 522115, 521973]
+        )
+        owner_rows = [row for row in results if row["owner_qq"] == OWNER]
+        assert [row["status"] for row in owner_rows] == [
+            "not_supercore", "ineligible", "claimed"
+        ]
+        assert all(row["msg"] == "" for row in owner_rows)
+
+    asyncio.run(run())
+
+
+def test_panel_rewards_multi_tier_partial_claim_succeeds_when_claimed_tier_flips(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521976": {"remain": 1},
+                    "521979": {"remain": 1},
+                    "521980": {"remain": 1},
+                    "521990": {"remain": 1},
+                    "521991": {"remain": 1},
+                    "521974": {"remain": 1},
+                    "521981": {"remain": 1},
+                    "521982": {"remain": 1},
+                    "521983": {"remain": 1},
+                }
+            ),
+            # login_streak_reward: 7-day claimed, 15/28-day insufficient days
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            envelope({"ret": 40006, "msg": "签到天数不足"}),
+            envelope({"ret": 40006, "msg": "签到天数不足"}),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521976": {"remain": 0},
+                    "521979": {"remain": 1},
+                    "521980": {"remain": 1},
+                    "521990": {"remain": 1},
+                    "521991": {"remain": 1},
+                    "521974": {"remain": 1},
+                    "521981": {"remain": 1},
+                    "521982": {"remain": 1},
+                    "521983": {"remain": 1},
+                }
+            ),
+            # spend_streak_reward: 198 claimed, higher 5 tiers unmet condition
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            *(
+                envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"})
+                for _ in range(5)
+            ),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521976": {"remain": 0},
+                    "521979": {"remain": 1},
+                    "521980": {"remain": 1},
+                    "521990": {"remain": 0},
+                    "521991": {"remain": 1},
+                    "521974": {"remain": 1},
+                    "521981": {"remain": 1},
+                    "521982": {"remain": 1},
+                    "521983": {"remain": 1},
+                }
+            ),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["login_streak_reward", "spend_streak_reward"],
+            sleep=sleeps,
+        )
+        assert [row["status"] for row in results] == ["claimed", "claimed"]
+        assert sleeps.waits == [1.0]
+
+    asyncio.run(run())
+
+
+def test_panel_tasks_continue_and_persist_when_middle_task_raises_credential_error(
+    harness, monkeypatch
+):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            info(),
+            quota(
+                rewards={
+                    "522114": {"remain": 1},
+                    "521975": {"remain": 1},
+                    "522115": {"remain": 1},
+                }
+            ),
+            # Task 1 (522114) succeeds and confirms
+            envelope({"ret": 0}),
+            quota(
+                rewards={
+                    "522114": {"remain": 0},
+                    "521975": {"remain": 1},
+                    "522115": {"remain": 1},
+                }
+            ),
+            # Task 2 (521975) raises CredentialError("network") via OSError
+            OSError("synthetic gateway timeout"),
+            # Task 3 (522115) still runs and returns real 40006 ineligible
+            envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "daily_login_reward", "paid_checkin"],
+            sleep=sleeps,
+        )
+        assert [row["status"] for row in results] == [
+            "claimed", "failed", "ineligible"
+        ]
+        assert sleeps.waits == [1.0, 1.0]
+        claims = harness.store.day_record(team["team_id"])["claims"]
+        assert claims["403"]["status"] == "claimed"
+        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"] == "done"
+
+        # Storage CredentialError converts to ActivityError("storage")
+        monkeypatch.setattr(
+            harness.credentials,
+            "update_identity",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                CredentialError("scan", reason="storage")
+            ),
+        )
+        harness.client.responses.append(info())
+        with pytest.raises(ActivityError) as err:
+            await harness.service.run_panel_tasks(
+                team["team_id"], target_qq=OWNER, tasks=["daily_checkin"]
+            )
+        assert err.value.code == "storage"
 
     asyncio.run(run())
