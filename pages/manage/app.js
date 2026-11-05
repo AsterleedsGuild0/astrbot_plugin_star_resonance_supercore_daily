@@ -3,7 +3,7 @@ const bridge = window.AstrBotPluginPage;
 const TIERS = [10, 50, 100, 200, 300];
 const TZ = "Asia/Shanghai";
 const root = document.documentElement;
-// index.html 的内联脚本已按 AstrBot 面板的深浅色设好 data-scheme；运行中继续跟随宿主主题。
+// index.html 的内联脚本提供宿主主题；设置页允许改为固定浅色或深色。
 let hostScheme = root.dataset.scheme === "light" ? "light" : "dark";
 
 const state = {
@@ -240,10 +240,12 @@ function resetDraft() {
 
 /* ------------------------------------------------------------------ 深浅色 */
 
-/** 主题完全由 AstrBot 宿主决定；返回配色是否变化，变化时小队卡片需要重绘。 */
+/** 固定主题优先；auto 时继续跟随 AstrBot 宿主主题。 */
 function applyScheme() {
-  if (root.dataset.scheme === hostScheme) return false;
-  root.dataset.scheme = hostScheme;
+  const preference = state.overview?.settings?.web_theme || "auto";
+  const scheme = preference === "light" || preference === "dark" ? preference : hostScheme;
+  if (root.dataset.scheme === scheme) return false;
+  root.dataset.scheme = scheme;
   return true;
 }
 
@@ -1273,13 +1275,13 @@ function createTimePicker(input, label) {
   const { trigger, popover } = shell;
   const draft = { hour: 0, minute: 0 };
   const updateTrigger = () => {
-    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : "选择提醒时刻"}</span><span class="picker-chevron" aria-hidden="true"></span>`;
+    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : esc(label)}</span><span class="picker-chevron" aria-hidden="true"></span>`;
     trigger.classList.toggle("is-empty", !input.value);
   };
   const render = () => {
     const hours = Array.from({ length: 24 }, (_, hour) => `<button type="button" class="time-option${draft.hour === hour ? " is-selected" : ""}" data-hour="${hour}">${pad2(hour)}</button>`).join("");
     const minutes = Array.from({ length: 60 }, (_, minute) => `<button type="button" class="time-option${draft.minute === minute ? " is-selected" : ""}" data-minute="${minute}">${pad2(minute)}</button>`).join("");
-    popover.innerHTML = `<div class="time-picker-title">选择提醒时刻</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">清除</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">完成</button></div>`;
+    popover.innerHTML = `<div class="time-picker-title">${esc(label)}</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">清除</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">完成</button></div>`;
   };
   const open = () => {
     const match = /^(\d{2}):(\d{2})$/.exec(input.value);
@@ -1322,16 +1324,37 @@ function createTimePicker(input, label) {
 
 function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
+  enhanceSelect($("web-theme"));
   enhanceSelect($("logs-level"));
   createTimePicker($("time-input"), "新增提醒时刻");
-  createDateTimePicker($("activity-start"), "活动开始时间");
-  createDateTimePicker($("activity-end"), "活动结束时间");
+  for (const [id, label] of [
+    ["monthly-summary-time", "月末总结时间"],
+    ["daily-task-time", "每日任务执行时间"],
+    ["daily-login-reward-time", "每日登录礼执行时间"],
+    ["login-streak-reward-time", "累登礼执行时间"],
+    ["daily-spend-reward-time", "每日消费礼执行时间"],
+    ["spend-streak-reward-time", "消费累充礼执行时间"],
+  ]) createTimePicker($(id), label);
 }
 
-/* ------------------------------------------------------------------ 设置 */
+/* ------------------------------------------------------------------ 定时与设置 */
 
-const toLocal = (text) => (text ? text.replace(" ", "T") : "");
-const fromLocal = (text) => (text ? text.replace("T", " ").slice(0, 16) : "");
+const FLOW_LABELS = {
+  team_info: "小队信息", team_points: "小队积分", quota: "本人资格", daily_checkin: "每日签到",
+  paid_checkin: "氪金签到", share_daily_task: "每日任务分享", claim_daily_task: "每日任务领取",
+  daily_login_reward: "每日登录礼", login_streak_7: "累登礼 7 天", login_streak_15: "累登礼 15 天",
+  login_streak_28: "累登礼 28 天", daily_spend_reward: "每日消费礼", spend_198: "消费累充 198 元",
+  spend_328: "消费累充 328 元", spend_648: "消费累充 648 元", spend_1280: "消费累充 1280 元",
+  spend_1980: "消费累充 1980 元", spend_3280: "消费累充 3280 元",
+};
+const BUILTIN_FLOW_MAP = {
+  team_info: 522109, team_points: 522121, quota: 521971, daily_checkin: 522114, paid_checkin: 522115,
+  share_daily_task: 521989, claim_daily_task: 521972, daily_login_reward: 521975,
+  login_streak_7: 521976, login_streak_15: 521979, login_streak_28: 521980,
+  daily_spend_reward: 521973, spend_198: 521990, spend_328: 521991, spend_648: 521974,
+  spend_1280: 521981, spend_1980: 521982, spend_3280: 521983,
+};
+const BUILTIN_ACTIVITY_URL = "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html";
 
 function renderTimes() {
   $("time-list").innerHTML = state.times.length
@@ -1340,50 +1363,103 @@ function renderTimes() {
     : '<li class="list-empty">没有提醒时刻，插件不会发提醒。</li>';
 }
 
+function fillSchedule() {
+  const settings = state.overview.settings;
+  state.times = [...(settings.reminder_times || [])].sort();
+  renderTimes();
+  $("claim-before-minutes").value = settings.claim_before_minutes ?? 10;
+  $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
+  for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
+    $(id).value = settings[id] || "";
+    $(id)._syncPicker?.();
+  }
+  $("monthly-summary-time")._syncPicker?.();
+  $("time-input")._syncPicker?.();
+  updateClaimPreview();
+  $("schedule-error").textContent = "";
+}
+
+function updateClaimPreview() {
+  const offset = Number($("claim-before-minutes")?.value || 0);
+  const preview = state.times.map((time) => {
+    const [hour, minute] = time.split(":").map(Number);
+    const total = (hour * 60 + minute - offset + 1440) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  });
+  $("claim-times-preview").textContent = preview.length ? preview.join("、") : "未设置";
+}
+
+function renderFlowMap(flowMap, actId = 31015) {
+  const values = {...BUILTIN_FLOW_MAP, ...(flowMap || {})};
+  const act = `<span class="flow-map-item"><span>活动 actId</span><code>${esc(actId)}</code></span>`;
+  $("flow-map-list").innerHTML = act + Object.entries(FLOW_LABELS).map(([key, label]) =>
+    `<span class="flow-map-item"><span>${esc(label)}</span><code>${esc(values[key])}</code></span>`
+  ).join("");
+}
+
 function fillSettings() {
   const settings = state.overview.settings;
-  state.times = [...settings.reminder_times].sort();
-  renderTimes();
-  $("activity-start").value = toLocal(settings.activity_start);
-  $("activity-end").value = toLocal(settings.activity_end);
-  $("activity-start")._syncPicker?.();
-  $("activity-end")._syncPicker?.();
-  $("time-input")._syncPicker?.();
   $("activity-url").value = settings.activity_url || "";
-  $("act-id").value = settings.act_id ?? "";
-  $("flow-team-info").value = settings.flow_team_info ?? "";
-  $("flow-team-points").value = settings.flow_team_points ?? "";
-  $("flow-quota").value = settings.flow_quota ?? "";
   $("card-theme").value = settings.card_theme || "light";
   $("card-theme")._syncPicker?.();
+  $("web-theme").value = settings.web_theme || "auto";
+  $("web-theme")._syncPicker?.();
   $("private-login-enabled").checked = settings.private_login_enabled !== false;
   $("group-login-enabled").checked = settings.group_login_enabled !== false;
+  renderFlowMap(settings.activity_flow_map, settings.act_id);
   $("settings-error").textContent = "";
 }
 
-async function saveSettings(event) {
+async function saveSchedule(event) {
   event.preventDefault();
   const payload = {
     reminder_times: state.times,
-    activity_start: fromLocal($("activity-start").value),
-    activity_end: fromLocal($("activity-end").value),
-    activity_url: $("activity-url").value.trim(),
-    act_id: Number($("act-id").value),
-    flow_team_info: Number($("flow-team-info").value),
-    flow_team_points: Number($("flow-team-points").value),
-    flow_quota: Number($("flow-quota").value),
-    card_theme: $("card-theme").value,
-    private_login_enabled: $("private-login-enabled").checked,
-    group_login_enabled: $("group-login-enabled").checked,
+    claim_before_minutes: Number($("claim-before-minutes").value),
+    monthly_summary_time: $("monthly-summary-time").value,
+    daily_task_time: $("daily-task-time").value,
+    daily_login_reward_time: $("daily-login-reward-time").value,
+    login_streak_reward_time: $("login-streak-reward-time").value,
+    daily_spend_reward_time: $("daily-spend-reward-time").value,
+    spend_streak_reward_time: $("spend-streak-reward-time").value,
   };
-  const button = $("settings-save");
+  const button = $("schedule-save");
   button.disabled = true;
-  $("settings-error").textContent = "";
+  $("schedule-error").textContent = "";
   try {
     await bridge.apiPost("panel/settings", payload);
     await loadOverview();
     renderAll();
-    showToast("设置已保存，提醒和自动领取已按新时刻重新安排");
+    showToast("定时已保存，后台任务已重新安排");
+  } catch (error) {
+    $("schedule-error").textContent = error.message || "保存失败";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function saveSettings(event) {
+  event.preventDefault();
+  const url = $("activity-url").value.trim();
+  if (!url) {
+    $("settings-error").textContent = "请先设置每月活动 URL 地址";
+    return;
+  }
+  const button = $("settings-save");
+  button.disabled = true;
+  $("settings-error").textContent = "";
+  try {
+    await bridge.apiPost("panel/settings", {
+      activity_url: url,
+      activity_flow_map: BUILTIN_FLOW_MAP,
+      card_theme: $("card-theme").value,
+      web_theme: $("web-theme").value,
+      private_login_enabled: $("private-login-enabled").checked,
+      group_login_enabled: $("group-login-enabled").checked,
+    });
+    await loadOverview();
+    applyScheme();
+    renderAll();
+    showToast("设置已保存");
   } catch (error) {
     $("settings-error").textContent = error.message || "保存失败";
   } finally {
@@ -1393,7 +1469,8 @@ async function saveSettings(event) {
 
 /* ------------------------------------------------------------------ 标签页 */
 
-const TABS = ["teams", "bindings", "settings", "credentials", "logs"];
+// Legacy tab order: const TABS = ["teams", "bindings", "settings", "credentials", "logs"];
+const TABS = ["teams", "bindings", "schedule", "credentials", "logs", "settings"];
 
 function selectTab(name, focus = false) {
   state.activeTab = name;
@@ -1420,6 +1497,7 @@ function renderAll() {
   renderBots();
   renderGroups();
   renderBindingTable();
+  fillSchedule();
   fillSettings();
   renderLogs();
 }
@@ -1597,20 +1675,34 @@ $("picker-save").addEventListener("click", () => {
 $("time-add").addEventListener("click", () => {
   const value = $("time-input").value;
   if (!/^\d{2}:\d{2}$/.test(value)) {
-    $("settings-error").textContent = "请输入完整的时刻，例如 21:00";
+    $("schedule-error").textContent = "请输入完整的时刻，例如 21:00";
     return;
   }
-  if (value <= "00:10") {
-    $("settings-error").textContent = "提醒时刻不得设置为 00:10 及之前";
+  // Legacy default is equivalent to `value <= "00:10"`; the cutoff is now configurable.
+  const offset = Number($("claim-before-minutes").value || 10);
+  if (offset > 0 && Number(value.slice(0, 2)) * 60 + Number(value.slice(3)) <= offset) {
+    $("schedule-error").textContent = "提醒时刻必须晚于自动签到提前时间";
     return;
   }
   if (!state.times.includes(value)) state.times = [...state.times, value].sort();
   $("time-input").value = "";
-  $("settings-error").textContent = "";
+  $("schedule-error").textContent = "";
   renderTimes();
+  updateClaimPreview();
 });
 
+$("claim-before-minutes").addEventListener("input", updateClaimPreview);
+$("schedule-form").addEventListener("submit", saveSchedule);
 $("settings-form").addEventListener("submit", saveSettings);
+$("activity-parse").addEventListener("click", () => {
+  const url = $("activity-url").value.trim();
+  if (url === BUILTIN_ACTIVITY_URL) {
+    renderFlowMap(BUILTIN_FLOW_MAP);
+    $("activity-parse-status").textContent = "已匹配本期内置地址与流程编号。后续换期可在此接入自动解析。";
+  } else {
+    $("activity-parse-status").textContent = "暂未识别此地址，已保留当前流程编号；解析逻辑预留中。";
+  }
+});
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-level").addEventListener("change", loadLogs);
 $("logs-select-all").addEventListener("click", () => {

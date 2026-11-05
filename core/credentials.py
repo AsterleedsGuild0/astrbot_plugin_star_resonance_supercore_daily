@@ -46,6 +46,12 @@ ACTIVITY_URL = "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
 ACTIVITY_REFERER = (
     "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/"
 )
+ACTIVITY_FLOW_IDS = frozenset({
+    522109, 522121, 521971, 522114, 522115, 521989, 521972, 521975,
+    521976, 521979, 521980, 521973, 521990, 521991, 521974, 521981,
+    521982, 521983,
+})
+ROLE_FLOW_IDS = ACTIVITY_FLOW_IDS - {522109, 522121}
 CONSENT_SECTIONS = (
     (
         "这次会做什么",
@@ -793,12 +799,12 @@ async def request_activity(
     nickname: str = "",
     avatar: str = "",
 ) -> object:
-    """Allowlisted activity flows; only 522114 changes the user's claim state."""
-    if flow_id not in (522109, 522121, 521971, 522114):
+    """Allowlisted activity flows used by reads and scheduled reward jobs."""
+    if flow_id not in ACTIVITY_FLOW_IDS:
         raise CredentialError("activity")
     headers = _headers(headers)
     role = _role(role)
-    if flow_id in (521971, 522114) and not role:
+    if flow_id in ROLE_FLOW_IDS and not role:
         raise CredentialError("identity", "missing_role")
     if (
         not isinstance(nickname, str)
@@ -843,7 +849,7 @@ async def request_activity(
                     {"nickName": nickname, "avatar": avatar, "avatarUrl": avatar},
                     ensure_ascii=False,
                 )
-                if flow_id in (521971, 522114)
+                if flow_id in ROLE_FLOW_IDS
                 else "{}",
                 "c_frontend_context": json.dumps(
                     {"via": "", "via_source": "" if flow_id == 522114 else "C31015"}

@@ -27,7 +27,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.8.0"
+PLUGIN_VERSION = "v0.9.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -69,6 +69,11 @@ class SupercoreCheckin(Star):
                     self._run_claims,
                 ),
                 ScheduledTask(
+                    "paid_checkin",
+                    lambda now: timeutil.next_fire(now, self._claim_times()),
+                    self._run_paid_checkin,
+                ),
+                ScheduledTask(
                     "daily_baseline",
                     lambda now: timeutil.next_fire(now, ["00:00"]),
                     self._run_baseline,
@@ -77,6 +82,36 @@ class SupercoreCheckin(Star):
                     "monthly_summary",
                     self._next_summary,
                     self._run_monthly_summary,
+                ),
+                ScheduledTask(
+                    "daily_task",
+                    lambda now: self._next_optional_time(now, "daily_task_time"),
+                    lambda: self._run_reward_job("daily_task"),
+                ),
+                ScheduledTask(
+                    "daily_login_reward",
+                    lambda now: self._next_optional_time(now, "daily_login_reward_time"),
+                    lambda: self._run_reward_job("daily_login_reward"),
+                ),
+                ScheduledTask(
+                    "login_streak_reward",
+                    lambda now: self._next_optional_time(now, "login_streak_reward_time"),
+                    lambda: self._run_reward_job("login_streak_reward"),
+                ),
+                ScheduledTask(
+                    "daily_spend_reward",
+                    lambda now: self._next_optional_time(now, "daily_spend_reward_time"),
+                    lambda: self._run_reward_job("daily_spend_reward"),
+                ),
+                ScheduledTask(
+                    "spend_streak_reward",
+                    lambda now: self._next_optional_time(now, "spend_streak_reward_time"),
+                    lambda: self._run_reward_job("spend_streak_reward"),
+                ),
+                ScheduledTask(
+                    "month_end_reset",
+                    lambda now: timeutil.month_end_fire(now, "23:59"),
+                    self._run_month_end_reset,
                 ),
             ]
         )
@@ -134,18 +169,39 @@ class SupercoreCheckin(Star):
         return list(self.store.settings_snapshot().get("reminder_times") or [])
 
     def _claim_times(self) -> list[str]:
-        return timeutil.derive_claim_times(self._reminder_times())
+        settings = self.store.settings_snapshot()
+        return timeutil.derive_claim_times(
+            self._reminder_times(), int(settings.get("claim_before_minutes", 10))
+        )
+
+    def _activity_settings(self, now: datetime | None = None) -> dict[str, Any]:
+        settings = self.store.settings_snapshot()
+        start, end = timeutil.month_bounds(now or timeutil.now())
+        settings["activity_start"] = start.strftime("%Y-%m-%d %H:%M")
+        settings["activity_end"] = end.strftime("%Y-%m-%d %H:%M")
+        return settings
+
+    def _activity_active(self, now: datetime, settings: dict[str, Any]) -> bool:
+        return bool(settings.get("activity_url")) and timeutil.is_active(
+            now, settings.get("activity_start") or "", settings.get("activity_end") or ""
+        )
 
     def _next_summary(self, now: datetime) -> datetime | None:
-        end = timeutil.parse_datetime(
-            self.store.settings_snapshot().get("activity_end") or ""
-        )
-        if end is None:
+        value = self.store.settings_snapshot().get("monthly_summary_time") or ""
+        parsed = timeutil.parse_hhmm(value)
+        if parsed is None:
             return None
-        target = end.astimezone(timeutil.TZ).replace(
-            hour=12, minute=0, second=0, microsecond=0
-        )
-        return target if target > now else None
+        _, end = timeutil.month_bounds(now)
+        target = end.replace(hour=parsed[0], minute=parsed[1])
+        if now.date() == end.date() and now >= target:
+            return None
+        return timeutil.month_end_fire(now, value)
+
+    def _next_optional_time(self, now: datetime, key: str) -> datetime | None:
+        value = self.store.settings_snapshot().get(key) or ""
+        if not value:
+            return None
+        return timeutil.next_fire(now, [value])
 
     def _bound_event(self, event) -> bool:
         return bool(event.get_group_id()) and self.store.is_bound(
@@ -1040,6 +1096,11 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
+        if not (self.store.settings_snapshot().get("activity_url") or "").strip():
+            yield event.plain_result("请联系管理员设置超核URL地址后再创建小队。")
+            return
+        if not self._activity_active(timeutil.now(), self._activity_settings()):
+            return
         credential = self.credentials.usable_for_initiator(sender)
         if not credential:
             yield event.plain_result(self._login_prompt(umo))
@@ -1486,8 +1547,8 @@ class SupercoreCheckin(Star):
 
     async def _run_reminders(self) -> None:
         now_dt = timeutil.now()
-        settings = self.store.settings_snapshot()
-        if not timeutil.is_active(now_dt, settings.get("activity_start") or "", settings.get("activity_end") or ""):
+        settings = self._activity_settings(now_dt)
+        if not self._activity_active(now_dt, settings):
             return
         for group in self.store.enabled_groups():
             if not self.store.is_bound(group["platform_id"], group["group_id"]):
@@ -1500,13 +1561,9 @@ class SupercoreCheckin(Star):
     async def _run_claims(self) -> None:
         """Run the daily 522114 job independently from read-only reminders."""
         now_dt = timeutil.now()
-        settings = self.store.settings_snapshot()
+        settings = self._activity_settings(now_dt)
         claim_times = self._claim_times()
-        if not claim_times or not timeutil.is_active(
-            now_dt,
-            settings.get("activity_start") or "",
-            settings.get("activity_end") or "",
-        ):
+        if not claim_times or not self._activity_active(now_dt, settings):
             return
         today = timeutil.today(now_dt)
         current_hhmm = now_dt.strftime("%H:%M")
@@ -1537,6 +1594,73 @@ class SupercoreCheckin(Star):
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team, reuse_today_claim=True)
 
+    async def _run_paid_checkin(self) -> None:
+        now_dt = timeutil.now()
+        settings = self._activity_settings(now_dt)
+        if not self._activity_active(now_dt, settings):
+            return
+        flow_id = int((settings.get("activity_flow_map") or {}).get("paid_checkin", 522115))
+        for team in self.store.teams():
+            if (
+                team.get("server_team_id") is None
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
+                continue
+            try:
+                await self.activity.run_reward_flows(team["team_id"], [flow_id])
+            except (ActivityError, TeamError) as error:
+                logger.info(
+                    "[超核签到] 氪金签到补充接口失败 code=%s",
+                    getattr(error, "code", "team_conflict"),
+                )
+
+    async def _run_reward_job(self, kind: str) -> None:
+        now_dt = timeutil.now()
+        settings = self._activity_settings(now_dt)
+        if not self._activity_active(now_dt, settings):
+            return
+        configured = settings.get("activity_flow_map") or {}
+        flow_groups = {
+            "daily_task": ["share_daily_task", "claim_daily_task"],
+            "daily_login_reward": ["daily_login_reward"],
+            "login_streak_reward": ["login_streak_7", "login_streak_15", "login_streak_28"],
+            "daily_spend_reward": ["daily_spend_reward"],
+            "spend_streak_reward": [
+                "spend_198", "spend_328", "spend_648", "spend_1280",
+                "spend_1980", "spend_3280",
+            ],
+        }
+        flow_ids = [int(configured[name]) for name in flow_groups.get(kind, [])]
+        if not flow_ids:
+            return
+        for team in self.store.teams():
+            if (
+                team.get("server_team_id") is None
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
+                continue
+            try:
+                results = await self.activity.run_reward_flows(team["team_id"], flow_ids)
+            except (ActivityError, TeamError) as error:
+                logger.info("[超核签到] 自动奖励领取失败 kind=%s code=%s", kind, getattr(error, "code", "team_conflict"))
+                continue
+            for result in results:
+                if result.get("status") not in {"ok", "no_credential"}:
+                    logger.info(
+                        "[超核签到] 自动奖励领取 kind=%s flow=%s status=%s",
+                        kind, result.get("flow_id"), result.get("status"),
+                    )
+
+    async def _run_month_end_reset(self) -> None:
+        now_dt = timeutil.now()
+        _, end = timeutil.month_bounds(now_dt)
+        if now_dt.strftime("%Y-%m-%d %H:%M") != end.strftime("%Y-%m-%d %H:%M"):
+            return
+        for team in self.store.teams():
+            self.store.delete_team(team["team_id"])
+        self.store.clear_activity_url()
+        logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
+
     async def _run_baseline(self) -> None:
         """Record 00:00 daily points baseline via 522121 for each bound server team."""
         now_dt = timeutil.now()
@@ -1549,12 +1673,8 @@ class SupercoreCheckin(Star):
                     now_dt = timeutil.now()
             if (now_dt.hour, now_dt.minute) == (23, 59):
                 return
-        settings = self.store.settings_snapshot()
-        if not timeutil.is_active(
-            now_dt,
-            settings.get("activity_start") or "",
-            settings.get("activity_end") or "",
-        ):
+        settings = self._activity_settings(now_dt)
+        if not self._activity_active(now_dt, settings):
             return
         for team in self.store.teams():
             if (
@@ -1911,7 +2031,7 @@ class SupercoreCheckin(Star):
                     points=points,
                     member_days=self.store.member_checkin_days(team["team_id"]),
                     member_labels=self._member_labels(members),
-                    settings=self.store.settings_snapshot(),
+                    settings=self._activity_settings(),
                     credential_owners=self._credential_owners(team),
                     usable_credential_owners=self._usable_credential_owners(team),
                 )
@@ -2009,10 +2129,12 @@ class SupercoreCheckin(Star):
             return denied
         now = timeutil.now()
         today = timeutil.today(now)
-        settings = self.store.settings_snapshot()
+        settings = self._activity_settings(now)
         settings.pop("bindings", None)
         end = timeutil.parse_datetime(settings["activity_end"])
-        claim_times = timeutil.derive_claim_times(settings["reminder_times"])
+        claim_times = timeutil.derive_claim_times(
+            settings["reminder_times"], int(settings.get("claim_before_minutes", 10))
+        )
         next_reminder = timeutil.next_fire(now, settings["reminder_times"])
         next_claim = timeutil.next_fire(now, claim_times)
         all_teams = self.store.teams()
@@ -2129,7 +2251,7 @@ class SupercoreCheckin(Star):
             "version": PLUGIN_VERSION, "now": now.isoformat(),
             "activity": {
                 "start": settings["activity_start"], "end": settings["activity_end"],
-                "active": timeutil.is_active(now, settings["activity_start"], settings["activity_end"]),
+                "active": self._activity_active(now, settings),
                 "days_left": max(0, (end.date() - now.date()).days) if end else 0,
             },
             "schedule": {
@@ -2243,6 +2365,8 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
         payload = {key: value for key, value in payload.items() if key != "bindings"}
+        if "activity_url" in payload and not str(payload.get("activity_url") or "").strip():
+            return error_response("请先设置每月活动 URL 地址", status_code=400)
         try:
             settings = self.store.update_settings(payload)
         except SettingsError as exc:

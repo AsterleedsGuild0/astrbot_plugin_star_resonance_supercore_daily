@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -44,16 +45,43 @@ def parse_datetime(value: str) -> datetime | None:
         return None
 
 
-def derive_claim_times(reminder_times: list[str]) -> list[str]:
-    """每个提醒时刻前 10 分钟执行一次领取（提醒时刻已限制 > 00:10，不跨日）。"""
+def derive_claim_times(
+    reminder_times: list[str], before_minutes: int = 10
+) -> list[str]:
+    """按每个提醒时刻前的可配置分钟数计算自动签到时刻。"""
+    if type(before_minutes) is not int or before_minutes < 0:
+        return []
     derived: list[str] = []
     for item in reminder_times:
         parsed = parse_hhmm(item)
-        if parsed is None or parsed <= (0, 10):
+        if parsed is None:
             continue
-        total = parsed[0] * 60 + parsed[1] - 10
+        total = (parsed[0] * 60 + parsed[1] - before_minutes) % (24 * 60)
         derived.append(f"{total // 60:02d}:{total % 60:02d}")
     return sorted(set(derived))
+
+
+def month_bounds(now_dt: datetime | None = None) -> tuple[datetime, datetime]:
+    """Return the first minute and last minute of the current Beijing month."""
+    current = (now_dt or now()).astimezone(TZ)
+    last_day = monthrange(current.year, current.month)[1]
+    start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = current.replace(day=last_day, hour=23, minute=59, second=0, microsecond=0)
+    return start, end
+
+
+def month_end_fire(now_dt: datetime, hhmm: str) -> datetime | None:
+    """Return this month's end-day fire time, or the next month's equivalent."""
+    parsed = parse_hhmm(hhmm)
+    if parsed is None:
+        return None
+    _, end = month_bounds(now_dt)
+    candidate = end.replace(hour=parsed[0], minute=parsed[1])
+    if candidate > now_dt:
+        return candidate
+    next_month = (end.replace(day=28) + timedelta(days=4)).replace(day=1)
+    next_last = monthrange(next_month.year, next_month.month)[1]
+    return next_month.replace(day=next_last, hour=parsed[0], minute=parsed[1])
 
 def next_fire(now_dt: datetime, times: list[str]) -> datetime | None:
     """返回严格晚于 now_dt 的下一个提醒时刻。"""

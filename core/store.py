@@ -20,21 +20,52 @@ from . import rewards, timeutil
 STATE_SCHEMA_VERSION = 1
 DEFAULT_GOAL_POINTS = 100
 
+DEFAULT_ACTIVITY_URL = "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
+DEFAULT_FLOW_MAP: dict[str, int] = {
+    "team_info": 522109,
+    "team_points": 522121,
+    "quota": 521971,
+    "daily_checkin": 522114,
+    "paid_checkin": 522115,
+    "share_daily_task": 521989,
+    "claim_daily_task": 521972,
+    "daily_login_reward": 521975,
+    "login_streak_7": 521976,
+    "login_streak_15": 521979,
+    "login_streak_28": 521980,
+    "daily_spend_reward": 521973,
+    "spend_198": 521990,
+    "spend_328": 521991,
+    "spend_648": 521974,
+    "spend_1280": 521981,
+    "spend_1980": 521982,
+    "spend_3280": 521983,
+}
 DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
     "reminder_times": ["10:00", "17:00", "21:00"],
+    "claim_before_minutes": 10,
+    "monthly_summary_time": "12:00",
+    "daily_task_time": "",
+    "daily_login_reward_time": "",
+    "login_streak_reward_time": "",
+    "daily_spend_reward_time": "",
+    "spend_streak_reward_time": "",
     "activity_start": "2026-11-01 00:00",
     "activity_end": "2026-11-30 23:59",
-    "activity_url": "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html",
+    "activity_url": DEFAULT_ACTIVITY_URL,
     "act_id": 31015,
     "flow_team_info": 522109,
     "flow_team_points": 522121,
     "flow_quota": 521971,
+    "activity_flow_map": dict(DEFAULT_FLOW_MAP),
     "card_theme": "light",
+    "web_theme": "auto",
     "private_login_enabled": True,
     "group_login_enabled": True,
 }
 CARD_THEMES = ("light", "dark")
+WEB_THEMES = ("auto", "light", "dark")
 
 MAX_TEAM_MEMBERS = 5
 MAX_BINDINGS = 50
@@ -153,14 +184,41 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     parsed_times = [timeutil.parse_hhmm(item) for item in stripped]
     if any(parsed is None for parsed in parsed_times):
         raise SettingsError("提醒时刻格式应为 HH:MM")
-    if any(parsed <= (0, 10) for parsed in parsed_times if parsed is not None):
-        raise SettingsError("提醒时刻不得设置为 00:10 及之前")
-    valid_times = [ f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed_times)) ]  # type: ignore[misc]
+    try:
+        before_minutes = int(merged.get("claim_before_minutes", 10))
+    except (TypeError, ValueError) as exc:
+        raise SettingsError("自动签到提前分钟数必须是整数") from exc
+    if not 0 <= before_minutes <= 720:
+        raise SettingsError("自动签到提前分钟数必须在 0 到 720 之间")
+    if any(
+        parsed[0] * 60 + parsed[1] <= before_minutes
+        for parsed in parsed_times
+        if parsed is not None
+    ) and before_minutes:
+        raise SettingsError("提醒时刻必须晚于自动签到提前时间")
+    valid_times = [f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed_times))]  # type: ignore[misc]
     if len(valid_times) != len(stripped):
         raise SettingsError("提醒时刻不能重复")
     if len(valid_times) > 24:
         raise SettingsError("提醒时刻最多设置 24 个")
     merged["reminder_times"] = valid_times
+    merged["claim_before_minutes"] = before_minutes
+
+    for key, label in (
+        ("monthly_summary_time", "月末总结时刻"),
+        ("daily_task_time", "每日任务时刻"),
+        ("daily_login_reward_time", "每日登录礼时刻"),
+        ("login_streak_reward_time", "累登礼时刻"),
+        ("daily_spend_reward_time", "每日消费礼时刻"),
+        ("spend_streak_reward_time", "消费累充礼时刻"),
+    ):
+        value = merged.get(key) or ""
+        if not isinstance(value, str):
+            raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
+        parsed = timeutil.parse_hhmm(value) if value else None
+        if value and parsed is None:
+            raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
+        merged[key] = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
         if not isinstance(value, str) or (value and timeutil.parse_datetime(value) is None):
@@ -185,8 +243,24 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         if merged[key] <= 0:
             raise SettingsError(f"{key} 必须是正整数")
 
+    flow_map = merged.get("activity_flow_map")
+    if not isinstance(flow_map, dict):
+        raise SettingsError("活动流程编号必须是对象")
+    normalized_flows = {}
+    for key, default in DEFAULT_FLOW_MAP.items():
+        try:
+            value = int(flow_map.get(key, default))
+        except (TypeError, ValueError) as exc:
+            raise SettingsError(f"活动流程 {key} 必须是整数") from exc
+        if value <= 0:
+            raise SettingsError(f"活动流程 {key} 必须是正整数")
+        normalized_flows[key] = value
+    merged["activity_flow_map"] = normalized_flows
+
     if merged.get("card_theme") not in CARD_THEMES:
         raise SettingsError("群卡片配色只能是 light 或 dark")
+    if merged.get("web_theme") not in WEB_THEMES:
+        raise SettingsError("WebUI 配色只能是 auto、light 或 dark")
     for key in ("private_login_enabled", "group_login_enabled"):
         if type(merged.get(key)) is not bool:
             raise SettingsError(f"{key} 必须是布尔值")
@@ -308,6 +382,12 @@ class Store:
             self.settings = merged
             self._save_settings()
             return copy.deepcopy(merged)
+
+    def clear_activity_url(self) -> None:
+        """Clear the current cycle URL after the month-end reset."""
+        with self._locked():
+            self.settings["activity_url"] = ""
+            self._save_settings()
 
     def is_bound(self, platform_id: str, group_id: str) -> bool:
         with self._locked():

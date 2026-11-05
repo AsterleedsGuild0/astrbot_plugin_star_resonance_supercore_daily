@@ -13,7 +13,8 @@ from astrbot.api import logger
 from . import timeutil
 from .claims import claim_outcome
 from .credentials import (
-    CredentialError, CredentialStore, request_activity, resolve_claim_role, role_from_member,
+    CredentialError, CredentialStore, ROLE_FLOW_IDS, request_activity,
+    resolve_claim_role, role_from_member,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -87,6 +88,31 @@ def _business(payload: object, flow_id: int) -> dict:
         if field in business and not _success(business[field]):
             raise ActivityError("activity")
     return business
+
+
+def _action_message(payload: object) -> str:
+    """Extract the business msg used by reward endpoints without echoing secrets."""
+    if not isinstance(payload, dict):
+        raise ActivityError("format")
+    if type(payload.get("ret")) in (str, int) and str(payload["ret"]) == "7001":
+        raise ActivityError("invalid_credential")
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (ValueError, TypeError):
+            business = None
+    if not isinstance(business, dict):
+        business = payload
+    for value in (business.get("ret"), business.get("errCode")):
+        if type(value) in (str, int) and str(value) == "7001":
+            raise ActivityError("invalid_credential")
+    message = business.get("msg", payload.get("msg", ""))
+    if not isinstance(message, str) or len(message) > 256:
+        raise ActivityError("format")
+    if any(ord(char) < 32 or ord(char) == 127 for char in message):
+        raise ActivityError("format")
+    return message.strip()
 
 
 def _display_text(value: object, headers: dict, *, maximum: int = 512) -> str:
@@ -370,7 +396,7 @@ class ActivityService:
                 record["headers"],
                 flow_id,
                 client=self.client,
-                role=record.get("role") if flow_id in (521971, 522114) else {},
+                role=record.get("role") if flow_id in ROLE_FLOW_IDS else {},
                 nickname=record.get("nickname", ""),
                 avatar=record.get("avatar", ""),
             )
@@ -392,6 +418,78 @@ class ActivityService:
                 except (CredentialError, OSError):
                     raise ActivityError("storage") from None
             raise
+
+    async def run_reward_flows(
+        self, team_id: str, flow_ids: list[int]
+    ) -> list[dict[str, object]]:
+        """Execute configured reward flows once per usable activity member."""
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            if team.get("server_team_id") is None:
+                return []
+            results: list[dict[str, object]] = []
+            for member_id in team.get("activity_order", []):
+                member = team.get("activity_members", {}).get(member_id, {})
+                owner = member.get("uid")
+                record = self.credentials.usable(owner) if owner else None
+                for flow_id in flow_ids:
+                    result: dict[str, object] = {
+                        "team_id": team_id,
+                        "member_id": member_id,
+                        "owner_qq": owner,
+                        "flow_id": flow_id,
+                        "status": "no_credential" if not record else "failed",
+                        "msg": "",
+                    }
+                    if not record:
+                        results.append(result)
+                        continue
+                    try:
+                        if not record.get("role"):
+                            business = await self._query(record, 522109, team_id)
+                            identity = _team_snapshot(business, record)["identity"]
+                            if identity is None:
+                                raise ActivityError("missing_role")
+                            identity["role"] = await self._claim_role(
+                                record, identity["role"], team_id
+                            )
+                            self.credentials.update_identity(
+                                owner, expected_headers=record["headers"], **identity
+                            )
+                            record = self.credentials.usable(owner)
+                        if not record or not record.get("role"):
+                            raise ActivityError("missing_role")
+                        payload = await request_activity(
+                            record["headers"],
+                            flow_id,
+                            client=self.client,
+                            role=record["role"],
+                            nickname=record.get("nickname", ""),
+                            avatar=record.get("avatar", ""),
+                        )
+                        message = _action_message(payload)
+                        result["msg"] = message
+                        result["status"] = "ok" if message else "failed"
+                        self._used(record)
+                    except ActivityError as error:
+                        if error.code == "invalid_credential" and record:
+                            try:
+                                invalidated = self.credentials.mark_invalid(
+                                    record["owner_qq"], expected_headers=record["headers"]
+                                )
+                                if invalidated:
+                                    self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                            except (CredentialError, OSError, TeamError):
+                                result["status"] = "storage"
+                                results.append(result)
+                                continue
+                        result["status"] = error.code
+                    except CredentialError as error:
+                        result["status"] = (
+                            "network" if error.category == "network" else "failed"
+                        )
+                    results.append(result)
+            return results
 
     async def _snapshot(self, record: dict, team_id: str | None = None) -> dict:
         # The two calls share one chosen owner; errors never retry another owner.
