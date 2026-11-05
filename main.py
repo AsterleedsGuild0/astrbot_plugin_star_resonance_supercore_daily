@@ -27,7 +27,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.2"
+PLUGIN_VERSION = "v0.9.3"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -69,11 +69,6 @@ class SupercoreCheckin(Star):
                     self._run_claims,
                 ),
                 ScheduledTask(
-                    "paid_checkin",
-                    lambda now: timeutil.next_fire(now, self._claim_times()),
-                    self._run_paid_checkin,
-                ),
-                ScheduledTask(
                     "daily_baseline",
                     lambda now: timeutil.next_fire(now, ["00:00"]),
                     self._run_baseline,
@@ -82,31 +77,6 @@ class SupercoreCheckin(Star):
                     "monthly_summary",
                     self._next_summary,
                     self._run_monthly_summary,
-                ),
-                ScheduledTask(
-                    "daily_task",
-                    lambda now: self._next_optional_time(now, "daily_task_time"),
-                    lambda: self._run_reward_job("daily_task"),
-                ),
-                ScheduledTask(
-                    "daily_login_reward",
-                    lambda now: self._next_optional_time(now, "daily_login_reward_time"),
-                    lambda: self._run_reward_job("daily_login_reward"),
-                ),
-                ScheduledTask(
-                    "login_streak_reward",
-                    lambda now: self._next_optional_time(now, "login_streak_reward_time"),
-                    lambda: self._run_reward_job("login_streak_reward"),
-                ),
-                ScheduledTask(
-                    "daily_spend_reward",
-                    lambda now: self._next_optional_time(now, "daily_spend_reward_time"),
-                    lambda: self._run_reward_job("daily_spend_reward"),
-                ),
-                ScheduledTask(
-                    "spend_streak_reward",
-                    lambda now: self._next_optional_time(now, "spend_streak_reward_time"),
-                    lambda: self._run_reward_job("spend_streak_reward"),
                 ),
                 ScheduledTask(
                     "month_end_reset",
