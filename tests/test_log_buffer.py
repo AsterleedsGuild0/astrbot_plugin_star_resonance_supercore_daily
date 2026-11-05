@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from core.log_buffer import PluginLogBuffer
+from core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,21 @@ def test_plugin_log_buffer_keeps_only_plugin_records_and_redacts_secrets():
     finally:
         logger.removeHandler(buffer)
         buffer.close()
+
+
+def test_attach_log_buffer_captures_debug_records_and_restores_level():
+    logger = logging.getLogger("test-plugin-log-buffer-debug")
+    previous = logger.level
+    logger.setLevel(logging.INFO)
+    buffer = PluginLogBuffer()
+    try:
+        assert attach_log_buffer(logger, buffer)
+        logger.debug("[超核签到] debug diagnostics")
+        assert buffer.snapshot()[0]["level"] == "DEBUG"
+    finally:
+        detach_log_buffer(logger, buffer)
+        buffer.close()
+        logger.setLevel(previous)
 
 
 def test_management_page_exposes_logs_tab_and_refresh_flow():
