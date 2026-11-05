@@ -2107,7 +2107,6 @@ def test_panel_claim_member_outcomes_auth_and_busy_lock(tmp_path, monkeypatch):
         # 4. 非法任务清单在发出任何请求前返回 400
         for tasks in (
             [],
-            ["daily_task"],
             ["share_daily_task"],
             ["521989"],
             ["522113"],

@@ -1519,13 +1519,92 @@ def test_panel_tasks_abort_remaining_tasks_and_preserve_unknown_checkin_after_70
     asyncio.run(run())
 
 
+def _share_quota(share, gift):
+    return quota(rewards={
+        "522114": {"remain": 0},
+        "521989": {"remain": share},
+        "521972": {"remain": gift},
+    })
+
+
+def test_panel_share_runs_share_before_claim_and_reports_claimed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 521972 reads remain=0 before the share; only a spent 521989 means "already".
+        harness.client.responses.extend([
+            info(), _share_quota(1, 0),
+            envelope({"ret": 0}), envelope({"ret": 0}),
+            _share_quota(0, 0),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
+        )
+        assert results[0]["status"] == "claimed"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows == [522109, 521971, 521989, 521972, 521971]
+
+    asyncio.run(run())
+
+
+def test_panel_share_skips_when_share_and_gift_are_spent(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), _share_quota(0, 0)])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
+        )
+        assert results[0]["status"] == "already"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521989 not in flows and 521972 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_share_rejected_for_non_supercore_does_not_request_gift(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(), _share_quota(1, 0),
+            envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task"]
+        )
+        assert results[0]["status"] == "not_supercore"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521972 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_share_aborts_on_invalid_credential_at_share(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(), _share_quota(1, 0), envelope({"ret": 7001}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"], target_qq=OWNER, tasks=["daily_task", "daily_login_reward"]
+        )
+        assert [row["status"] for row in results] == [
+            "invalid_credential", "invalid_credential"
+        ]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 521972 not in flows and 521975 not in flows
+
+    asyncio.run(run())
+
+
 def test_panel_tasks_reject_unknown_task_without_any_request(harness):
     async def run():
         team = await harness.create()
         harness.client.calls.clear()
         for tasks in (
             [],
-            ["daily_task"],
             ["share_daily_task"],
             ["521989"],
             ["522113"],

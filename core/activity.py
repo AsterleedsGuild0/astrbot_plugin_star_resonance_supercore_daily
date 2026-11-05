@@ -1058,6 +1058,10 @@ class ActivityService:
                         status, quota = await self._panel_daily(
                             record, quota, team_id, send_write
                         )
+                    elif task == "daily_task":
+                        status, quota = await self._panel_share(
+                            record, quota, team_id, flow_ids, send_write
+                        )
                     else:
                         status, quota = await self._panel_rewards(
                             record, quota, team_id, flow_ids, send_write
@@ -1137,6 +1141,40 @@ class ActivityService:
         if _hold_remain(confirmed, 522114) != 0:
             return ("unconfirmed" if status == "claimed" else status), confirmed
         return status, confirmed
+
+    async def _panel_share(
+        self, record: dict, quota: dict, team_id: str, flow_ids: list[int], send_write
+    ) -> tuple[str, dict]:
+        """Share precondition (521989), then the daily task gift (521972).
+
+        521972 reads remain=0 both before the share and after the gift is taken,
+        so only a spent 521989 together with a zero 521972 means "already".
+        A rejected share stops before the gift is requested.
+        """
+        share_flow, claim_flow = flow_ids
+        share_left = _hold_remain(quota, share_flow)
+        claim_left = _hold_remain(quota, claim_flow)
+        if share_left is None or claim_left is None:
+            return "failed", quota
+        if share_left == 0 and claim_left == 0:
+            return "already", quota
+        if share_left > 0:
+            outcome = claim_outcome(await send_write(record, share_flow), flow_id=share_flow)
+            if outcome == "invalid_credential":
+                self._panel_invalidate(record, team_id)
+                raise ActivityError("invalid_credential")
+            if outcome not in {"claimed", "already"}:
+                return outcome, quota
+        outcome = claim_outcome(await send_write(record, claim_flow), flow_id=claim_flow)
+        if outcome == "invalid_credential":
+            self._panel_invalidate(record, team_id)
+            raise ActivityError("invalid_credential")
+        if outcome not in {"claimed", "already"}:
+            return outcome, quota
+        confirmed = await self._query(record, 521971, team_id)
+        if outcome == "claimed" and _hold_remain(confirmed, claim_flow) != 0:
+            return "unconfirmed", confirmed
+        return outcome, confirmed
 
     async def _panel_rewards(
         self,

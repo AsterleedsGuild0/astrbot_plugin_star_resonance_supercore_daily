@@ -7,8 +7,8 @@ import json
 # Panel multi-task catalogue. `keys` are DEFAULT_FLOW_MAP names, so the panel and
 # the scheduled jobs share one mapping. Order here is display order only: the
 # panel executes tasks in the order the administrator selects them.
-# 521989 -> 521972 (share precondition + daily task gift), 522113, and
-# 522116-522120 stay out of PANEL_TASKS.
+# daily_task sends 521989 (share precondition) then 521972 (daily task gift);
+# 522113 and 522116-522120 stay out of PANEL_TASKS.
 PANEL_TASKS = (
     {"id": "daily_checkin", "label": "每日签到", "keys": ("daily_checkin",), "note": "默认"},
     {
@@ -22,6 +22,12 @@ PANEL_TASKS = (
         "label": "每日登录礼",
         "keys": ("daily_login_reward",),
         "note": "超核专属",
+    },
+    {
+        "id": "daily_task",
+        "label": "每日分享礼",
+        "keys": ("share_daily_task", "claim_daily_task"),
+        "note": "超核专属，先分享再领取",
     },
     {
         "id": "login_streak_reward",
