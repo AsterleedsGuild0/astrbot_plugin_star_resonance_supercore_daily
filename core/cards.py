@@ -69,6 +69,11 @@ _PALETTES = {
   --radius: 10px; --font-num: "Nunito"; --num-weight: 800;
 }
 .pattern { display: none; }
+.card.is-all-done {
+  --band: linear-gradient(115deg, #115e3e 0%, #177a52 100%);
+  --band-ink: #ffffff; --band-ink-2: #d8f3e5; --band-num: #ffd97d;
+  --surface-2: #f2faf5; --line: #d6ebe0;
+}
 """,
     "dark": """
 :root {
@@ -83,6 +88,11 @@ _PALETTES = {
   --radius: 4px; --font-num: "Barlow Condensed"; --num-weight: 600;
 }
 .band { border-bottom: 1px solid var(--line); }
+.card.is-all-done {
+  --band: linear-gradient(115deg, #0f241c 0%, #163529 100%);
+  --band-ink: #eef6f0; --band-ink-2: #b8d4c3; --band-num: #7ce0a6;
+  --surface-2: #12241d; --line: rgba(124, 224, 166, 0.2);
+}
 """,
 }
 
@@ -112,6 +122,9 @@ body {
 .today-num { display: block; font-family: var(--font-num), sans-serif; font-weight: var(--num-weight); font-size: 60px; line-height: 0.95; color: var(--band-num); }
 .today-total { font-size: 34px; }
 .today-label { display: block; margin-top: 6px; font-size: 18px; color: var(--band-ink-2); }
+.today-done-mark { display: inline-flex; align-items: center; justify-content: center; width: 54px; height: 54px; border-radius: 50%; background: rgba(255, 255, 255, 0.16); border: 2px solid var(--band-num); color: var(--band-num); }
+.today-done-mark svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.card.is-all-done .section:first-of-type .section-title { color: var(--signed); }
 .section { padding: 24px 28px 0; }
 .section-title { margin-bottom: 12px; font-size: 22px; font-weight: 600; color: var(--ink-2); }
 .roster { list-style: none; display: grid; grid-template-columns: 1fr; }
@@ -265,7 +278,7 @@ def _head(theme: str) -> str:
         + _font_face(family, filename, weight)
         + _PALETTES[theme]
         + _STYLE
-        + '</style></head>\n<body><main class="card">\n<header class="band">'
+        + '</style></head>\n<body><main class="card{% if all_done|default(false) %} is-all-done{% endif %}">\n<header class="band">'
         + f'<svg class="pattern" viewBox="0 0 {CARD_WIDTH} 140" preserveAspectRatio="none">'
         + _guilloche_paths()
         + "</svg>"
@@ -275,8 +288,8 @@ def _head(theme: str) -> str:
 
 _STATUS_BODY = (
     """
-  <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 成行第 {{ day_index|e }} 天</p></div>
-  <div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">今日已签</span></div>
+  <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · {% if all_done|default(false) %}今日全员已签{% else %}成行第 {{ day_index|e }} 天{% endif %}</p></div>
+  {% if all_done|default(false) %}<div class="today is-done"><span class="today-done-mark" aria-label="今日全员已签"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><span class="today-label">今日全员已签</span></div>{% else %}<div class="today"><span class="today-num">{{ done|e }}<span class="today-total">/{{ total|e }}</span></span><span class="today-label">今日已签</span></div>{% endif %}
 </header>
 <section class="section">
   <h2 class="section-title">{{ roster_title|e }}</h2>

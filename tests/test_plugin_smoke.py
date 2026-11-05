@@ -478,8 +478,8 @@ def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkey
     text = "".join(
         component.text for component in context.sent[1][1].chain if isinstance(component, Plain)
     )
-    assert "全员已签到" in text
-    assert "本月已签到 1 人次" in text
+    assert "今天全员已签到，今天不再提醒。" in text
+    assert "人次" not in text
 
     run(plugin._run_reminders())
     assert len(context.sent) == 2
@@ -656,6 +656,8 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     }
     for item in ("每日签到积分", "消费签到积分", "每日登录礼", "累登礼", "每日消费礼", "累充礼", "每日分享礼"):
         assert item in module.CONSENT_TEXT
+    assert "建队或加入小队" in module.CONSENT_TEXT
+    assert "进退小队" not in module.CONSENT_TEXT
     # 管理页面显示的版本必须与 WebUI 读取的 metadata.yaml 一致。
     metadata = (Path(__file__).resolve().parent.parent / "metadata.yaml").read_text(encoding="utf-8")
     assert f"version: {data['version']}" in metadata.splitlines()

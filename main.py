@@ -33,7 +33,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.10"
+PLUGIN_VERSION = "v0.9.11"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -53,7 +53,9 @@ class SupercoreCheckin(Star):
         data_dir = Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
         self.store = Store(data_dir)
         binding.store = self.store
-        self.credentials = CredentialStore(data_dir)
+        self.credentials = CredentialStore(
+            data_dir, on_verified_save=self.store.clear_invalid_owner
+        )
         self.activity = ActivityService(self.store, self.credentials)
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
@@ -404,6 +406,8 @@ class SupercoreCheckin(Star):
         *,
         initiator: str | None = None,
     ) -> None:
+        if self.credentials.usable(owner) is not None:
+            self.store.clear_invalid_owner(owner)
         targets = {owner}
         if initiator:
             targets.add(initiator)
@@ -1723,6 +1727,15 @@ class SupercoreCheckin(Star):
                     current, members, self_id, now_dt, settings
                 )
 
+    @staticmethod
+    def _append_text(chain: list[Any], text: str) -> None:
+        if not text:
+            return
+        if chain and isinstance(chain[-1], Comp.Plain):
+            chain[-1].text += text
+        else:
+            chain.append(Comp.Plain(text))
+
     async def _send_team_reminder(self, team, members, self_id, now_dt, settings) -> None:
         if not self.store.is_bound(team["platform_id"], team["group_id"]):
             return
@@ -1740,7 +1753,20 @@ class SupercoreCheckin(Star):
         baseline, baseline_early = self.store.baseline_for_day(
             team["team_id"], today
         )
-        invalid_owners = list(team.get("pending_invalid_owners") or [])
+        raw_invalid_owners = list(team.get("pending_invalid_owners") or [])
+        recovered_owners = [
+            owner_id
+            for owner_id in raw_invalid_owners
+            if self.credentials.usable(owner_id) is not None
+        ]
+        if recovered_owners:
+            self.store.acknowledge_invalid_owners(team["team_id"], recovered_owners)
+            team = self.store.get_team(team["team_id"]) or team
+        invalid_owners = [
+            owner_id
+            for owner_id in (team.get("pending_invalid_owners") or [])
+            if owner_id not in recovered_owners
+        ]
         present_ids = {str(item.get("user_id")) for item in members or []}
         rows = reminder.member_rows(
             team,
@@ -1784,12 +1810,16 @@ class SupercoreCheckin(Star):
                 settings=settings,
             )
             team = self.store.get_team(team["team_id"]) or team
-        reward_notices = []
+            day = self.store.day_record(team["team_id"], today)
+        reward_notices: list[tuple[str, str, list[str]]] = []
         if team.get("server_team_id") is not None:
+            sent_rewards = day.get("reward_notices_sent") or {}
+            eligible_by_tier: dict[str, list[str]] = {}
             for member_id, mate in team.get("activity_members", {}).items():
                 qq = mate.get("reminder_qq")
                 if (
-                    qq not in present_ids
+                    not qq
+                    or qq not in present_ids
                     or qq not in team["members"]
                     or qq in team.get("opted_out", [])
                 ):
@@ -1803,95 +1833,59 @@ class SupercoreCheckin(Star):
                     or str(state.get("checked_at", ""))[:10] != today
                 ):
                     continue
-                eligible = []
-                if now_dt.day >= 8 and state.get("status") == "pending":
-                    eligible.append("成行礼")
+                if (
+                    now_dt.day >= 8
+                    and state.get("status") == "pending"
+                    and qq not in (sent_rewards.get("gift") or [])
+                ):
+                    q_list = eligible_by_tier.setdefault("gift", [])
+                    if qq not in q_list:
+                        q_list.append(qq)
                 for tier in rewards.TIER_VALUES:
+                    tier_key = str(tier)
                     if (
                         points >= tier
-                        and state.get("rewards", {}).get(str(tier)) == "unclaimed"
+                        and state.get("rewards", {}).get(tier_key) == "unclaimed"
+                        and qq not in (sent_rewards.get(tier_key) or [])
                     ):
-                        eligible.append(f"{tier} 分档礼包")
-                if eligible:
-                    reward_notices.append((qq, eligible))
-        if goal_reached:
+                        q_list = eligible_by_tier.setdefault(tier_key, [])
+                        if qq not in q_list:
+                            q_list.append(qq)
+            tier_defs = [
+                ("gift", "成行礼"),
+                *((str(tier), f"{tier} 分档礼包") for tier in rewards.TIER_VALUES),
+            ]
+            for tier_key, tier_label in tier_defs:
+                qqs = eligible_by_tier.get(tier_key)
+                if qqs:
+                    reward_notices.append((tier_key, tier_label, qqs))
+        all_done = bool(rows) and all(row["done"] for row in rows)
+        if day["all_done_sent"]:
+            if not invalid_owners:
+                return
+            reward_notices = []
+            include_card = False
+        elif goal_reached:
             if not reward_notices:
                 return
-            card_url = await self._render_card(
-                reminder.compose_status_card(
-                    team=team,
-                    now=now_dt,
-                    rows=rows,
-                    points=points,
-                    settings=settings,
-                    notes=[],
-                    baseline_early=baseline_early,
-                    member_labels=self._member_labels(members),
-                )
-            )
-            chain: list[Any] = [
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n已达成本月奖励目标（{goal_points} 分）"
-                )
-            ]
-            for qq, eligible in reward_notices:
-                chain.append(Comp.Plain("\n"))
-                chain.append(Comp.At(qq=qq))
-                chain.append(
-                    Comp.Plain(
-                        " " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"
-                    )
-                )
-            chain.append(Comp.Plain("\n"))
-            if card_url:
-                chain.append(
-                    Comp.Image.fromURL(card_url)
-                    if card_url.startswith("http")
-                    else Comp.Image.fromFileSystem(card_url)
-                )
-            activity_url = (settings.get("activity_url") or "").strip()
-            if activity_url:
-                chain.append(Comp.Plain("\n" + activity_url))
-            if await self._send_chain(team["umo"], chain):
-                self.store.mark_reminder_sent(team["team_id"], today)
-            return
-        all_done = bool(rows) and all(row["done"] for row in rows)
-        if (
-            day["all_done_sent"]
-            and all_done
-            and not invalid_owners
-            and not reward_notices
-        ):
-            return
-        card_url = await self._render_card(
-            reminder.compose_status_card(
-                team=team,
-                now=now_dt,
-                rows=rows,
-                points=points,
-                settings=settings,
-                notes=[],
-                baseline_early=baseline_early,
-                member_labels=self._member_labels(members),
-            )
-        )
-        chain = []
-        if all_done and not day["all_done_sent"]:
+            include_card = True
+        else:
+            include_card = True
+        team_name = team.get("name") or "小队"
+        chain: list[Any] = []
+        if day["all_done_sent"]:
+            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
+        elif goal_reached:
             chain.append(
                 Comp.Plain(
-                    reminder.all_done_text(
-                        team.get("name") or "小队",
-                        self.store.monthly_checkins(team["team_id"]),
-                        len(rows),
-                        verified=team.get("server_team_id") is not None,
-                    )
+                    f"{reminder.REMINDER_MARKER}{team_name}\n已达成本月奖励目标（{goal_points} 分）"
                 )
             )
+        elif all_done:
+            chain.append(Comp.Plain(reminder.all_done_text(team_name)))
         elif pending:
             chain.append(
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n今天尚未签到："
-                )
+                Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}\n今天尚未签到：")
             )
             chain.extend(Comp.At(qq=qq) for qq in pending)
             chain.append(
@@ -1900,14 +1894,14 @@ class SupercoreCheckin(Star):
                 )
             )
         else:
+            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
+        for _, tier_label, qqs in reward_notices:
+            self._append_text(chain, "\n")
+            chain.extend(Comp.At(qq=qq) for qq in qqs)
             chain.append(
-                Comp.Plain(f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}")
+                Comp.Plain(f" {tier_label}已满足条件且尚未领取，请前往活动页领取。")
             )
-        for qq, eligible in reward_notices:
-            chain.append(Comp.Plain("\n"))
-            chain.append(Comp.At(qq=qq))
-            chain.append(Comp.Plain(" " + "、".join(eligible) + "已满足条件且尚未领取，请前往活动页领取。"))
-        if invalid_owners:
+        if invalid_owners and not goal_reached:
             owner_targets: list[str] = []
             for owner_id in invalid_owners:
                 mate = next(
@@ -1931,29 +1925,45 @@ class SupercoreCheckin(Star):
                 if qq and qq not in owner_targets:
                     owner_targets.append(str(qq))
             targets = [qq for qq in owner_targets if qq in present_ids]
-            chain.append(
-                Comp.Plain(
-                    f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}："
-                )
+            self._append_text(
+                chain,
+                f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}：",
             )
             chain.extend(Comp.At(qq=qq) for qq in targets)
-            chain.append(Comp.Plain("\n"))
-        elif chain and isinstance(chain[-1], Comp.Plain) and not chain[-1].text.endswith("\n"):
-            chain.append(Comp.Plain("\n"))
-        if card_url:
-            chain.append(
-                Comp.Image.fromURL(card_url)
-                if card_url.startswith("http")
-                else Comp.Image.fromFileSystem(card_url)
+        if include_card:
+            card_url = await self._render_card(
+                reminder.compose_status_card(
+                    team=team,
+                    now=now_dt,
+                    rows=rows,
+                    points=points,
+                    settings=settings,
+                    notes=[],
+                    baseline_early=baseline_early,
+                    member_labels=self._member_labels(members),
+                )
             )
-        activity_url = (settings.get("activity_url") or "").strip()
-        if activity_url:
-            chain.append(Comp.Plain("\n" + activity_url))
+            self._append_text(chain, "\n")
+            if card_url:
+                chain.append(
+                    Comp.Image.fromURL(card_url)
+                    if card_url.startswith("http")
+                    else Comp.Image.fromFileSystem(card_url)
+                )
+            activity_url = (settings.get("activity_url") or "").strip()
+            if activity_url:
+                chain.append(Comp.Plain("\n" + activity_url))
         if await self._send_chain(team["umo"], chain):
             self.store.mark_reminder_sent(team["team_id"], today)
-            if all_done:
+            if reward_notices:
+                self.store.mark_reward_notices_sent(
+                    team["team_id"],
+                    {tier_key: qqs for tier_key, _, qqs in reward_notices},
+                    today,
+                )
+            if all_done and not goal_reached and not day["all_done_sent"]:
                 self.store.mark_all_done_sent(team["team_id"])
-            if invalid_owners:
+            if invalid_owners and not goal_reached:
                 self.store.acknowledge_invalid_owners(team["team_id"], invalid_owners)
 
     async def _send_tier_congrats(
@@ -1970,6 +1980,7 @@ class SupercoreCheckin(Star):
         settings: dict[str, Any],
     ) -> None:
         unconfirmed: list[str] = []
+        tier_unconfirmed: dict[str, list[str]] = {}
         if team.get("server_team_id") is not None:
             for member_id in team.get("activity_order", []):
                 mate = team.get("activity_members", {}).get(member_id, {})
@@ -1983,13 +1994,19 @@ class SupercoreCheckin(Star):
                     continue
                 state = team.get("gift_states", {}).get(member_id, {})
                 claims = state.get("rewards") or {}
-                if any(claims.get(str(tier)) != "claimed" for tier in crossed_tiers):
-                    if qq not in unconfirmed:
-                        unconfirmed.append(qq)
+                for tier in crossed_tiers:
+                    if claims.get(str(tier)) != "claimed":
+                        t_list = tier_unconfirmed.setdefault(str(tier), [])
+                        if qq not in t_list:
+                            t_list.append(qq)
+                        if qq not in unconfirmed:
+                            unconfirmed.append(qq)
         else:
             for qq in team.get("members", []):
                 if qq in present_ids and qq not in unconfirmed:
                     unconfirmed.append(qq)
+            for tier in crossed_tiers:
+                tier_unconfirmed[str(tier)] = list(unconfirmed)
         card_url = await self._render_card(
             reminder.compose_tier_congrats_card(
                 team=team,
@@ -2010,7 +2027,7 @@ class SupercoreCheckin(Star):
         if unconfirmed:
             chain.append(Comp.Plain("\n请尚未领取该档奖励的队员前往活动页领取："))
             chain.extend(Comp.At(qq=qq) for qq in unconfirmed)
-        chain.append(Comp.Plain("\n"))
+        self._append_text(chain, "\n")
         if card_url:
             chain.append(
                 Comp.Image.fromURL(card_url)
@@ -2022,7 +2039,10 @@ class SupercoreCheckin(Star):
             chain.append(Comp.Plain("\n" + activity_url))
         if await self._send_chain(team["umo"], chain):
             self.store.mark_tier_congrats_sent(team["team_id"], crossed_tiers)
-
+            if tier_unconfirmed:
+                self.store.mark_reward_notices_sent(
+                    team["team_id"], tier_unconfirmed, today
+                )
     async def _run_monthly_summary(self) -> None:
         for team in self.store.teams():
             if (

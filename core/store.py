@@ -914,6 +914,17 @@ class Store:
             ]
             self._replace_team(team_id, team)
 
+    def clear_invalid_owner(self, owner_qq: str) -> None:
+        with self._locked():
+            for team_id, current in list(self.state["teams"].items()):
+                pending = current.get("pending_invalid_owners") or []
+                if owner_qq in pending:
+                    team = copy.deepcopy(current)
+                    team["pending_invalid_owners"] = [
+                        qq for qq in pending if qq != owner_qq
+                    ]
+                    self._replace_team(team_id, team)
+
     def delete_team(self, team_id: str) -> bool:
         with self._locked():
             removed = self.state["teams"].pop(team_id, None) is not None
@@ -1164,6 +1175,24 @@ class Store:
             if team_id not in self.state["teams"]:
                 return
             self._day_bucket(team_id, day)["reminder_sent"] = True
+            self._save_state()
+
+    def mark_reward_notices_sent(
+        self, team_id: str, notices: dict[str, list[str]], day: str | None = None
+    ) -> None:
+        with self._locked():
+            if team_id not in self.state["teams"] or not notices:
+                return
+            bucket = self._day_bucket(team_id, day)
+            sent = bucket.setdefault("reward_notices_sent", {})
+            for tier_key, qqs in notices.items():
+                if not qqs:
+                    continue
+                existing = list(sent.get(str(tier_key)) or [])
+                for qq in qqs:
+                    if qq and str(qq) not in existing:
+                        existing.append(str(qq))
+                sent[str(tier_key)] = existing
             self._save_state()
 
     def member_checkin_days(self, team_id: str) -> dict[str, int]:

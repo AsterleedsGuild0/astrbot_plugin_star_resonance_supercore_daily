@@ -69,7 +69,7 @@ CONSENT_SECTIONS = (
     (
         "泄露会有什么风险",
         "活动凭证不能用于登录 QQ 或读取聊天。若泄露，他人可能在活动中代领奖、抽奖、"
-        "进退小队，查看或修改收货地址及手机号。",
+        "建队或加入小队，查看或修改收货地址及手机号。",
     ),
     (
         "凭证交给谁保管",
@@ -301,10 +301,11 @@ def _atomic_write(path: Path, content: bytes) -> None:
 
 
 class CredentialStore:
-    def __init__(self, data_dir: str | Path) -> None:
+    def __init__(self, data_dir: str | Path, *, on_verified_save=None) -> None:
         self.key_path = Path(data_dir) / "credentials.key"
         self.data_path = Path(data_dir) / "credentials.enc"
         self._records = {}
+        self._on_verified_save = on_verified_save
         try:
             self.key_path.parent.mkdir(parents=True, exist_ok=True)
             if self.key_path.is_symlink() or self.data_path.is_symlink():
@@ -489,6 +490,8 @@ class CredentialStore:
                 del records[existing_owner]
         records[owner_qq] = record
         self._persist(records)
+        if verified and callable(self._on_verified_save):
+            self._on_verified_save(owner_qq)
 
     def update_identity(
         self,

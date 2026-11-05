@@ -564,7 +564,9 @@ def test_gift_notices_follow_current_owner_quota_on_every_normal_reminder(
         await plugin._run_reminders()
         current = plugin.store.get_team(team["team_id"])
         assert current["gift_states"]["11"]["rewards"]["10"] == "unclaimed"
-        assert mentions(module, context.sent[-1][1]) == [OWNER, OWNER]
+        assert mentions(module, context.sent[-1][1]) == (
+            [OWNER, OWNER, OWNER] if day >= 8 else [OWNER, OWNER]
+        )
         notice = texts(module, context.sent[-1][1])
         assert ("成行礼" in notice) is (day >= 8)
         assert "10 分档" in notice and "50 分档" not in notice
@@ -701,11 +703,13 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
         http.daily_done.add(OWNER)
         http.scores = "3,7,2,1"
 
-        for p_on, g_on, expected_prompt in (
-            (True, True, "在本群或私聊 Bot 发送「/超核 登录」"),
-            (False, True, "在本群发送「/超核 登录」"),
-            (True, False, "重新私聊 Bot 发送「超核 登录」"),
-            (False, False, "在管理页面重新录入凭证"),
+        for idx, (p_on, g_on, expected_prompt) in enumerate(
+            (
+                (True, True, "在本群或私聊 Bot 发送「/超核 登录」"),
+                (False, True, "在本群发送「/超核 登录」"),
+                (True, False, "重新私聊 Bot 发送「超核 登录」"),
+                (False, False, "在管理页面重新录入凭证"),
+            )
         ):
             plugin.store.update_settings(
                 {
@@ -728,14 +732,20 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
             assert "未对应或退出提醒的队员不会被 @" not in rendered
             lines = rendered.splitlines()
             assert lines[0] == "【超核签到】示例远帆 的小队"
-            assert lines[1].startswith(f"@{OWNER} 成行礼、10 分档礼包已满足条件且尚未领取")
-            assert lines[2].startswith(
+            if idx == 0:
+                assert lines[1] == f"@{OWNER} 成行礼已满足条件且尚未领取，请前往活动页领取。"
+                assert lines[2] == f"@{OWNER} 10 分档礼包已满足条件且尚未领取，请前往活动页领取。"
+                invalid_line = lines[3]
+                assert lines[4] == "[CARD]"
+                assert lines[5] == LINK
+            else:
+                invalid_line = lines[1]
+                assert lines[2] == "[CARD]"
+                assert lines[3] == LINK
+            assert invalid_line.startswith(
                 f"活动凭证已失效，请凭证所有者{expected_prompt}："
             )
-            assert f"@{CAPTAIN}" in lines[2] and f"@{OWNER}" not in lines[2]
-            assert lines[3] == "[CARD]"
-            assert lines[4] == LINK
-
+            assert f"@{CAPTAIN}" in invalid_line and f"@{OWNER}" not in invalid_line
     asyncio.run(scenario())
 
 @pytest.mark.parametrize("unknown", [False, True])
@@ -767,7 +777,9 @@ def test_explicit_confirmation_refreshes_without_forcing_done(
     asyncio.run(scenario())
 
 
-def test_all_done_does_not_suppress_still_eligible_rewards(tmp_path, monkeypatch):
+def test_all_done_suppresses_subsequent_reminders_except_new_invalid_credential(
+    tmp_path, monkeypatch
+):
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=9)
     http.only_owner = True
     http.scores = "13"
@@ -777,17 +789,27 @@ def test_all_done_does_not_suppress_still_eligible_rewards(tmp_path, monkeypatch
         team = await create(plugin)
         await plugin._run_reminders()
         assert plugin.store.day_record(team["team_id"])["all_done_sent"]
+        first_text = texts(module, context.sent[-1][1])
+        assert "今天全员已签到，今天不再提醒。" in first_text
+        assert "人次" not in first_text
         sent = len(context.sent)
+        # 全员已签后，即使仍有未领取奖励，当天后续时刻也不再发送
+        await plugin._run_reminders()
+        assert len(context.sent) == sent
+        # 唯一例外：当天出现新的凭证失效时，只发一条失效提示，不附卡片
+        plugin.credentials.mark_invalid(OWNER)
+        plugin.store.mark_credential_invalid(team["team_id"], OWNER)
         await plugin._run_reminders()
         assert len(context.sent) == sent + 1
-        assert mentions(module, context.sent[-1][1]) == [OWNER]
-        http.claimed.add(OWNER)
-        await plugin._run_reminders()
-        assert len(context.sent) == sent + 1
-        assert (
-            plugin.store.get_team(team["team_id"])["gift_states"]["11"]["status"]
-            == "claimed"
+        invalid_chain = context.sent[-1][1]
+        assert "活动凭证已失效" in texts(module, invalid_chain)
+        assert mentions(module, invalid_chain) == [OWNER]
+        assert not any(
+            isinstance(item, module.Comp.Image) for item in invalid_chain.chain
         )
+        # 失效提示发出后，后续时刻继续静默
+        await plugin._run_reminders()
+        assert len(context.sent) == sent + 1
 
     asyncio.run(scenario())
 
@@ -856,7 +878,7 @@ def test_reward_thresholds_require_known_personal_unclaimed_quota(
             assert context.sent == []
         else:
             message = context.sent[-1][1]
-            assert mentions(module, message) == ([OWNER] if expected else [])
+            assert mentions(module, message) == [OWNER] * len(expected)
             text = texts(module, message)
             for tier in (10, 50, 100, 200, 300):
                 assert (f"{tier} 分档礼包" in text) is (tier in expected)
@@ -1141,7 +1163,7 @@ def test_issue12_reward_goal_controls_reminders_and_unclaimed_notices(
         await plugin._run_reminders()
         assert len(context.sent) == 1
         msg = context.sent[-1][1]
-        assert mentions(module, msg) == [OWNER]
+        assert mentions(module, msg) == [OWNER, OWNER]
         assert "尚未签到" not in texts(module, msg)
         assert "50 分档礼包" in texts(module, msg)
 
@@ -2340,5 +2362,185 @@ def test_panel_claim_member_messages_error_isolation_and_refresh_scope(
         assert [flow for flow, who in http.calls if flow == 521971 and who == OWNER] == [
             521971, 521971
         ]
+
+    asyncio.run(scenario())
+
+
+def test_issue22_recovered_credential_clears_and_skips_invalid_notice(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=5)
+
+    async def scenario():
+        team = await create(plugin)
+        team_id = team["team_id"]
+        save(plugin, CAPTAIN)
+
+        # 1) 凭证失效 -> mark_credential_invalid 记录到 pending_invalid_owners；
+        #    随后重新扫码或管理页录入通过核对保存新凭证 -> 立即从所有小队的待通知失效列表中移除，下一条提醒不再误报失效
+        http.fail = 7001
+        await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
+        assert plugin.credentials.usable(OWNER) is None
+        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == [OWNER]
+
+        http.fail = None
+        save(plugin, OWNER)
+        assert plugin.credentials.usable(OWNER) is not None
+        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
+
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        assert "活动凭证已失效" not in texts(module, context.sent[-1][1])
+
+        # 2) 发提醒前复核：若列表中残留的 owner 当前已有可用凭证，跳过其失效提示并从列表中移除；
+        #    确实失效的 CAPTAIN 仍正常发出失效提示并从列表中移除
+        plugin.credentials.mark_invalid(CAPTAIN)
+        plugin.store.mark_credential_invalid(team_id, OWNER)
+        plugin.store.mark_credential_invalid(team_id, CAPTAIN)
+        assert sorted(plugin.store.get_team(team_id)["pending_invalid_owners"]) == sorted(
+            [OWNER, CAPTAIN]
+        )
+        context.sent.clear()
+        await plugin._run_reminders()
+        msg = context.sent[-1][1]
+        assert "活动凭证已失效" in texts(module, msg)
+        assert CAPTAIN in mentions(module, msg)
+        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
+
+        # 仅残留有可用凭证的 OWNER 时，不发失效提示，同时清除列表
+        plugin.store.mark_credential_invalid(team_id, OWNER)
+        context.sent.clear()
+        await plugin._run_reminders()
+        msg2 = context.sent[-1][1]
+        assert "活动凭证已失效" not in texts(module, msg2)
+        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
+
+    asyncio.run(scenario())
+
+
+def test_issue22_multiline_merged_tier_mentions_and_congrats_deduplication(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        http.scores = "20,20,10,5"  # total 55 -> reaches 10 & 50
+        http.reward_remains = {"522116": 1, "522117": 1}
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        plugin.store.record_daily_baseline(
+            team["team_id"],
+            {"11": 20, "22": 20, "33": 10, "44": 5},
+            total_points=55,
+            at=datetime(2026, 11, 9, 0, 0, tzinfo=TZ),
+        )
+        # OWNER(11) 已签，成行礼已领，10/50 分档未领；
+        # CAPTAIN(22) 已签，成行礼未领，10 分档未领、50 分档已领；
+        # CROSS(33)、WX(44) 未签（积分推算 Δ=0）；
+        # GAME_OTHER(33 的 uid) 凭证失效
+        http.daily_done.update({OWNER, CAPTAIN})
+        orig_post = http.post
+
+        def custom_post(url, **kwargs):
+            resp = orig_post(url, **kwargs)
+            if not url.endswith("/GetRecentRoleList") and int(kwargs["json"]["flow_id"]) == 521971:
+                who = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
+                data = json.loads(resp.payload["data"])
+                if who == OWNER:
+                    data["holdList"]["522113"]["remain"] = 0
+                    data["holdList"]["522116"]["remain"] = 1
+                    data["holdList"]["522117"]["remain"] = 1
+                elif who == CAPTAIN:
+                    data["holdList"]["522113"]["remain"] = 1
+                    data["holdList"]["522116"]["remain"] = 1
+                    data["holdList"]["522117"]["remain"] = 0
+                resp.payload["data"] = json.dumps(data)
+            return resp
+
+        http.post = custom_post
+        plugin.store.mark_credential_invalid(team["team_id"], GAME_OTHER)
+
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        chain = context.sent[-1][1]
+        # 验证没有任何纯空白 Plain("\n") 段（避免被 AstrBot aiocqhttp 过滤掉换行）
+        for idx, seg in enumerate(chain.chain):
+            if isinstance(seg, module.Comp.Plain):
+                next_is_image = (
+                    idx + 1 < len(chain.chain)
+                    and isinstance(chain.chain[idx + 1], module.Comp.Image)
+                )
+                if not next_is_image:
+                    assert seg.text.strip()
+
+        rendered = "".join(
+            item.text
+            if isinstance(item, module.Comp.Plain)
+            else f"@{item.qq}"
+            if isinstance(item, module.Comp.At)
+            else "[CARD]"
+            for item in chain.chain
+        )
+        lines = rendered.splitlines()
+        assert lines == [
+            "【超核签到】示例远帆 的小队",
+            f"今天尚未签到：@{CROSS}@{WX}",
+            "完成后发送 /超核 已签 刷新状态。",
+            f"@{CAPTAIN} 成行礼已满足条件且尚未领取，请前往活动页领取。",
+            f"@{OWNER}@{CAPTAIN} 10 分档礼包已满足条件且尚未领取，请前往活动页领取。",
+            f"@{OWNER} 50 分档礼包已满足条件且尚未领取，请前往活动页领取。",
+            f"活动凭证已失效，请凭证所有者在本群或私聊 Bot 发送「/超核 登录」：@{CROSS}",
+            "[CARD]",
+            LINK,
+        ]
+
+        # 同一天下一提醒时刻：已提醒过的档位（成行礼、10 分、50 分）不再重复 @
+        context.sent.clear()
+        t2 = datetime(2026, 11, 9, 17, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t2)
+        plugin.store._clock = lambda: t2
+        plugin.activity.clock = lambda: t2
+        await plugin._run_reminders()
+        rendered2 = "".join(
+            item.text
+            if isinstance(item, module.Comp.Plain)
+            else f"@{item.qq}"
+            if isinstance(item, module.Comp.At)
+            else "[CARD]"
+            for item in context.sent[-1][1].chain
+        )
+        assert rendered2.splitlines() == [
+            "【超核签到】示例远帆 的小队",
+            f"今天尚未签到：@{CROSS}@{WX}",
+            "完成后发送 /超核 已签 刷新状态。",
+            "[CARD]",
+            LINK,
+        ]
+
+        # 跨过新档位（100 分档，目标设为 200 分）时：
+        # 档位恭喜消息 @ 了 100 分档未领取成员，同一时刻后面的常规提醒不再重复 @ 100 分档；两条消息仍分别发送
+        plugin.store.set_goal(team["team_id"], 200)
+        http.scores = "40,40,15,10"  # total 105 -> crosses 100
+        http.reward_remains["522118"] = 1
+        context.sent.clear()
+        t3 = datetime(2026, 11, 9, 21, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t3)
+        plugin.store._clock = lambda: t3
+        plugin.activity.clock = lambda: t3
+        await plugin._run_reminders()
+        assert len(context.sent) == 2
+        congrats_text = texts(module, context.sent[0][1])
+        regular_text = texts(module, context.sent[1][1])
+        assert "恭喜 示例远帆 的小队 达成 100 分档" in congrats_text
+        assert OWNER in mentions(module, context.sent[0][1])
+        assert CAPTAIN in mentions(module, context.sent[0][1])
+        assert "100 分档礼包" not in regular_text
 
     asyncio.run(scenario())

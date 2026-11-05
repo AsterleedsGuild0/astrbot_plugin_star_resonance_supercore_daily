@@ -374,3 +374,34 @@ def test_build_reward_claimers_order_thresholds_and_invalid_credential_persisten
     assert [(c["member_id"], c["state"]) for c in gift_unopened] == [
         ("captain", "claimed"),
     ]
+
+
+def test_issue22_status_card_all_done_style_light_and_dark():
+    roster = server_team()
+    roster["gift_states"]["captain"]["checkin"] = "done"
+    roster["gift_states"]["guest"] = {
+        "checkin": "done",
+        "checked_at": "2026-11-08T09:00:00+08:00",
+    }
+    roster["gift_states"]["opted"] = {
+        "checkin": "done",
+        "checked_at": "2026-11-08T09:00:00+08:00",
+    }
+    rows = reminder.member_rows(roster, {}, today="2026-11-08")
+    assert all(row["done"] for row in rows)
+    for theme in ("light", "dark"):
+        template, data = status_card(
+            team=roster,
+            rows=rows,
+            points=51,
+            settings={**WINDOW, "card_theme": theme},
+        )
+        assert data["all_done"] is True
+        assert data["roster_title"] == "今日全员已签"
+        html = render(template, data)
+        assert 'class="card is-all-done"' in html
+        assert "今日全员已签" in html
+        assert 'class="today-done-mark"' in html
+        assert 'class="today-num"' not in html
+        assert 'class="points-value">51</span>' in html
+        assert 'class="milestones"' in html

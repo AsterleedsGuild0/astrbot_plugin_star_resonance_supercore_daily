@@ -373,14 +373,15 @@ def compose_status_card(
         reachable = max(tiers_reached(projected), default=0)
         if reachable > max(tiers_reached(points), default=0):
             projection += f"，可达 {reachable} 分档"
-    if team.get("server_team_id"):
-        roster_title = "今日签到"
-    elif not rows:
+    all_done = bool(rows) and all(bool(row.get("done")) for row in rows)
+    if all_done:
+        roster_title = "今日全员已签"
+    elif team.get("server_team_id") or not rows:
         roster_title = "今日签到"
     elif pending:
         roster_title = f"今天还差 {pending} 人"
     else:
-        roster_title = "今天全员已签"
+        roster_title = "今日签到"
     tiers = tier_tiles(points)
     gifts = gift_tiles()
     if team.get("server_team_id"):
@@ -402,6 +403,7 @@ def compose_status_card(
         "roster_title": roster_title,
         "done": sum(bool(row.get("done")) for row in rows),
         "total": len(rows),
+        "all_done": all_done,
         "server_mode": bool(team.get("server_team_id")),
         "points": points,
         "goal_points": goal_points,
@@ -534,7 +536,6 @@ def compose_monthly_summary_card(
 
 
 def all_done_text(
-    team_name: str, total: int, member_count: int, *, verified: bool = False
+    team_name: str, total: int = 0, member_count: int = 0, *, verified: bool = False
 ) -> str:
-    basis = "已核实签到" if verified else "已签到"
-    return f"{REMINDER_MARKER}{team_name}\n今天全员已签到，本月{basis} {total} 人次（共 {member_count} 人）"
+    return f"{REMINDER_MARKER}{team_name}\n今天全员已签到，今天不再提醒。"

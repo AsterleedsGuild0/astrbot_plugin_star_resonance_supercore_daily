@@ -303,6 +303,7 @@ class ActivityService:
         self.store = store
         self.credentials = credentials
         self.client = client
+        self.credentials._on_verified_save = self.store.clear_invalid_owner
         self.clock = clock
         self._sleep = sleep
         self._locks: dict[str, asyncio.Lock] = {}
