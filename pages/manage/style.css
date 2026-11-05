@@ -567,14 +567,19 @@ h1 {
 }
 
 .group + .group {
-  margin-top: 40px;
+  margin-top: 28px;
 }
 
+/* 群头部做成卡片：折叠按钮和统计都在卡内，收起后仍是一张完整卡片。 */
 .group-head {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 14px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
 .group-head .avatar {
@@ -597,12 +602,123 @@ h1 {
   font-size: 12px;
 }
 
+.group-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.group-stat.is-done {
+  color: var(--signed);
+}
+
 .group-empty {
   padding: 20px;
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
   color: var(--ink-3);
   font-size: 13px;
+}
+
+/* ------------------------------------------------------------------ 折叠 */
+
+.teams-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 6px;
+}
+
+.teams-bar .summary {
+  margin-bottom: 0;
+}
+
+.collapse-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.collapse-hint {
+  margin-bottom: 20px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 160ms ease-out, color 160ms ease-out;
+}
+
+.collapse-toggle:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.collapse-chevron {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 160ms ease-out;
+}
+
+.collapse-toggle[aria-expanded="false"] .collapse-chevron {
+  transform: rotate(-90deg);
+}
+
+.team-head-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* 折叠后卡片之间不再靠内部间距分隔，收紧相邻卡片的间距。 */
+.group.is-collapsed + .group {
+  margin-top: 18px;
+}
+
+.team.is-collapsed + .team {
+  margin-top: 10px;
+}
+
+/* 收起的小队只留标题行，上下内边距对称，避免文字和按钮偏向一侧。 */
+.team.is-collapsed .team-head {
+  padding-block: 18px;
+}
+
+/* 群卡片内的内容缩进一层，配合头部卡片形成“群 → 小队”的层级。 */
+.group-collapse {
+  margin-top: 10px;
+  padding-left: 18px;
+  border-left: 2px solid var(--line-neutral);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapse-chevron {
+    transition: none;
+  }
 }
 
 .team {
@@ -621,7 +737,7 @@ h1 {
 
 .team-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding: 20px 24px 0;
@@ -1566,12 +1682,11 @@ h1 {
 }
 
 .group + .group {
-  margin-top: 34px;
+  margin-top: 26px;
 }
 
 .group-head {
   gap: 11px;
-  margin-bottom: 12px;
 }
 
 .group-meta {
@@ -1923,6 +2038,21 @@ h1 {
   .team-head,
   .team-foot {
     flex-wrap: wrap;
+  }
+
+  /* 窄屏放不下“群名 + 统计 + 折叠按钮”一行，让统计换到下一行。 */
+  .group-head {
+    flex-wrap: wrap;
+  }
+
+  .group-stats {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  /* 缩进在窄屏会挤掉正文宽度，改为只保留左侧细线。 */
+  .group-collapse {
+    padding-left: 10px;
   }
 
   .picker-groups-head {
