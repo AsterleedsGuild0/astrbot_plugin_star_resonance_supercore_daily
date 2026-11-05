@@ -1,6 +1,6 @@
 [project]
 name = "astrbot-plugin-star-resonance-supercore-checkin"
-version = "0.9.11"
+version = "0.9.12"
 description = "星痕共鸣超核小队签到提醒与状态卡片"
 authors = [{ name = "AsterleedsGuild0" }]
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ only-include = [
     "metadata.yaml",
     "_conf_schema.json",
     "requirements.txt",
+    "logo.png",
     "core",
     "pages",
 ]

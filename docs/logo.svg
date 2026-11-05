@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <!-- 晴空蓝主色渐变，沿用群卡片 .band (#1441a3 -> #1a55c8 -> #2a6de0) -->
+    <linearGradient id="sky-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1441a3"/>
+      <stop offset="55%" stop-color="#1a55c8"/>
+      <stop offset="100%" stop-color="#2567db"/>
+    </linearGradient>
+    <radialGradient id="core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd774" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffd774" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold-core" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe599"/>
+      <stop offset="100%" stop-color="#ffd05b"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8bb4ff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#dfe9ff" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角底座，适配浅色 (#ffffff) 与深色 (#282833) 插件卡片背景 -->
+  <rect x="0" y="0" width="256" height="256" rx="52" fill="url(#sky-bg)"/>
+  <rect x="3" y="3" width="250" height="250" rx="49" fill="none" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- 中心微光 -->
+  <circle cx="128" cy="128" r="88" fill="url(#core-glow)"/>
+
+  <!-- 管理页与群卡片同源的六边形徽标 (原 viewBox 0 0 48 48，居中放大 4.4 倍至 256×256) -->
+  <g transform="translate(22.4 22.4) scale(4.4)">
+    <!-- 外层六边形 -->
+    <path
+      d="M24 3 42 13.5v21L24 45 6 34.5v-21Z"
+      fill="rgba(255, 255, 255, 0.06)"
+      stroke="#ffffff"
+      stroke-width="2.4"
+      stroke-linejoin="round"
+    />
+    <!-- 中层六边形 -->
+    <path
+      d="M24 11 35 17.5v13L24 37 13 30.5v-13Z"
+      fill="rgba(20, 65, 163, 0.36)"
+      stroke="#dfe9ff"
+      stroke-width="2.1"
+      stroke-linejoin="round"
+    />
+    <!-- 核心六边形（晴空主题暖金 #ffd774） -->
+    <path
+      d="M24 18.2 29.2 21.2v5.8L24 30l-5.2-3v-5.8Z"
+      fill="url(#gold-core)"
+    />
+  </g>
+</svg>

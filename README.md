@@ -140,6 +140,6 @@ python3 -m pytest -q
 
 测试不依赖运行中的 AstrBot：最小桩模拟 OneBot、事件和 Dashboard，HTTP fixture 覆盖扫码全链路、失败分级、三方身份核对、同意门禁、管理页面录入和加密脱敏。登录测试在取出说明回复后立即关闭处理器，验证框架不继续消费生成器时仍能接受“同意”；同时覆盖卡片渲染期间不接受同意、取消后不补发说明。测试身份与凭证均为虚构数据。
 
-本地准备环境可运行 `uv venv .venv` 和 `uv pip install --python .venv/bin/python -e '.[dev]'`；随后使用 `.venv/bin/python -m pytest -q`。打包命令为 `.venv/bin/python scripts/package_plugin.py`，产物位于忽略的 `dist/`。
+本地准备环境可运行 `uv venv .venv` 和 `uv pip install --python .venv/bin/python -e '.[dev]'`；随后使用 `.venv/bin/python -m pytest -q`。打包命令为 `.venv/bin/python scripts/package_plugin.py`，产物位于忽略的 `dist/`。插件图标 `logo.png`（256×256）位于仓库根目录并随打包归档分发，矢量源文件保存在 `docs/logo.svg`（不打入部署包）。
 
 官方奖品素材保存在 `pages/manage/rewards/`；原图 URL、SHA-256 与裁切坐标记录于 `core/rewards.py`。活动换期时需要重新核对接口编号、奖品与美术；本版本请求固定在活动 31015 的三个查询流程（522109 / 522121 / 521971）、知情同意范围内的自动或面板代领流程（每日签到积分 522114、消费签到积分 522115，以及超核专属的每日登录礼 521975、每日分享礼 521989→521972（仅面板手动）、累登礼 521976/521979/521980、每日消费礼 521973、累充礼 521990/521991/521974/521981/521982/521983，白名单见 `core/credentials.py` 的 `ACTIVITY_FLOW_IDS`），以及仅用于核对本人角色的 `RoleSrv/GetRecentRoleList`，不会根据设置调用任意流程。2026-11-04 经授权完成真实领取验收：校正游戏 app ID 后领取成功，资格剩余次数由 1 变为 0，本人积分增加 1；群聊再次发送签到确认提示今日已领取。

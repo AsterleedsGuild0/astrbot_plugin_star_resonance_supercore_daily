@@ -1068,3 +1068,49 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     assert "&超核 登录" in priv_text
     assert "&超核 删除凭证" in priv_text
     assert "&超核 签到" not in priv_text
+
+
+def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
+    import tomllib
+    import zipfile
+    import yaml
+    from PIL import Image
+    from scripts import package_plugin
+
+    root = Path(__file__).resolve().parent.parent
+    logo_path = root / "logo.png"
+    svg_path = root / "docs" / "logo.svg"
+    assert logo_path.is_file()
+    assert svg_path.is_file()
+    with Image.open(logo_path) as img:
+        assert img.format == "PNG"
+        assert img.size == (256, 256)
+
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    only_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["only-include"]
+    assert "logo.png" in only_include
+    assert "logo.png" in package_plugin.REQUIRED_ROOT_FILES
+    assert "logo.png" in package_plugin.iter_package_files()
+    assert "docs/logo.svg" not in package_plugin.iter_package_files()
+
+    archive_path = package_plugin.build_archive(tmp_path / "plugin.zip")
+    plugin_name = package_plugin.read_plugin_name()
+    with zipfile.ZipFile(archive_path) as zf:
+        names = set(zf.namelist())
+        assert f"{plugin_name}/logo.png" in names
+        assert not any(name.endswith("logo.svg") for name in names)
+        with zf.open(f"{plugin_name}/logo.png") as logo_in_zip:
+            with Image.open(logo_in_zip) as zipped_img:
+                assert zipped_img.format == "PNG"
+                assert zipped_img.size == (256, 256)
+
+    module, _, _ = load_plugin(tmp_path / "data")
+    meta = yaml.safe_load((root / "metadata.yaml").read_text(encoding="utf-8"))
+    uv_lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    lock_pkg = next(
+        pkg for pkg in uv_lock["package"]
+        if pkg["name"] == pyproject["project"]["name"]
+    )
+    assert meta["version"] == module.PLUGIN_VERSION
+    assert meta["version"] == f"v{pyproject['project']['version']}"
+    assert lock_pkg["version"] == pyproject["project"]["version"]

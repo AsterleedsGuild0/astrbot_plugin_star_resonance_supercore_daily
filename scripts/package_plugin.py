@@ -18,19 +18,24 @@ except ImportError as exc:
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "dist"
 
-# 需要打入 zip 的根级文件
-PACKAGE_ROOT_FILES = [
+# 必须打入 zip 的根级文件（缺失时报错）
+REQUIRED_ROOT_FILES = [
     "__init__.py",
     "main.py",
     "metadata.yaml",
     "_conf_schema.json",
     "requirements.txt",
     "README.md",
-    "CHANGELOG.md",
-    "LICENSE",
     "logo.png",
 ]
 
+# 可选打入 zip 的根级文件（存在时打入）
+OPTIONAL_ROOT_FILES = [
+    "CHANGELOG.md",
+    "LICENSE",
+]
+
+PACKAGE_ROOT_FILES = REQUIRED_ROOT_FILES + OPTIONAL_ROOT_FILES
 # 需要递归打入的 Python 子目录
 PACKAGE_PYTHON_DIRS = ["core"]
 
@@ -40,7 +45,14 @@ PACKAGE_RESOURCE_DIRS = ["pages"]
 
 def iter_package_files() -> list[str]:
     """收集所有要打包的文件路径（相对于 ROOT）。"""
-    files = [f for f in PACKAGE_ROOT_FILES if (ROOT / f).is_file()]
+    missing_required = [f for f in REQUIRED_ROOT_FILES if not (ROOT / f).is_file()]
+    if missing_required:
+        raise FileNotFoundError(
+            f"Missing required root file(s): {', '.join(missing_required)}"
+        )
+    files = list(REQUIRED_ROOT_FILES) + [
+        f for f in OPTIONAL_ROOT_FILES if (ROOT / f).is_file()
+    ]
     for relative_dir in PACKAGE_PYTHON_DIRS:
         package_dir = ROOT / relative_dir
         if not package_dir.is_dir():
