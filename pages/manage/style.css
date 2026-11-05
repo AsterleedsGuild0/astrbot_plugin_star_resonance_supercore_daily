@@ -2857,7 +2857,8 @@ h1 {
 
 .log-row {
   position: relative;
-  display: block;
+  display: flex;
+  min-width: 0;
   padding: 11px 14px 12px 18px;
   border: 1px solid var(--line-neutral);
   border-radius: var(--radius);
@@ -2885,8 +2886,8 @@ h1 {
 .log-row-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px 10px;
+  width: 100%;
   min-width: 0;
 }
 
@@ -2939,7 +2940,7 @@ h1 {
 .log-message {
   display: block;
   min-width: 0;
-  margin-top: 8px;
+  flex: 1 1 auto;
   overflow: hidden;
   color: var(--ink-2);
   font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;

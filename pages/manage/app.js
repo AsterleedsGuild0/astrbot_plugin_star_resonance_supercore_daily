@@ -21,7 +21,7 @@ const state = {
   mapping: null,
   times: [],
   activeTab: "teams",
-  logs: {items: [], loading: false, error: "", query: "", autoRefresh: false, timer: null},
+  logs: {items: [], loading: false, error: "", query: "", autoRefresh: true, timer: null},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -239,8 +239,8 @@ function renderLogs() {
         <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
         <span class="log-level-chip">${esc(row.level)}</span>
         <span class="log-source">超核签到</span>
+        <code class="log-message" title="${esc(row.message)}">${esc(row.message)}</code>
       </div>
-      <code class="log-message" title="${esc(row.message)}">${esc(row.message)}</code>
     </article>`).join("");
 }
 
