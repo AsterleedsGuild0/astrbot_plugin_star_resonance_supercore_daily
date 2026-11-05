@@ -332,37 +332,55 @@ def consume(async_gen):
     return run(_collect())
 
 
-def test_enable_requires_group_admin(tmp_path):
+def test_enable_and_disable_require_bot_admin(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
-    event = FakeEvent(admin=False, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
-    results = consume(plugin.cmd_enable(event))
-    assert results[0].payload[0] == "plain"
-    assert "需要群主" in results[0].payload[1]
-    assert plugin.store.is_group_enabled(event.unified_msg_origin) is False
+    group = types.SimpleNamespace(group_owner="999", group_admins=["998"])
+    for sender in ("1001", "998", "999"):
+        event = FakeEvent(sender=sender, admin=False, group=group)
+        en_res = consume(plugin.cmd_enable(event))
+        assert en_res[0].payload == ("plain", "需要 Bot 管理员")
+        dis_res = consume(plugin.cmd_disable(event))
+        assert dis_res[0].payload == ("plain", "需要 Bot 管理员")
+        assert plugin.store.is_bound("aiocqhttp", "123456") is True
 
-    admin_event = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
-    consume(plugin.cmd_enable(admin_event))
-    assert plugin.store.is_group_enabled(admin_event.unified_msg_origin) is True
+    admin_event = FakeEvent(admin=True, group=group)
+    already = consume(plugin.cmd_enable(admin_event))
+    assert already[0].payload == ("plain", "本群已开启")
+
+    disabled = consume(plugin.cmd_disable(admin_event))
+    assert "已关闭本群超核功能" in disabled[0].payload[1]
+    assert plugin.store.is_bound("aiocqhttp", "123456") is False
+
+    enabled = consume(plugin.cmd_enable(admin_event))
+    assert "已开启本群超核功能" in enabled[0].payload[1]
+    assert plugin.store.is_bound("aiocqhttp", "123456") is True
 
 
-def test_bot_admin_can_bind_unbound_group_and_group_admin_cannot(tmp_path):
+def test_bot_admin_can_bind_unbound_group_and_non_bot_admin_neither_wakes_nor_logs(
+    tmp_path, caplog
+):
+    import importlib
+
     module, plugin, _ = load_plugin(tmp_path)
-    group = types.SimpleNamespace(group_owner="999", group_admins=[])
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+    group = types.SimpleNamespace(group_owner="999", group_admins=["998"])
+    caplog.set_level(module.logger.info.__self__.level if hasattr(module.logger.info, "__self__") else 20)
 
-    group_admin = FakeEvent(
-        group_id="654321", group=group, admin=False, sender="999", text="超核 开启"
-    )
-    assert consume(plugin.cmd_enable(group_admin)) == []
+    for sender in ("999", "998", "1001"):
+        ev = FakeEvent(
+            group_id="654321", group=group, admin=False, sender=sender, text="超核 开启"
+        )
+        assert binding.BoundGroupFilter(False).filter(ev, {}) is False
+        assert consume(plugin.cmd_enable(ev)) == []
     assert not plugin.store.is_bound("aiocqhttp", "654321")
 
     bot_admin = FakeEvent(
         group_id="654321", group=group, admin=True, text="超核 开启"
     )
+    assert binding.BoundGroupFilter(False).filter(bot_admin, {}) is True
     result = consume(plugin.cmd_enable(bot_admin))
-    assert "已启用本群超核功能" in result[0].payload[1]
+    assert "已开启本群超核功能" in result[0].payload[1]
     assert plugin.store.is_bound("aiocqhttp", "654321")
-    assert plugin.store.is_group_enabled("aiocqhttp:GroupMessage:654321")
-
 
 def test_bot_admin_binding_respects_limit(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
@@ -560,8 +578,6 @@ def test_bound_group_filter(tmp_path, group_id, accepted):
     import inspect
 
     module, plugin, _ = load_plugin(tmp_path)
-    if group_id == "123456":
-        plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
     binding = importlib.import_module(module.__package__ + ".core.binding")
     event = FakeEvent(group_id=group_id)
     result = binding.BoundGroupFilter(False).filter(event, {})
@@ -570,7 +586,7 @@ def test_bound_group_filter(tmp_path, group_id, accepted):
     assert result is accepted
 
 
-def test_bound_disabled_group_sends_nothing(tmp_path, monkeypatch):
+def test_unbound_group_sends_nothing(tmp_path, monkeypatch):
     module, plugin, context = load_plugin(tmp_path)
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
     make_team(plugin, points=100)
@@ -578,7 +594,6 @@ def test_bound_disabled_group_sends_nothing(tmp_path, monkeypatch):
     run(plugin._run_reminders())
     run(plugin._run_monthly_summary())
     assert context.sent == []
-
 def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
@@ -638,14 +653,13 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     }
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
-        "platform_id": "aiocqhttp", "group_id": "123456", "enabled": True, "team_count": 1,
+        "platform_id": "aiocqhttp", "group_id": "123456", "team_count": 1,
         "group_name": "测试群",
     }]
     row = data["teams"][0]
     assert row["group_name"] == "测试群"
     assert row["team_id"] == team["team_id"]
-    assert row["bound"] is True and row["enabled"] is True
-    assert row["points_source"] == "manual"
+    assert row["bound"] is True and "enabled" not in row
     assert row["members"][0]["qq"] == "1001"
     assert row["members"][0]["done"] is True
     assert row["points"] == 21
@@ -696,18 +710,13 @@ def test_panel_bot_and_group_contract(tmp_path):
     )
 
 
-def test_panel_bindings_toggle_and_delete(tmp_path):
+def test_panel_bindings_and_delete(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     team = make_team(plugin)
     pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair, pair]})
-    assert result == ("json", {"bindings": [{**pair, "enabled": True, "team_count": 1}]})
-    result = panel_call(module, plugin, "panel_toggle_group", body={**pair, "enabled": False})
-    assert result[0] == "json"
-    assert not plugin.store.is_group_enabled(team["umo"])
-    result = panel_call(module, plugin, "panel_toggle_group", body={**pair, "enabled": True})
-    assert result[0] == "json"
-    assert plugin.store.is_group_enabled(team["umo"])
+    assert result == ("json", {"bindings": [{**pair, "team_count": 1}]})
+    assert not hasattr(plugin, "panel_toggle_group")
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "json", {"deleted": team["team_id"]},
     )
@@ -717,17 +726,15 @@ def test_panel_bindings_toggle_and_delete(tmp_path):
     )
 
 
-def test_panel_binding_enters_enabled_state(tmp_path):
+def test_panel_binding_updates_bound_state(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
     panel_call(module, plugin, "panel_bindings", body={"bindings": []})
     assert not plugin.store.is_bound("aiocqhttp", "123456")
 
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
-    assert result == ("json", {"bindings": [{**pair, "enabled": True, "team_count": 0}]})
-    assert plugin.store.is_group_enabled("aiocqhttp:GroupMessage:123456")
-
-
+    assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
+    assert plugin.store.is_bound("aiocqhttp", "123456")
 def test_panel_settings_cannot_replace_bindings(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     calls = []
@@ -761,7 +768,7 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
 
 @pytest.mark.parametrize("method,args", [
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
-    ("panel_bindings", ()), ("panel_toggle_group", ()), ("panel_save_settings", ()),
+    ("panel_bindings", ()), ("panel_save_settings", ()),
     ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
     ("panel_set_goal", ("missing",)),
 ])
@@ -809,19 +816,11 @@ def test_panel_rejects_non_onebot_and_group_fetch_failure(tmp_path):
     )
 
 
-def test_panel_rejects_unbound_toggle_and_invalid_payloads(tmp_path):
+def test_panel_rejects_invalid_payloads(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
-    assert panel_call(module, plugin, "panel_toggle_group", body={
-        "platform_id": "aiocqhttp", "group_id": "654321", "enabled": True,
-    }) == ("error", "该群未绑定", 400)
-    for method in ("panel_bindings", "panel_toggle_group", "panel_save_settings"):
+    for method in ("panel_bindings", "panel_save_settings"):
         result = panel_call(module, plugin, method, body=[])
         assert result[0] == "error" and result[2] == 400
-    result = panel_call(module, plugin, "panel_toggle_group", body={
-        "platform_id": "aiocqhttp", "group_id": "123456", "enabled": "false",
-    })
-    assert result[0] == "error" and result[2] == 400
-
 
 def test_panel_bots_login_failure_is_nullable(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)

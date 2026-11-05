@@ -159,7 +159,7 @@ def setup(tmp_path, monkeypatch, day=8):
             (WX, "示例群苔原"),
         ]
     ]
-    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    assert plugin.store.is_bound("aiocqhttp", "123456")
     return module, plugin, context, http, now
 
 
@@ -389,16 +389,20 @@ def test_cmd_claim_manual_outcomes_and_shared_team_lock(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_daily_claim_does_not_depend_on_group_reminder_switch(tmp_path, monkeypatch):
+def test_daily_claim_and_baseline_only_run_for_bound_groups(tmp_path, monkeypatch):
     module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
     http.only_owner = True
     http.scores = "3"
 
     async def scenario():
         await create(plugin)
-        plugin.store.set_group(
-            "aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", False
-        )
+        http.calls.clear()
+        plugin.store.unbind_group("aiocqhttp", "123456")
+        await plugin._run_claims()
+        await plugin._run_baseline()
+        assert http.calls == []
+
+        plugin.store.bind_group("aiocqhttp", "123456")
         await plugin._run_claims()
         assert any(flow == 522114 for flow, _ in http.calls)
 
@@ -1160,18 +1164,51 @@ def test_issue12_monthly_summary_at_end_day_noon_once_per_server_team(
     asyncio.run(scenario())
 
 
-def test_issue26_commands_require_enabled_and_reminders_respect_switch(
+def test_issue26_two_state_binding_model_and_bot_admin_commands(
     tmp_path, monkeypatch
 ):
+    import importlib
+    import types
+
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=30)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
     umo = "aiocqhttp:GroupMessage:123456"
-    # 默认绑定但关闭提醒
-    plugin.store.set_group(umo, "aiocqhttp", "123456", False)
-    assert plugin.store.is_group_enabled(umo) is False
+    group_obj = types.SimpleNamespace(group_owner=CAPTAIN, group_admins=[OWNER])
+    logged_commands: list[str] = []
+    monkeypatch.setattr(
+        plugin,
+        "_log_command",
+        lambda event, command: logged_commands.append(f"{event.get_group_id() or 'private'}:{command}"),
+    )
 
     async def scenario():
-        # 1) 已停用群的普通命令和被动回复全部静默，绑定与历史数据仍保留。
         save(plugin, OWNER)
+        team = await create(plugin)
+
+        # 1) 已绑定群内：群主、群管理员发「开启 / 关闭」回复「需要 Bot 管理员」；Bot 管理员发「开启」回复「本群已开启」。
+        for sender in (CAPTAIN, OWNER, CROSS):
+            ev = FakeEvent(sender=sender, admin=False, group=group_obj)
+            assert (await collect(plugin.cmd_enable(ev)))[0].payload[1] == "需要 Bot 管理员"
+            assert (await collect(plugin.cmd_disable(ev)))[0].payload[1] == "需要 Bot 管理员"
+
+        admin_ev = FakeEvent(admin=True, group=group_obj)
+        assert (await collect(plugin.cmd_enable(admin_ev)))[0].payload[1] == "本群已开启"
+
+        # 2) Bot 管理员发「超核 关闭」等同解绑，保留小队记录与凭证；未绑定状态下所有非开启命令、被动回复和后台任务均不执行，且不写命令日志。
+        dis = await collect(plugin.cmd_disable(admin_ev))
+        assert "已关闭本群超核功能" in dis[0].payload[1]
+        assert not plugin.store.is_bound("aiocqhttp", "123456")
+        assert plugin.store.get_team(team["team_id"]) is not None
+        assert plugin.credentials.usable(OWNER) is not None
+
+        logged_commands.clear()
+        # 未绑定群里非 Bot 管理员（含群主、群管、普通成员）发「超核 开启」被过滤器直接拦截，不唤醒、不回复、不记日志。
+        for sender in (CAPTAIN, OWNER, CROSS):
+            ev = FakeEvent(sender=sender, admin=False, group=group_obj, text="超核 开启")
+            assert binding.BoundGroupFilter(False).filter(ev, {}) is False
+            assert await collect(plugin.cmd_enable(ev)) == []
+
+        assert await collect(plugin.cmd_disable(admin_ev)) == []
         assert await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER))) == []
         assert await collect(plugin.cmd_status(FakeEvent(sender=OWNER))) == []
         assert await collect(plugin.cmd_sync(FakeEvent(sender=OWNER))) == []
@@ -1182,6 +1219,9 @@ def test_issue26_commands_require_enabled_and_reminders_respect_switch(
             )
         ) == []
         assert await collect(plugin.cmd_join(FakeEvent(sender=CROSS))) == []
+        assert await collect(plugin.cmd_leave(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_dissolve(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_delete_team(admin_ev)) == []
         assert await collect(plugin.cmd_mark(FakeEvent(sender=OWNER))) == []
         reply_ev = FakeEvent(
             sender=OWNER,
@@ -1191,34 +1231,24 @@ def test_issue26_commands_require_enabled_and_reminders_respect_switch(
         assert await collect(plugin.on_group_message(reply_ev)) == []
         assert await collect(plugin.cmd_claim(FakeEvent(sender=OWNER))) == []
         assert await collect(plugin.cmd_unmark(FakeEvent(sender=OWNER))) == []
-        assert plugin.store.teams(umo) == []
+        assert logged_commands == []
 
-        # 2) 重新开启后恢复命令；停用后提醒和命令同时停止，小队记录保留。
-        http.scores = "20,20,10,5"  # 跨过 10、50 分档
+        http.calls.clear()
         context.sent.clear()
         await plugin._run_reminders()
+        await plugin._run_claims()
+        await plugin._run_baseline()
         await plugin._run_monthly_summary()
         assert context.sent == []
+        assert http.calls == []
 
-        admin_ev = FakeEvent(admin=True)
-        en1 = await collect(plugin.cmd_enable(admin_ev))
-        en2 = await collect(plugin.cmd_enable(admin_ev))
-        assert "已启用本群超核功能" in en1[0].payload[1]
-        assert "已启用本群超核功能" in en2[0].payload[1]
-        assert plugin.store.is_group_enabled(umo) is True
-        team = await create(plugin)
-
-        dis1 = await collect(plugin.cmd_disable(admin_ev))
-        dis2 = await collect(plugin.cmd_disable(admin_ev))
-        assert "已停用本群超核功能" in dis1[0].payload[1]
-        assert "命令和提醒均已停止" in dis1[0].payload[1]
-        assert "已停用本群超核功能" in dis2[0].payload[1]
-        assert plugin.store.is_group_enabled(umo) is False
-        assert plugin.store.get_team(team["team_id"]) is not None
-        assert await collect(plugin.cmd_status(FakeEvent(sender=OWNER))) == []
-
-        await collect(plugin.cmd_enable(admin_ev))
-        assert plugin.store.is_group_enabled(umo) is True
+        # 3) Bot 管理员在未绑定群发「超核 开启」通过过滤器并重新绑定，原有小队记录立即恢复可用。
+        enable_ev = FakeEvent(admin=True, group=group_obj, text="超核 开启")
+        assert binding.BoundGroupFilter(False).filter(enable_ev, {}) is True
+        en = await collect(plugin.cmd_enable(enable_ev))
+        assert "已开启本群超核功能" in en[0].payload[1]
+        assert plugin.store.is_bound("aiocqhttp", "123456") is True
+        assert logged_commands == ["123456:开启"]
         assert (await collect(plugin.cmd_status(FakeEvent(sender=OWNER))))[0].payload[0] == "chain"
 
     asyncio.run(scenario())

@@ -580,7 +580,7 @@ def test_issue9_ac1_login_mode_switches_and_defaults(tmp_path, private_on, group
     defaults = plugin.store.settings_snapshot()
     assert defaults["private_login_enabled"] is True
     assert defaults["group_login_enabled"] is True
-    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    assert plugin.store.is_bound("aiocqhttp", "123456")
     plugin.store.update_settings(
         {"private_login_enabled": private_on, "group_login_enabled": group_on}
     )
@@ -622,7 +622,7 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
     tmp_path, monkeypatch
 ):
     module, plugin, _, bot = setup(tmp_path)
-    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    assert plugin.store.is_bound("aiocqhttp", "123456")
     bot.members = [
         {"user_id": OWNER, "card": "虚构大号"},
         {"user_id": OTHER, "card": "虚构群友"},
@@ -784,7 +784,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     ALT_QQ = "990000099"
     CAPTAIN = "990000002"
     CROSS = "990000003"
-    plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
+    assert plugin.store.is_bound("aiocqhttp", "123456")
     bot.members = [
         {"user_id": "42", "card": "虚构机器人"},
         {"user_id": OWNER, "card": "虚构大号"},
@@ -1068,13 +1068,10 @@ def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
-def test_issue16_group_login_works_when_reminder_disabled_and_mid_session_toggle(
+def test_issue26_group_login_works_when_bound_and_cancels_when_unbound(
     tmp_path, monkeypatch
 ):
     module, plugin, _, bot = setup(tmp_path)
-    umo = "aiocqhttp:GroupMessage:123456"
-    # 群已绑定但未开启提醒
-    assert plugin.store.is_group_enabled(umo) is False
     bot.members = [
         {"user_id": OWNER, "card": "虚构大号"},
         {"user_id": "42", "card": "虚构机器人"},
@@ -1122,20 +1119,17 @@ def test_issue16_group_login_works_when_reminder_disabled_and_mid_session_toggle
         return FakeEvent(sender=sender, group_id="123456", text=text, message=[rp])
 
     async def scenario():
-        # 已停用时群聊命令完全静默；重新启用后才能发起群聊登录。
+        # 未绑定时群聊命令完全静默；绑定后直接可发起群聊登录。
+        plugin.store.unbind_group("aiocqhttp", "123456")
         start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
         assert await collect(plugin.cmd_login(start_ev)) == []
         assert OWNER not in plugin._login_sessions
 
-        plugin.store.set_group(umo, "aiocqhttp", "123456", True)
+        plugin.store.bind_group("aiocqhttp", "123456")
         res = await collect(plugin.cmd_login(start_ev))
         assert res == []
         assert OWNER in plugin._login_sessions
         notice_msg_id, _ = sent_group_msgs[0]
-
-        # 会话中途停用后，「同意」「刷新二维码」「放弃登录」仍然有效。
-        plugin.store.set_group(umo, "aiocqhttp", "123456", False)
-        assert plugin.store.is_group_enabled(umo) is False
 
         agree_ev = group_reply(OWNER, "同意", notice_msg_id)
         await collect(plugin.credential_message(agree_ev))
@@ -1152,11 +1146,9 @@ def test_issue16_group_login_works_when_reminder_disabled_and_mid_session_toggle
             await asyncio.sleep(0.01)
         await qr_instances[1].started.wait()
         assert qr_instances[0].closed is True
-        qr2_msg_id, _ = sent_group_msgs[2]
 
-        cancel_ev = group_reply(OWNER, "放弃登录", qr2_msg_id)
-        await collect(plugin.credential_message(cancel_ev))
-        assert cancel_ev.stopped
+        # 群被 Bot 管理员「超核 关闭」（解绑）后，进行中的群聊登录会话立即取消。
+        await collect(plugin.cmd_disable(FakeEvent(admin=True, group_id="123456")))
         assert OWNER not in plugin._login_sessions
         assert qr_instances[1].closed is True
 

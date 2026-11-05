@@ -121,7 +121,6 @@ def _empty_state(month: str) -> dict[str, Any]:
     return {
         "schema_version": STATE_SCHEMA_VERSION,
         "month": month,
-        "groups": {},
         "teams": {},
         "days": {},
     }
@@ -293,11 +292,14 @@ class Store:
             loaded_settings.pop("reminder_times", None)
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
         self.state = _read_json(self.state_path) or _empty_state(self._month())
-        self.state.setdefault("groups", {})
+        changed = "groups" in self.state
+        self.state.pop("groups", None)
         self.state.setdefault("teams", {})
         self.state.setdefault("days", {})
         with self._locked():
-            changed = False
+            if "groups" in self.state:
+                self.state.pop("groups", None)
+                changed = True
             for team in self.state["teams"].values():
                 if "link" in team:
                     team.pop("link", None)
@@ -355,9 +357,7 @@ class Store:
             and self.state.get("schema_version") == STATE_SCHEMA_VERSION
         ):
             return
-        groups = self.state.get("groups", {})
         self.state = _empty_state(month)
-        self.state["groups"] = groups
         self._save_state()
 
     @contextmanager
@@ -396,52 +396,39 @@ class Store:
                 for binding in self.settings["bindings"]
             )
 
-    def bind_group(self, umo: str, platform_id: str, group_id: str) -> None:
-        """绑定并启用一个群；已绑定群只补齐启用状态。"""
+    def bind_group(self, platform_id: str, group_id: str) -> bool:
+        """绑定一个群；已绑定时返回 False，新增绑定时返回 True。"""
         with self._locked():
             pair = (platform_id, group_id)
             bindings = self.settings["bindings"]
-            if not any(
+            if any(
                 item["platform_id"] == pair[0] and item["group_id"] == pair[1]
                 for item in bindings
             ):
-                if len(bindings) >= MAX_BINDINGS:
-                    raise SettingsError("名额已满")
-                self.settings = validate_settings(
-                    {"bindings": [*bindings, {"platform_id": platform_id, "group_id": group_id}]},
-                    self.settings,
-                )
-                self._save_settings()
-            self.state["groups"][umo] = {
-                "platform_id": platform_id,
-                "group_id": group_id,
-            }
-            self._save_state()
+                return False
+            if len(bindings) >= MAX_BINDINGS:
+                raise SettingsError("名额已满")
+            self.settings = validate_settings(
+                {"bindings": [*bindings, {"platform_id": platform_id, "group_id": group_id}]},
+                self.settings,
+            )
+            self._save_settings()
+            return True
 
-    # ---- 群 ----
-
-    def set_group(self, umo: str, platform_id: str, group_id: str, enabled: bool) -> None:
+    def unbind_group(self, platform_id: str, group_id: str) -> bool:
+        """解除绑定一个群；原已绑定时返回 True，否则返回 False。"""
         with self._locked():
-            if enabled:
-                self.state["groups"][umo] = {
-                    "platform_id": platform_id,
-                    "group_id": group_id,
-                }
-            else:
-                self.state["groups"].pop(umo, None)
-            self._save_state()
-
-    def is_group_enabled(self, umo: str) -> bool:
-        with self._locked():
-            return umo in self.state["groups"]
-
-    def enabled_groups(self) -> list[dict[str, Any]]:
-        with self._locked():
-            return [
-                {"umo": umo, **copy.deepcopy(value)}
-                for umo, value in self.state["groups"].items()
+            bindings = self.settings["bindings"]
+            kept = [
+                item
+                for item in bindings
+                if not (item["platform_id"] == platform_id and item["group_id"] == group_id)
             ]
-
+            if len(kept) == len(bindings):
+                return False
+            self.settings = validate_settings({"bindings": kept}, self.settings)
+            self._save_settings()
+            return True
     # ---- 小队 ----
 
     def teams(self, umo: str | None = None) -> list[dict[str, Any]]:

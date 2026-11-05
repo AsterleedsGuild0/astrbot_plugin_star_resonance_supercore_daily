@@ -134,16 +134,15 @@ def test_unmark_only_removes_manual_marks(tmp_path):
     assert store.day_record(team["team_id"])["done"] == {}
 
 
-def test_month_rollover_clears_teams_but_keeps_groups(tmp_path):
+def test_month_rollover_clears_teams_but_keeps_bindings(tmp_path):
     store, clock = make_store(tmp_path)
-    store.set_group("aiocqhttp:GroupMessage:1", "aiocqhttp", "1", True)
+    store.bind_group("aiocqhttp", "1")
     create(store)
 
     clock.value = datetime(2026, 12, 1, 10, 0, tzinfo=TZ)
     store.snapshot()
     assert store.teams("aiocqhttp:GroupMessage:1") == []
-    assert store.is_group_enabled("aiocqhttp:GroupMessage:1") is True
-
+    assert store.is_bound("aiocqhttp", "1") is True
 
 def test_state_file_is_written_atomically(tmp_path):
     store, _ = make_store(tmp_path)
@@ -237,7 +236,6 @@ def test_manual_points_include_previous_days(tmp_path):
 def test_public_operations_roll_month_without_snapshot(tmp_path, operation):
     store, clock = make_store(tmp_path, "2026-11-30 23:59")
     umo = "aiocqhttp:GroupMessage:1"
-    store.set_group(umo, "aiocqhttp", "1", True)
     store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "1"}]})
     team = create(store)
     team = store.calibrate(team["team_id"], 40)
@@ -258,57 +256,63 @@ def test_public_operations_roll_month_without_snapshot(tmp_path, operation):
     assert store.state["month"] == "2026-12"
     assert store.state["teams"] == {}
     assert "2026-11-30" not in store.state["days"]
-    assert store.state["groups"] == {
-        umo: {"platform_id": "aiocqhttp", "group_id": "1"}
-    }
+    assert "groups" not in store.state
     persisted = json.loads(store.state_path.read_text(encoding="utf-8"))
     assert persisted["month"] == "2026-12"
     assert persisted["teams"] == persisted["days"] == {}
-    assert persisted["groups"] == store.state["groups"]
+    assert "groups" not in persisted
     assert store.is_bound("aiocqhttp", "1")
     assert create(store)["team_id"] != team["team_id"]
 
 
-def test_bind_group_adds_and_reenables_binding(tmp_path):
+def test_bind_and_unbind_group_update_settings_bindings(tmp_path):
     store, _ = make_store(tmp_path)
-    umo = "aiocqhttp:GroupMessage:1"
 
-    store.bind_group(umo, "aiocqhttp", "1")
+    assert store.bind_group("aiocqhttp", "1") is True
     assert store.is_bound("aiocqhttp", "1")
-    assert store.is_group_enabled(umo)
+    assert store.bind_group("aiocqhttp", "1") is False
 
-    store.set_group(umo, "aiocqhttp", "1", False)
-    store.bind_group(umo, "aiocqhttp", "1")
-    assert store.is_group_enabled(umo)
+    assert store.unbind_group("aiocqhttp", "1") is True
+    assert not store.is_bound("aiocqhttp", "1")
+    assert store.unbind_group("aiocqhttp", "1") is False
 
 
-def test_existing_group_state_migrates_reminder_switch_to_enabled_state(tmp_path):
+def test_existing_group_state_discards_groups_and_preserves_bindings(tmp_path):
     (tmp_path / "settings.json").write_text(
-        json.dumps({"bindings": [
-            {"platform_id": "aiocqhttp", "group_id": "1"},
-            {"platform_id": "aiocqhttp", "group_id": "2"},
-        ]}),
+        json.dumps(
+            {
+                "bindings": [
+                    {"platform_id": "aiocqhttp", "group_id": "1"},
+                    {"platform_id": "aiocqhttp", "group_id": "2"},
+                ]
+            }
+        ),
         encoding="utf-8",
     )
     (tmp_path / "state.json").write_text(
-        json.dumps({
-            "schema_version": 1,
-            "month": "2026-11",
-            "groups": {
-                "aiocqhttp:GroupMessage:1": {
-                    "platform_id": "aiocqhttp", "group_id": "1"
-                }
-            },
-            "teams": {},
-            "days": {},
-        }),
+        json.dumps(
+            {
+                "schema_version": 1,
+                "month": "2026-11",
+                "groups": {
+                    "aiocqhttp:GroupMessage:1": {
+                        "platform_id": "aiocqhttp",
+                        "group_id": "1",
+                    }
+                },
+                "teams": {},
+                "days": {},
+            }
+        ),
         encoding="utf-8",
     )
 
     store, _ = make_store(tmp_path)
-    assert store.is_group_enabled("aiocqhttp:GroupMessage:1") is True
-    assert store.is_group_enabled("aiocqhttp:GroupMessage:2") is False
-
+    assert "groups" not in store.snapshot()
+    persisted = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert "groups" not in persisted
+    assert store.is_bound("aiocqhttp", "1") is True
+    assert store.is_bound("aiocqhttp", "2") is True
 
 def test_bindings_default_deduplication_and_persistence(tmp_path):
     store, clock = make_store(tmp_path)

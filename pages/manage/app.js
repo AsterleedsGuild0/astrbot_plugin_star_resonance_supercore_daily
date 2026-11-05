@@ -405,7 +405,7 @@ function renderHeader() {
   const bindings = ov.bindings;
   const bots = new Set(bindings.map((item) => item.platform_id));
   $("scope-summary").innerHTML = bindings.length
-    ? `<span class="num">${bindings.length}</span> 个群<span class="vital-sub"><span class="num">${bots.size}</span> 个 Bot · 已启用 <span class="num">${bindings.filter((item) => item.enabled).length}</span> 个</span>`
+    ? `<span class="num">${bindings.length}</span> 个群<span class="vital-sub"><span class="num">${bots.size}</span> 个 Bot · 已绑定生效</span>`
     : `未绑定<span class="vital-sub">插件在所有群静默</span>`;
 }
 
@@ -532,7 +532,6 @@ function statusChip(team) {
   const goalReached = team.goal_reached ?? Number(team.points || 0) >= goal;
   const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && (team.server_team_id ? member.checkin_status === "pending" : !member.done)).length;
   if (!team.bound) return `<span class="chip chip-muted">${ICONS.bellOff}群已解除绑定</span>`;
-  if (!team.enabled) return `<span class="chip chip-muted">${ICONS.bellOff}群已停用</span>`;
   if (goalReached) {
     return `<span class="chip chip-ok">${ICONS.check}目标 <span class="num">${goal}</span> 分已达标</span>`;
   }
@@ -692,7 +691,7 @@ function renderTeams() {
   if (!ov.bindings.length) {
     container.innerHTML = `<div class="empty">
       <h2>还没有绑定任何群</h2>
-      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核 登录”“超核 建队”等命令和提醒，需要停用时再发送“超核 关闭”或在绑定页关闭开关。</p>
+      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核 登录”“超核 建队”等命令和提醒，Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。</p>
       <button class="btn btn-primary" type="button" data-goto="bindings">去绑定</button>
     </div>`;
     return;
@@ -702,9 +701,6 @@ function renderTeams() {
   const total = teams.reduce((sum, team) => sum + (team.bound ? team.member_count : 0), 0);
   const sections = ov.bindings.map((binding) => {
     const own = teams.filter((team) => team.platform_id === binding.platform_id && team.group_id === binding.group_id);
-    const reminder = binding.enabled
-      ? `<span class="chip chip-quiet">${ICONS.bell}群已启用</span>`
-      : `<span class="chip chip-muted">${ICONS.bellOff}群已停用</span>`;
     const pOn = ov.settings?.private_login_enabled !== false;
     const gOn = ov.settings?.group_login_enabled !== false;
     const loginHint = pOn && gOn
@@ -715,7 +711,7 @@ function renderTeams() {
     const body = own.length
       ? own.map(renderTeam).join("")
       : `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
-    return `<section class="group">${groupHeading(binding.platform_id, binding.group_id, binding.group_name, reminder)}${body}</section>`;
+    return `<section class="group">${groupHeading(binding.platform_id, binding.group_id, binding.group_name, "")}${body}</section>`;
   });
   const orphans = teams.filter((team) => !team.bound);
   if (orphans.length) {
@@ -828,7 +824,7 @@ function renderBindingTable() {
     return;
   }
   container.innerHTML = `<table class="bindings">
-    <thead><tr><th scope="col">群</th><th scope="col">Bot</th><th scope="col">状态</th><th scope="col" class="cell-num">小队</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
+    <thead><tr><th scope="col">群</th><th scope="col">Bot</th><th scope="col" class="cell-num">小队</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
     <tbody>${rows.map((row) => {
       const ids = `data-platform="${esc(row.platform_id)}" data-gid="${esc(row.group_id)}"`;
       const confirming = state.confirming === `unbind:${row.platform_id}/${row.group_id}`;
@@ -841,9 +837,6 @@ function renderBindingTable() {
         <td><span class="cell-group">${avatar(groupAvatar(row.group_id), row.group_name || row.group_id, "avatar-square")}
           <span><span class="cell-title">${row.group_name ? esc(row.group_name) : `<span class="num">${esc(row.group_id)}</span>`}</span>${row.group_name ? `<span class="cell-sub num">${esc(row.group_id)}</span>` : ""}</span></span></td>
         <td>${esc(row.platform_id)}</td>
-        <td><button class="switch" type="button" role="switch" aria-checked="${row.enabled}" data-action="toggle" ${ids}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">${row.enabled ? "已启用" : "已停用"}</span></button></td>
         <td class="cell-num num">${row.team_count}</td>
         <td class="cell-action">${action}</td>
       </tr>`;
@@ -1681,19 +1674,6 @@ document.addEventListener("click", async (event) => {
       currentBindings().filter((item) => !(item.platform_id === platformId && item.group_id === groupId)),
       "已解除绑定，插件在该群静默",
     );
-  } else if (action === "toggle") {
-    const { platform: platformId, gid: groupId } = target.dataset;
-    const enabled = target.getAttribute("aria-checked") !== "true";
-    target.disabled = true;
-    try {
-      await bridge.apiPost("panel/groups/toggle", { platform_id: platformId, group_id: groupId, enabled });
-      await loadOverview();
-      renderAll();
-      showToast(enabled ? "已启用该群超核功能" : "已停用该群超核功能");
-    } catch (error) {
-      target.disabled = false;
-      showToast(error.message || "操作失败", "bad");
-    }
   } else if (action === "reload-groups") {
     loadGroups(state.selectedBot, true);
   }
