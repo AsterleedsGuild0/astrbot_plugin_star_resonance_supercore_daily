@@ -316,6 +316,28 @@ class Store:
                 for binding in self.settings["bindings"]
             )
 
+    def bind_group(self, umo: str, platform_id: str, group_id: str) -> None:
+        """绑定并启用一个群；已绑定群只补齐启用状态。"""
+        with self._locked():
+            pair = (platform_id, group_id)
+            bindings = self.settings["bindings"]
+            if not any(
+                item["platform_id"] == pair[0] and item["group_id"] == pair[1]
+                for item in bindings
+            ):
+                if len(bindings) >= MAX_BINDINGS:
+                    raise SettingsError("名额已满")
+                self.settings = validate_settings(
+                    {"bindings": [*bindings, {"platform_id": platform_id, "group_id": group_id}]},
+                    self.settings,
+                )
+                self._save_settings()
+            self.state["groups"][umo] = {
+                "platform_id": platform_id,
+                "group_id": group_id,
+            }
+            self._save_state()
+
     # ---- 群 ----
 
     def set_group(self, umo: str, platform_id: str, group_id: str, enabled: bool) -> None:

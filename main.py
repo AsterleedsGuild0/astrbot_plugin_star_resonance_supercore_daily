@@ -152,6 +152,10 @@ class SupercoreCheckin(Star):
             str(event.get_platform_id() or ""), str(event.get_group_id() or "")
         )
 
+    def _active_event(self, event) -> bool:
+        umo, _, _, _ = self._event_ids(event)
+        return self._bound_event(event) and self._enabled(umo)
+
     @staticmethod
     def _member_labels(members):
         return {
@@ -822,7 +826,7 @@ class SupercoreCheckin(Star):
         umo, platform_id, group_id, owner = self._event_ids(event)
         settings = self.store.settings_snapshot()
         if group_id:
-            if not self._bound_event(event):
+            if not self._active_event(event):
                 return
             event.stop_event()
             if not settings.get("group_login_enabled", True):
@@ -970,32 +974,42 @@ class SupercoreCheckin(Star):
     async def cmd_enable(self, event: AstrMessageEvent):
         self._log_command(event, "开启")
         umo, platform_id, group_id, _ = self._event_ids(event)
-        if not self._bound_event(event):
+        if not group_id:
+            return
+        bound = self.store.is_bound(platform_id, group_id)
+        if not bound and not permissions.is_astrbot_admin(event):
             return
         if not await permissions.can_manage_group(event):
             yield event.plain_result("需要群主、群管理员或 Bot 管理员才能开启")
             return
-        self.store.set_group(umo, platform_id, group_id, True)
+        try:
+            self.store.bind_group(umo, platform_id, group_id)
+        except SettingsError as exc:
+            if str(exc) == "名额已满":
+                yield event.plain_result("名额已满")
+            else:
+                logger.info("[超核签到] enable_bind_failed error=%s", exc)
+            return
         yield event.plain_result(
-            f"已开启本群签到提醒。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
+            f"已启用本群超核功能。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
         )
     @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
         self._log_command(event, "关闭")
-        umo, _, group_id, _ = self._event_ids(event)
+        umo, platform_id, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
             return
         if not await permissions.can_manage_group(event):
-            yield event.plain_result("需要群主、群管理员或 Bot 管理员才能关闭")
+            yield event.plain_result("需要群主、群管理员或 Bot 管理员才能停用")
             return
-        self.store.set_group(umo, "", group_id, False)
-        yield event.plain_result("已关闭本群签到提醒，命令照常可用，小队记录保留")
+        self.store.set_group(umo, platform_id, group_id, False)
+        yield event.plain_result("已停用本群超核功能，命令和提醒均已停止，小队记录保留")
 
     @supercore.command("删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
         self._log_command(event, "删除小队")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1022,7 +1036,7 @@ class SupercoreCheckin(Star):
     async def cmd_create_team(self, event: AstrMessageEvent):
         self._log_command(event, "建队")
         umo, platform_id, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1055,7 +1069,7 @@ class SupercoreCheckin(Star):
     async def cmd_sync(self, event: AstrMessageEvent, points: int = -1):
         self._log_command(event, "同步")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1090,7 +1104,7 @@ class SupercoreCheckin(Star):
     async def cmd_goal(self, event: AstrMessageEvent, goal: int = -1):
         self._log_command(event, "目标")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1116,7 +1130,7 @@ class SupercoreCheckin(Star):
     async def cmd_map_member(self, event: AstrMessageEvent, number: int = 0):
         self._log_command(event, "对应")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1155,7 +1169,7 @@ class SupercoreCheckin(Star):
     async def cmd_join(self, event: AstrMessageEvent, text: str = ""):
         self._log_command(event, "加入")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1213,7 +1227,7 @@ class SupercoreCheckin(Star):
     async def cmd_leave(self, event: AstrMessageEvent):
         self._log_command(event, "退出提醒队列")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1232,7 +1246,7 @@ class SupercoreCheckin(Star):
     async def cmd_dissolve(self, event: AstrMessageEvent):
         self._log_command(event, "解散")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1296,7 +1310,7 @@ class SupercoreCheckin(Star):
     async def cmd_mark(self, event: AstrMessageEvent):
         self._log_command(event, "已签")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1310,7 +1324,7 @@ class SupercoreCheckin(Star):
     async def cmd_claim(self, event: AstrMessageEvent):
         self._log_command(event, "签到")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1356,7 +1370,7 @@ class SupercoreCheckin(Star):
     async def cmd_unmark(self, event: AstrMessageEvent):
         self._log_command(event, "撤销")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1382,7 +1396,7 @@ class SupercoreCheckin(Star):
     async def cmd_status(self, event: AstrMessageEvent):
         self._log_command(event, "状态")
         umo, _, group_id, sender = self._event_ids(event)
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if not group_id:
             return
@@ -1441,7 +1455,7 @@ class SupercoreCheckin(Star):
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=HANDLER_PRIORITY)
     async def on_group_message(self, event: AstrMessageEvent):
-        if not self._bound_event(event):
+        if not self._active_event(event):
             return
         if (event.get_message_str() or "").strip() != "已签":
             return
@@ -2183,10 +2197,26 @@ class SupercoreCheckin(Star):
                 return error_response("绑定格式无效", status_code=400)
             if item["platform_id"] not in platforms:
                 return error_response("Bot 不存在", status_code=400)
+        before = {
+            (item["platform_id"], item["group_id"])
+            for item in self.store.settings_snapshot()["bindings"]
+        }
         try:
             self.store.update_settings({"bindings": payload["bindings"]})
         except SettingsError as exc:
             return error_response(str(exc), status_code=400)
+        after = {
+            (item["platform_id"], item["group_id"])
+            for item in self.store.settings_snapshot()["bindings"]
+        }
+        for platform_id, group_id in after - before:
+            self.store.set_group(
+                f"{platform_id}:GroupMessage:{group_id}", platform_id, group_id, True
+            )
+        for platform_id, group_id in before - after:
+            self.store.set_group(
+                f"{platform_id}:GroupMessage:{group_id}", platform_id, group_id, False
+            )
         return json_response({"bindings": self._binding_rows()})
 
     async def panel_toggle_group(self):

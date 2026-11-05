@@ -36,7 +36,16 @@ class BoundGroupFilter(filter.CustomFilter):
             # 只允许两个私聊子指令通过同步过滤器；异步成员门禁在 handler 内执行。
             # 裸指令组仍被拦截，不能在门禁前输出帮助树。
             return text in {"超核 登录", "超核 删除凭证"}
-        return bool(store is not None and store.is_bound(platform_id, group_id))
+        parts = text.split()
+        if len(parts) >= 2 and parts[-2:] == ["超核", "开启"]:
+            # 未绑定群也要让「开启」进入 handler，由 handler 区分 Bot 管理员与群管理员。
+            return True
+        umo = f"{platform_id}:GroupMessage:{group_id}"
+        return bool(
+            store is not None
+            and store.is_bound(platform_id, group_id)
+            and store.is_group_enabled(umo)
+        )
 
 
 class CredentialMessageFilter(filter.CustomFilter):
