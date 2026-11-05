@@ -1535,9 +1535,21 @@ h1 {
 .bindings,
 .settings,
 .empty {
-  overflow: hidden;
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
+}
+
+/* 卡片里带下拉浮层（签到任务、设置里的配色选择）时不能裁切，否则列表
+   一旦超出卡片边缘就被截断；卡片背景与圆角由自身 border-radius 负责。 */
+.team,
+.settings {
+  overflow: visible;
+}
+
+.picker,
+.bindings,
+.empty {
+  overflow: hidden;
 }
 
 .bindings {
