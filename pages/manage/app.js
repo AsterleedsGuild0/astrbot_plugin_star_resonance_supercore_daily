@@ -168,24 +168,40 @@ function selectedLogsText() {
     .join("\n");
 }
 
-async function copySelectedLogs() {
-  const rows = selectedLogs();
-  if (!rows.length) return;
-  const text = selectedLogsText();
+function fallbackCopyText(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.left = "-9999px";
+  textarea.style.top = "0";
+  textarea.style.opacity = "0";
+  document.body.append(textarea);
+  textarea.focus();
+  textarea.select();
+  const copied = typeof document.execCommand === "function"
+    && document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("Clipboard fallback rejected");
+}
+
+async function copyText(text) {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
-    } else {
-      const textarea = document.createElement("textarea");
-      textarea.value = text;
-      textarea.setAttribute("readonly", "");
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.append(textarea);
-      textarea.select();
-      document.execCommand("copy");
-      textarea.remove();
+      return;
     }
+  } catch {
+    // Embedded WebViews can expose Clipboard API but reject its permission.
+  }
+  fallbackCopyText(text);
+}
+
+async function copySelectedLogs() {
+  const rows = selectedLogs();
+  if (!rows.length) return;
+  try {
+    await copyText(selectedLogsText());
     showToast(`已复制 ${rows.length} 条日志`);
   } catch {
     showToast("复制失败，请检查浏览器剪贴板权限", "bad");
