@@ -29,13 +29,16 @@ class BoundGroupFilter(filter.CustomFilter):
     def filter(self, event, cfg) -> bool:
         group_id = str(event.get_group_id() or "")
         platform_id = str(event.get_platform_id() or "")
-        text = event.get_message_str().strip()
+        text = " ".join((event.get_message_str() or "").strip().split())
         if suspected_credential(text):
             return False
+        if text == "超核":
+            # 裸指令组在 CommandGroupFilter 中会直接抛出内置命令树；
+            # 统一交给 bare_supercore 处理器在门禁后回复帮助卡片。
+            return False
         if not group_id:
-            # 只允许两个私聊子指令通过同步过滤器；异步成员门禁在 handler 内执行。
-            # 裸指令组仍被拦截，不能在门禁前输出帮助树。
-            return text in {"超核 登录", "超核 删除凭证"}
+            # 只允许私聊可用的子指令通过同步过滤器；异步成员门禁在 handler 内执行。
+            return text in {"超核 登录", "超核 删除凭证", "超核 帮助"}
         bound = bool(store is not None and store.is_bound(platform_id, group_id))
         if bound:
             return True

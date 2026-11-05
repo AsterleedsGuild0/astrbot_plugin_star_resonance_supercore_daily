@@ -1,4 +1,4 @@
-"""状态、恭喜与登录知情同意卡片的 Jinja2 模板。
+"""状态、恭喜、帮助与登录知情同意卡片的 Jinja2 模板。
 
 两套配色共用同一结构，与管理页面一致：晴空（浅色，默认）与黑曜（深色）。
 卡片在 QQ 聊天里通常缩到约 300pt 宽显示，所以画布只有 540px，字号按缩小后仍可读来定。
@@ -184,6 +184,15 @@ body {
 .consent-section.is-risk { margin-top: 20px; padding-top: 16px; padding-bottom: 16px; background: var(--warn-soft); }
 .consent-section.is-risk h2 { color: var(--warn); }
 .consent-foot { font-size: 19px; }
+.help-section { padding-top: 20px; }
+.help-list { list-style: none; display: grid; grid-template-columns: 1fr; }
+.help-item { padding: 11px 0; border-bottom: 1px solid var(--line); }
+.help-item:first-child { padding-top: 2px; }
+.help-item:last-child { padding-bottom: 2px; border-bottom: none; }
+.help-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.help-usage { font-size: 20px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+.help-badge { flex: none; padding: 2px 8px; border-radius: var(--radius); background: var(--gold-soft); border: 1px solid var(--gold-line); font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--gold-ink); white-space: nowrap; }
+.help-summary { margin-top: 4px; font-size: 18px; line-height: 1.4; color: var(--ink-2); }
 .server-roster .member { grid-template-columns: 78px minmax(0, 1fr) 88px; grid-template-areas: none; gap: 6px 16px; }
 .identity-avatar { position: relative; align-self: start; grid-row: span 2; width: 78px; height: 56px; margin-top: 4px; }
 .identity-avatar .avatar { position: relative; }
@@ -404,7 +413,30 @@ _CONSENT_BODY = """
 <footer class="foot consent-foot">不回复就不会开始扫码 · 请勿在群里发送凭证</footer>
 </main></body></html>"""
 
+_HELP_BODY = """
+  <div class="title"><h1>{{ title|e }}</h1><p>{{ subtitle|e }}</p></div>
+</header>
+{% for group in groups %}
+<section class="section help-section">
+  <h2 class="section-title">{{ group.category|e }}</h2>
+  <ul class="help-list">
+  {% for item in group.commands %}
+    <li class="help-item">
+      <div class="help-head">
+        <span class="help-usage">{{ item.usage|e }}</span>
+        {% if item.admin_badge %}<span class="help-badge">{{ item.admin_badge|e }}</span>{% endif %}
+      </div>
+      <p class="help-summary">{{ item.summary|e }}</p>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endfor %}
+<footer class="foot">{{ foot_note|e }}</footer>
+</main></body></html>"""
+
 STATUS_TEMPLATES = {theme: _head(theme) + _STATUS_BODY for theme in _PALETTES}
 TIER_CONGRATS_TEMPLATES = {theme: _head(theme) + _TIER_CONGRATS_BODY for theme in _PALETTES}
 MONTHLY_SUMMARY_TEMPLATES = {theme: _head(theme) + _MONTHLY_SUMMARY_BODY for theme in _PALETTES}
 CONSENT_TEMPLATES = {theme: _head(theme) + _CONSENT_BODY for theme in _PALETTES}
+HELP_TEMPLATES = {theme: _head(theme) + _HELP_BODY for theme in _PALETTES}

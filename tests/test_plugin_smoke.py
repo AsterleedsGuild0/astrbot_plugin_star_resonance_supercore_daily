@@ -92,6 +92,13 @@ class _Filter:
 
         return decorator
 
+
+    @staticmethod
+    def command(name, **kwargs):
+        def decorator(func):
+            return func
+
+        return decorator
     @staticmethod
     def event_message_type(kind, **kwargs):
         def decorator(func):
@@ -555,9 +562,10 @@ def test_every_command_and_reply_are_silent_outside_binding(tmp_path, group_id):
     _, plugin, context = load_plugin(tmp_path)
     make_team(plugin)
     before = copy.deepcopy(plugin.store.snapshot())
+    private_allowed = {"cmd_login", "cmd_delete_credential", "cmd_help", "cmd_bare_supercore"}
     commands = sorted(
         name for name in dir(plugin)
-        if name.startswith("cmd_") and name not in {"cmd_login", "cmd_delete_credential"}
+        if name.startswith("cmd_") and (group_id or name not in private_allowed)
     )
     for name in commands + ["on_group_message"]:
         event = FakeEvent(
@@ -918,3 +926,145 @@ def test_panel_sync_points(tmp_path, monkeypatch):
     assert panel_call(module, plugin, "panel_sync_points", body={"points": 1}, args=("missing",)) == (
         "error", "小队不存在", 404,
     )
+
+
+def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
+    import ast
+
+    module, plugin, _ = load_plugin(tmp_path)
+    source = (Path(module.__file__).resolve()).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    ast_subcommands: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            if (
+                isinstance(dec.func, ast.Name)
+                and dec.func.id == "_register_supercore_subcommand"
+                and len(dec.args) >= 2
+                and isinstance(dec.args[0], ast.Name)
+                and dec.args[0].id == "supercore"
+                and isinstance(dec.args[1], ast.Constant)
+                and isinstance(dec.args[1].value, str)
+            ):
+                ast_subcommands[dec.args[1].value] = node.name
+            elif (
+                isinstance(dec.func, ast.Attribute)
+                and isinstance(dec.func.value, ast.Name)
+                and dec.func.value.id == "supercore"
+                and dec.func.attr == "command"
+                and dec.args
+                and isinstance(dec.args[0], ast.Constant)
+                and isinstance(dec.args[0].value, str)
+            ):
+                ast_subcommands[dec.args[0].value] = node.name
+
+    registered = plugin.registered_subcommands()
+    spec_map = {spec["name"]: spec["handler"] for spec in module.SUPERCORE_COMMAND_SPECS}
+    assert registered == ast_subcommands
+    assert spec_map == ast_subcommands
+    for method_name in registered.values():
+        assert callable(getattr(plugin, method_name, None))
+
+    group_groups = plugin._help_groups("aiocqhttp:GroupMessage:123456", is_private=False)
+    private_groups = plugin._help_groups("aiocqhttp:FriendMessage:1001", is_private=True)
+    group_names = {item["name"] for grp in group_groups for item in grp["commands"]}
+    private_names = {item["name"] for grp in private_groups for item in grp["commands"]}
+    assert group_names | private_names == set(ast_subcommands)
+    assert private_names == {"登录", "删除凭证", "帮助"}
+    assert "删除凭证" not in group_names
+    assert "签到" in group_names and "签到" not in private_names
+
+
+def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
+    import importlib
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context = load_plugin(tmp_path)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+    make_team(plugin)
+    context.config["wake_prefix"] = ["&"]
+
+    rendered_calls: list[tuple[str, dict]] = []
+
+    async def capture_render(template, data, options=None):
+        rendered_calls.append((template, data, options))
+        html = SandboxedEnvironment().from_string(template).render(**data)
+        assert "超核指令帮助" in html
+        return "http://example.com/help.png"
+
+    plugin.html_render = capture_render
+
+    # 1. Bound group: `超核 帮助` and bare `超核`
+    for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
+        ev = FakeEvent(group_id="123456", sender="1001", text=text)
+        res = consume(getattr(plugin, handler_name)(ev))
+        assert len(res) == 1 and res[0].payload[0] == "chain"
+        assert ev.stopped is True
+    _, group_data, group_opts = rendered_calls[-1]
+    assert group_opts == dict(module.cards.RENDER_OPTIONS)
+    group_html = SandboxedEnvironment().from_string(rendered_calls[-1][0]).render(**group_data)
+    assert "&amp;超核 签到" in group_html
+    assert "&amp;超核 状态" in group_html
+    assert "仅 Bot 管理员" in group_html
+    assert "群管 / Bot 管理员" in group_html
+    assert "删除凭证" not in [
+        item["name"] for grp in group_data["groups"] for item in grp["commands"]
+    ]
+
+    # 2. Private chat (member of bound group): `超核 帮助` and bare `超核`
+    for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
+        priv_ev = FakeEvent(group_id="", sender="1001", text=text)
+        priv_ev.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
+        res = consume(getattr(plugin, handler_name)(priv_ev))
+        assert len(res) == 1 and res[0].payload[0] == "chain"
+        assert priv_ev.stopped is True
+    _, priv_data, _ = rendered_calls[-1]
+    priv_items = [item["name"] for grp in priv_data["groups"] for item in grp["commands"]]
+    assert priv_items == ["登录", "删除凭证", "帮助"]
+
+    # 3. Private chat (outsider not in bound group): silent
+    for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
+        outsider_ev = FakeEvent(group_id="", sender="999999", text=text)
+        outsider_ev.unified_msg_origin = "aiocqhttp:FriendMessage:999999"
+        assert consume(getattr(plugin, handler_name)(outsider_ev)) == []
+        assert outsider_ev.stopped is False
+
+    # 4. Unbound group: silent (both filter and handler)
+    gate = binding.BoundGroupFilter(False)
+    for text in ("超核 帮助", "超核"):
+        unbound_ev = FakeEvent(group_id="654321", sender="1001", admin=True, text=text)
+        assert gate.filter(unbound_ev, {}) is False
+        assert consume(plugin.cmd_help(unbound_ev)) == []
+        assert consume(plugin.cmd_bare_supercore(unbound_ev)) == []
+        assert unbound_ev.stopped is False
+
+    # BoundGroupFilter intercepts bare `超核` so AstrBot never emits built-in command tree
+    assert gate.filter(FakeEvent(group_id="123456", text="超核"), {}) is False
+    assert gate.filter(FakeEvent(group_id="123456", text="超核 帮助"), {}) is True
+    priv_help_ev = FakeEvent(group_id="", sender="1001", text="超核 帮助")
+    assert gate.filter(priv_help_ev, {}) is True
+
+    # 5. Render failure falls back to plain text in both group and private
+    async def fail_render(*args, **kwargs):
+        raise RuntimeError("render boom")
+
+    plugin.html_render = fail_render
+    fallback_group = consume(plugin.cmd_help(FakeEvent(group_id="123456", sender="1001", text="超核 帮助")))
+    assert fallback_group[0].payload[0] == "plain"
+    group_text = fallback_group[0].payload[1]
+    assert "&超核 签到" in group_text
+    assert "（仅 Bot 管理员）" in group_text
+    assert "&超核 删除凭证" not in group_text
+
+    priv_ev2 = FakeEvent(group_id="", sender="1001", text="超核")
+    priv_ev2.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
+    fallback_priv = consume(plugin.cmd_bare_supercore(priv_ev2))
+    assert fallback_priv[0].payload[0] == "plain"
+    priv_text = fallback_priv[0].payload[1]
+    assert "&超核 登录" in priv_text
+    assert "&超核 删除凭证" in priv_text
+    assert "&超核 签到" not in priv_text

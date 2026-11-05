@@ -539,3 +539,28 @@ def all_done_text(
     team_name: str, total: int = 0, member_count: int = 0, *, verified: bool = False
 ) -> str:
     return f"{REMINDER_MARKER}{team_name}\n今天全员已签到，今天不再提醒。"
+
+
+def compose_help_card(
+    *,
+    groups: list[dict[str, Any]],
+    settings: dict[str, Any],
+    is_private: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Render the help card for bound groups or private chats."""
+    subtitle = (
+        "私聊指令指南 · 星痕共鸣集结助力"
+        if is_private
+        else "群聊指令指南 · 星痕共鸣集结助力"
+    )
+    foot_note = (
+        "私聊仅支持登录与删凭证 · 小队与签到指令请在群内发送"
+        if is_private
+        else "管理员指令需对应权限 · 删除本人凭证请私聊 Bot 发送"
+    )
+    return cards.HELP_TEMPLATES[card_theme(settings)], {
+        "title": "超核指令帮助",
+        "subtitle": subtitle,
+        "groups": groups,
+        "foot_note": foot_note,
+    }
