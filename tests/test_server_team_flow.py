@@ -1160,7 +1160,7 @@ def test_issue12_monthly_summary_at_end_day_noon_once_per_server_team(
     asyncio.run(scenario())
 
 
-def test_issue16_commands_work_without_reminder_and_reminders_respect_switch(
+def test_issue26_commands_require_enabled_and_reminders_respect_switch(
     tmp_path, monkeypatch
 ):
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=30)
@@ -1170,94 +1170,56 @@ def test_issue16_commands_work_without_reminder_and_reminders_respect_switch(
     assert plugin.store.is_group_enabled(umo) is False
 
     async def scenario():
-        # 1) 已绑定但未开启提醒的群，所有命令与回复提醒“已签”均正常执行，不再回复「本群未开启超核签到」
+        # 1) 已停用群的普通命令和被动回复全部静默，绑定与历史数据仍保留。
         save(plugin, OWNER)
-        res_create = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
-        assert "本群未开启超核签到" not in res_create[0].payload[1]
-        assert "已绑定活动服务器小队" in res_create[0].payload[1]
-
-        res_status = await collect(plugin.cmd_status(FakeEvent(sender=OWNER)))
-        assert res_status[0].payload[0] == "chain"
-
-        res_sync = await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
-        assert "已从活动服务器刷新" in res_sync[0].payload[1]
-
-        res_goal = await collect(plugin.cmd_goal(FakeEvent(sender=OWNER), goal=200))
-        assert "已将小队奖励目标设为 200 分" in res_goal[0].payload[1]
-
-        res_map = await collect(
+        assert await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_status(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_sync(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_goal(FakeEvent(sender=OWNER), goal=200)) == []
+        assert await collect(
             plugin.cmd_map_member(
                 FakeEvent(sender=OWNER, message=[module.Comp.At(qq=CROSS)]), 3
             )
-        )
-        assert "已对应并加入提醒队列" in res_map[0].payload[1]
-
-        res_leave = await collect(plugin.cmd_leave(FakeEvent(sender=CROSS)))
-        assert "已退出提醒队列" in res_leave[0].payload[1]
-
-        res_join = await collect(plugin.cmd_join(FakeEvent(sender=CROSS)))
-        assert "已加入" in res_join[0].payload[1]
-
-        res_mark = await collect(plugin.cmd_mark(FakeEvent(sender=OWNER)))
-        assert "本群未开启超核签到" not in res_mark[0].payload[1]
-
+        ) == []
+        assert await collect(plugin.cmd_join(FakeEvent(sender=CROSS))) == []
+        assert await collect(plugin.cmd_mark(FakeEvent(sender=OWNER))) == []
         reply_ev = FakeEvent(
             sender=OWNER,
             text="已签",
-            message=[
-                module.Comp.Reply(
-                    sender_id="42",
-                    message_str="【超核签到】示例远帆 的小队",
-                )
-            ],
+            message=[module.Comp.Reply(sender_id="42", message_str="【超核签到】示例远帆 的小队")],
         )
-        res_reply = await collect(plugin.on_group_message(reply_ev))
-        assert len(res_reply) == 1
-        assert "本群未开启超核签到" not in res_reply[0].payload[1]
+        assert await collect(plugin.on_group_message(reply_ev)) == []
+        assert await collect(plugin.cmd_claim(FakeEvent(sender=OWNER))) == []
+        assert await collect(plugin.cmd_unmark(FakeEvent(sender=OWNER))) == []
+        assert plugin.store.teams(umo) == []
 
-        res_claim = await collect(plugin.cmd_claim(FakeEvent(sender=OWNER)))
-        assert "本群未开启超核签到" not in res_claim[0].payload[1]
-
-        res_unmark = await collect(plugin.cmd_unmark(FakeEvent(sender=OWNER)))
-        assert "本群未开启超核签到" not in res_unmark[0].payload[1]
-
-        # 2) 已绑定但未开启提醒的群，不发送定时提醒、@、档位恭喜卡片与月度总结卡片
+        # 2) 重新开启后恢复命令；停用后提醒和命令同时停止，小队记录保留。
         http.scores = "20,20,10,5"  # 跨过 10、50 分档
         context.sent.clear()
         await plugin._run_reminders()
         await plugin._run_monthly_summary()
         assert context.sent == []
 
-        # 3) 超核 开启 幂等；超核 关闭 后提醒停止但命令仍可用
         admin_ev = FakeEvent(admin=True)
         en1 = await collect(plugin.cmd_enable(admin_ev))
         en2 = await collect(plugin.cmd_enable(admin_ev))
-        assert "已开启本群签到提醒" in en1[0].payload[1]
-        assert "已开启本群签到提醒" in en2[0].payload[1]
+        assert "已启用本群超核功能" in en1[0].payload[1]
+        assert "已启用本群超核功能" in en2[0].payload[1]
         assert plugin.store.is_group_enabled(umo) is True
+        team = await create(plugin)
 
         dis1 = await collect(plugin.cmd_disable(admin_ev))
         dis2 = await collect(plugin.cmd_disable(admin_ev))
-        assert "已关闭本群签到提醒" in dis1[0].payload[1]
-        assert "命令照常可用" in dis1[0].payload[1]
-        assert "已关闭本群签到提醒" in dis2[0].payload[1]
+        assert "已停用本群超核功能" in dis1[0].payload[1]
+        assert "命令和提醒均已停止" in dis1[0].payload[1]
+        assert "已停用本群超核功能" in dis2[0].payload[1]
         assert plugin.store.is_group_enabled(umo) is False
+        assert plugin.store.get_team(team["team_id"]) is not None
+        assert await collect(plugin.cmd_status(FakeEvent(sender=OWNER))) == []
 
-        await plugin._run_reminders()
-        await plugin._run_monthly_summary()
-        assert context.sent == []
-
-        # 关闭提醒后 解散 / 建队 / 删除小队 均正常可用
-        res_dissolve = await collect(plugin.cmd_dissolve(FakeEvent(sender=OWNER)))
-        assert "已解散小队" in res_dissolve[0].payload[1]
-
-        await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
-        res_del = await collect(
-            plugin.cmd_delete_team(
-                FakeEvent(admin=True, message=[module.Comp.At(qq=OWNER)])
-            )
-        )
-        assert "已删除小队" in res_del[0].payload[1]
+        await collect(plugin.cmd_enable(admin_ev))
+        assert plugin.store.is_group_enabled(umo) is True
+        assert (await collect(plugin.cmd_status(FakeEvent(sender=OWNER))))[0].payload[0] == "chain"
 
     asyncio.run(scenario())
 

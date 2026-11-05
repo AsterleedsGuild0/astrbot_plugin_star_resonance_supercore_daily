@@ -1122,15 +1122,18 @@ def test_issue16_group_login_works_when_reminder_disabled_and_mid_session_toggle
         return FakeEvent(sender=sender, group_id="123456", text=text, message=[rp])
 
     async def scenario():
-        # 未开启提醒时直接发起群聊登录成功，不回复「本群未开启超核签到」
+        # 已停用时群聊命令完全静默；重新启用后才能发起群聊登录。
         start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        assert await collect(plugin.cmd_login(start_ev)) == []
+        assert OWNER not in plugin._login_sessions
+
+        plugin.store.set_group(umo, "aiocqhttp", "123456", True)
         res = await collect(plugin.cmd_login(start_ev))
         assert res == []
         assert OWNER in plugin._login_sessions
         notice_msg_id, _ = sent_group_msgs[0]
 
-        # 开启提醒后在会话中途关闭提醒，「同意」「刷新二维码」「放弃登录」仍然有效
-        plugin.store.set_group(umo, "aiocqhttp", "123456", True)
+        # 会话中途停用后，「同意」「刷新二维码」「放弃登录」仍然有效。
         plugin.store.set_group(umo, "aiocqhttp", "123456", False)
         assert plugin.store.is_group_enabled(umo) is False
 

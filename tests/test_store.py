@@ -269,6 +269,47 @@ def test_public_operations_roll_month_without_snapshot(tmp_path, operation):
     assert create(store)["team_id"] != team["team_id"]
 
 
+def test_bind_group_adds_and_reenables_binding(tmp_path):
+    store, _ = make_store(tmp_path)
+    umo = "aiocqhttp:GroupMessage:1"
+
+    store.bind_group(umo, "aiocqhttp", "1")
+    assert store.is_bound("aiocqhttp", "1")
+    assert store.is_group_enabled(umo)
+
+    store.set_group(umo, "aiocqhttp", "1", False)
+    store.bind_group(umo, "aiocqhttp", "1")
+    assert store.is_group_enabled(umo)
+
+
+def test_existing_group_state_migrates_reminder_switch_to_enabled_state(tmp_path):
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"bindings": [
+            {"platform_id": "aiocqhttp", "group_id": "1"},
+            {"platform_id": "aiocqhttp", "group_id": "2"},
+        ]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "state.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "month": "2026-11",
+            "groups": {
+                "aiocqhttp:GroupMessage:1": {
+                    "platform_id": "aiocqhttp", "group_id": "1"
+                }
+            },
+            "teams": {},
+            "days": {},
+        }),
+        encoding="utf-8",
+    )
+
+    store, _ = make_store(tmp_path)
+    assert store.is_group_enabled("aiocqhttp:GroupMessage:1") is True
+    assert store.is_group_enabled("aiocqhttp:GroupMessage:2") is False
+
+
 def test_bindings_default_deduplication_and_persistence(tmp_path):
     store, clock = make_store(tmp_path)
     assert store.settings_snapshot()["bindings"] == []

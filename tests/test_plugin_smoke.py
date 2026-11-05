@@ -345,6 +345,39 @@ def test_enable_requires_group_admin(tmp_path):
     assert plugin.store.is_group_enabled(admin_event.unified_msg_origin) is True
 
 
+def test_bot_admin_can_bind_unbound_group_and_group_admin_cannot(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    group = types.SimpleNamespace(group_owner="999", group_admins=[])
+
+    group_admin = FakeEvent(
+        group_id="654321", group=group, admin=False, sender="999", text="超核 开启"
+    )
+    assert consume(plugin.cmd_enable(group_admin)) == []
+    assert not plugin.store.is_bound("aiocqhttp", "654321")
+
+    bot_admin = FakeEvent(
+        group_id="654321", group=group, admin=True, text="超核 开启"
+    )
+    result = consume(plugin.cmd_enable(bot_admin))
+    assert "已启用本群超核功能" in result[0].payload[1]
+    assert plugin.store.is_bound("aiocqhttp", "654321")
+    assert plugin.store.is_group_enabled("aiocqhttp:GroupMessage:654321")
+
+
+def test_bot_admin_binding_respects_limit(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    plugin.store.update_settings({
+        "bindings": [
+            {"platform_id": "aiocqhttp", "group_id": str(index)}
+            for index in range(50)
+        ]
+    })
+    event = FakeEvent(group_id="654321", admin=True, text="超核 开启")
+    result = consume(plugin.cmd_enable(event))
+    assert result[0].payload[1] == "名额已满"
+    assert not plugin.store.is_bound("aiocqhttp", "654321")
+
+
 def test_legacy_team_join_mark_and_status(tmp_path):
     module, plugin, context = load_plugin(tmp_path)
     admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
@@ -510,7 +543,7 @@ def test_every_command_and_reply_are_silent_outside_binding(tmp_path, group_id):
     )
     for name in commands + ["on_group_message"]:
         event = FakeEvent(
-            group_id=group_id, admin=True, text="已签",
+            group_id=group_id, admin=False, text="已签",
             message=[Reply(sender_id="42", message_str="【超核签到】小队 今天还没签到：")],
         )
         if not group_id:
@@ -527,6 +560,8 @@ def test_bound_group_filter(tmp_path, group_id, accepted):
     import inspect
 
     module, plugin, _ = load_plugin(tmp_path)
+    if group_id == "123456":
+        plugin.store.set_group("aiocqhttp:GroupMessage:123456", "aiocqhttp", "123456", True)
     binding = importlib.import_module(module.__package__ + ".core.binding")
     event = FakeEvent(group_id=group_id)
     result = binding.BoundGroupFilter(False).filter(event, {})
@@ -680,6 +715,17 @@ def test_panel_bindings_toggle_and_delete(tmp_path):
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "error", "小队不存在", 404,
     )
+
+
+def test_panel_binding_enters_enabled_state(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
+    panel_call(module, plugin, "panel_bindings", body={"bindings": []})
+    assert not plugin.store.is_bound("aiocqhttp", "123456")
+
+    result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
+    assert result == ("json", {"bindings": [{**pair, "enabled": True, "team_count": 0}]})
+    assert plugin.store.is_group_enabled("aiocqhttp:GroupMessage:123456")
 
 
 def test_panel_settings_cannot_replace_bindings(tmp_path):
