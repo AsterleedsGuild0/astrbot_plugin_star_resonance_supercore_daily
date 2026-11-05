@@ -248,6 +248,11 @@
                   <span class="switch-label">自动刷新中</span>
                 </button>
                 <button class="btn btn-quiet" type="button" id="logs-refresh">刷新日志</button>
+                <div class="logs-batch-actions" role="group" aria-label="批量操作日志">
+                  <span id="logs-selected-count" class="logs-selected-count">未选择日志</span>
+                  <button class="btn btn-quiet" type="button" id="logs-copy" disabled>复制选中</button>
+                  <button class="btn btn-quiet" type="button" id="logs-clear-selection" disabled>清除选择</button>
+                </div>
               </div>
             </div>
             <div class="logs-status-line">

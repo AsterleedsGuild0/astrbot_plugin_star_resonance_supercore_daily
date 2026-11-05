@@ -2796,6 +2796,21 @@ h1 {
   flex: none;
 }
 
+.logs-batch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.logs-selected-count {
+  margin-right: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
 .logs-search {
   width: min(240px, 30vw);
   margin: 0;
@@ -2885,10 +2900,26 @@ h1 {
 
 .log-row-meta {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px 10px;
   width: 100%;
   min-width: 0;
+}
+
+.log-select {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  padding-top: 3px;
+  cursor: pointer;
+}
+
+.log-select input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .log-time {
@@ -2897,9 +2928,9 @@ h1 {
   white-space: nowrap;
 }
 
-.log-level-chip,
-.log-source {
+.log-level-chip {
   width: max-content;
+  flex: none;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
@@ -2910,11 +2941,6 @@ h1 {
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 700;
-}
-
-.log-source {
-  border: 1px solid var(--line);
-  color: var(--ink-3);
 }
 
 .log-warning::before {
@@ -2941,11 +2967,11 @@ h1 {
   display: block;
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--ink-2);
   font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .logs-empty {

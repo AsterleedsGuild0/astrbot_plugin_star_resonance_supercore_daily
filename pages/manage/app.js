@@ -21,7 +21,7 @@ const state = {
   mapping: null,
   times: [],
   activeTab: "teams",
-  logs: {items: [], loading: false, error: "", query: "", autoRefresh: true, timer: null},
+  logs: {items: [], loading: false, error: "", query: "", autoRefresh: true, timer: null, selected: new Set()},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -144,11 +144,45 @@ async function loadLogs() {
   try {
     const data = await bridge.apiGet("panel/logs", { limit: 500, level });
     state.logs.items = Array.isArray(data.logs) ? data.logs : [];
+    const available = new Set(state.logs.items.map(logKey));
+    state.logs.selected = new Set(
+      [...state.logs.selected].filter((key) => available.has(key)),
+    );
   } catch (error) {
     state.logs.error = error.message || "无法获取插件日志";
   } finally {
     state.logs.loading = false;
     renderLogs();
+  }
+}
+
+function selectedLogsText() {
+  return selectedLogs()
+    .map((row) => `${row.time} [${row.level}] ${row.message}`)
+    .join("\n");
+}
+
+async function copySelectedLogs() {
+  const rows = selectedLogs();
+  if (!rows.length) return;
+  const text = selectedLogsText();
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.append(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      textarea.remove();
+    }
+    showToast(`已复制 ${rows.length} 条日志`);
+  } catch {
+    showToast("复制失败，请检查浏览器剪贴板权限", "bad");
   }
 }
 
@@ -193,6 +227,10 @@ function applyScheme() {
 
 /* ------------------------------------------------------------------ 页头 */
 
+function logKey(row) {
+  return JSON.stringify([row.time || "", row.level || "", row.message || ""]);
+}
+
 function visibleLogs() {
   const query = state.logs.query.trim().toLocaleLowerCase();
   if (!query) return state.logs.items;
@@ -200,11 +238,26 @@ function visibleLogs() {
     .some((value) => String(value || "").toLocaleLowerCase().includes(query)));
 }
 
+function selectedLogs() {
+  return state.logs.items.filter((row) => state.logs.selected.has(logKey(row)));
+}
+
+function renderLogSelectionControls() {
+  const count = selectedLogs().length;
+  const countLabel = $("logs-selected-count");
+  const copyButton = $("logs-copy");
+  const clearButton = $("logs-clear-selection");
+  if (countLabel) countLabel.textContent = count ? `已选 ${count} 条` : "未选择日志";
+  if (copyButton) copyButton.disabled = count === 0;
+  if (clearButton) clearButton.disabled = count === 0;
+}
+
 function renderLogs() {
   const list = $("logs-list");
   if (!list) return;
   const rows = visibleLogs();
   list.setAttribute("aria-busy", String(state.logs.loading));
+  renderLogSelectionControls();
   const status = $("logs-status");
   if (status) {
     status.textContent = state.logs.loading
@@ -233,15 +286,21 @@ function renderLogs() {
     list.innerHTML = '<div class="logs-empty">没有匹配的日志，请更换关键词。</div>';
     return;
   }
-  list.innerHTML = rows.map((row) => `
+  list.innerHTML = rows.map((row) => {
+    const key = logKey(row);
+    const checked = state.logs.selected.has(key);
+    return `
     <article class="log-row log-${esc(String(row.level || "INFO").toLowerCase())}">
       <div class="log-row-meta">
+        <label class="log-select" title="选择此条日志">
+          <input type="checkbox" data-log-select="${esc(key)}" ${checked ? "checked" : ""} aria-label="选择 ${esc(row.time)} ${esc(row.level)} 日志">
+        </label>
         <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
         <span class="log-level-chip">${esc(row.level)}</span>
-        <span class="log-source">超核签到</span>
         <code class="log-message" title="${esc(row.message)}">${esc(row.message)}</code>
       </div>
-    </article>`).join("");
+    </article>`;
+  }).join("");
 }
 
 function renderHeader() {
@@ -1533,6 +1592,19 @@ $("time-add").addEventListener("click", () => {
 $("settings-form").addEventListener("submit", saveSettings);
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-level").addEventListener("change", loadLogs);
+$("logs-copy").addEventListener("click", copySelectedLogs);
+$("logs-clear-selection").addEventListener("click", () => {
+  state.logs.selected.clear();
+  renderLogs();
+});
+$("logs-list").addEventListener("change", (event) => {
+  const checkbox = event.target.closest("input[data-log-select]");
+  if (!checkbox) return;
+  const key = checkbox.dataset.logSelect;
+  if (checkbox.checked) state.logs.selected.add(key);
+  else state.logs.selected.delete(key);
+  renderLogSelectionControls();
+});
 $("logs-search").addEventListener("input", (event) => {
   state.logs.query = event.target.value;
   renderLogs();

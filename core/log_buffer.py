@@ -26,7 +26,7 @@ class PluginLogBuffer(logging.Handler):
         self.max_records = max(1, int(max_records))
         self._records: deque[dict[str, str]] = deque(maxlen=self.max_records)
         self._lock = RLock()
-        self._previous_logger_level: int | None = None
+        self._previous_logger_level: int | str | None = None
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -68,11 +68,18 @@ def attach_log_buffer(logger: Any, buffer: PluginLogBuffer) -> bool:
     add_handler = getattr(logger, "addHandler", None)
     if not callable(add_handler):
         return False
-    # AstrBot normally runs at INFO. Lower the standard logger only while this
-    # buffer is attached so DEBUG diagnostics also reach the WebUI, then restore it.
-    if isinstance(logger, logging.Logger) and logger.getEffectiveLevel() > logging.DEBUG:
-        buffer._previous_logger_level = logger.level
-        logger.setLevel(logging.DEBUG)
+    # AstrBot's plugin context logger is a logging-compatible facade rather than
+    # always an isinstance(logging.Logger). Lower it only while this buffer is
+    # attached so DEBUG diagnostics reach the WebUI, then restore it.
+    get_effective_level = getattr(logger, "getEffectiveLevel", None)
+    set_level = getattr(logger, "setLevel", None)
+    if callable(get_effective_level) and callable(set_level):
+        try:
+            if get_effective_level() > logging.DEBUG:
+                buffer._previous_logger_level = getattr(logger, "level", logging.NOTSET)
+                set_level(logging.DEBUG)
+        except (TypeError, ValueError):
+            pass
     add_handler(buffer)
     return True
 
@@ -82,10 +89,12 @@ def detach_log_buffer(logger: Any, buffer: PluginLogBuffer) -> None:
     if callable(remove_handler):
         remove_handler(buffer)
     previous = buffer._previous_logger_level
-    if (
-        previous is not None
-        and isinstance(logger, logging.Logger)
-        and logger.level == logging.DEBUG
-    ):
-        logger.setLevel(previous)
-        buffer._previous_logger_level = None
+    get_effective_level = getattr(logger, "getEffectiveLevel", None)
+    set_level = getattr(logger, "setLevel", None)
+    if previous is not None and callable(get_effective_level) and callable(set_level):
+        try:
+            if get_effective_level() == logging.DEBUG:
+                set_level(previous)
+                buffer._previous_logger_level = None
+        except (TypeError, ValueError):
+            pass
