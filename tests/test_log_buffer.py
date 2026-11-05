@@ -113,6 +113,7 @@ def test_management_page_exposes_logs_tab_and_plugin_log_level_dropdown():
     assert 'id="logs-plugin-level"' in html
     assert 'id="logs-plugin-level-wrap"' in html
     assert 'id="logs-plugin-level-hint"' in html
+    assert 'id="logs-level"' not in html
     assert "请在 AstrBot 插件配置中修改" in html
     assert 'aria-checked="true"' in html
     assert 'class="logs-card"' in html
@@ -136,7 +137,7 @@ def test_management_page_exposes_logs_tab_and_plugin_log_level_dropdown():
     assert 'apiPost("panel/log-level"' in source
     assert "limit: 500" in source
     assert 'enhanceSelect($("logs-plugin-level"));' in source
-    assert 'enhanceSelect($("logs-level"));' in source
+    assert "logs-level" not in source
     assert 'const TABS = ["teams", "bindings", "settings", "credentials", "logs"];' in source
 
 

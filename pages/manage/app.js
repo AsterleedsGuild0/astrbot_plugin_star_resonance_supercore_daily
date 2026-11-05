@@ -193,12 +193,11 @@ async function savePluginLogLevel() {
 
 async function loadLogs({ initial = false } = {}) {
   if (state.logs.loading) return;
-  const level = $("logs-level").value;
   state.logs.loading = true;
   state.logs.error = "";
   renderLogs();
   try {
-    const data = await bridge.apiGet("panel/logs", { limit: 500, level });
+    const data = await bridge.apiGet("panel/logs", { limit: 500 });
     state.logs.items = Array.isArray(data.logs) ? [...data.logs].reverse() : [];
     const available = new Set(state.logs.items.map(logKey));
     state.logs.selected = new Set(
@@ -1375,7 +1374,6 @@ function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
   enhanceSelect($("web-theme"));
   enhanceSelect($("logs-plugin-level"));
-  enhanceSelect($("logs-level"));
   createTimePicker($("time-input"), "新增提醒时刻");
   for (const [id, label] of [
     ["monthly-summary-time", "月末总结时间"],
@@ -1745,7 +1743,6 @@ $("activity-parse").addEventListener("click", () => {
 });
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-plugin-level")?.addEventListener("change", savePluginLogLevel);
-$("logs-level").addEventListener("change", loadLogs);
 $("logs-select-all").addEventListener("click", () => {
   const rows = visibleLogs();
   const allSelected = rows.length > 0
