@@ -135,7 +135,7 @@ function setLogAutoRefresh(enabled) {
   syncLogRefreshTimer();
 }
 
-async function loadLogs() {
+async function loadLogs({ initial = false } = {}) {
   if (state.logs.loading) return;
   const level = $("logs-level").value;
   state.logs.loading = true;
@@ -143,17 +143,23 @@ async function loadLogs() {
   renderLogs();
   try {
     const data = await bridge.apiGet("panel/logs", { limit: 500, level });
-    state.logs.items = Array.isArray(data.logs) ? data.logs : [];
+    state.logs.items = Array.isArray(data.logs) ? [...data.logs].reverse() : [];
     const available = new Set(state.logs.items.map(logKey));
     state.logs.selected = new Set(
       [...state.logs.selected].filter((key) => available.has(key)),
     );
   } catch (error) {
-    state.logs.error = error.message || "无法获取插件日志";
+    state.logs.error = error.message || "无法获取日志";
   } finally {
     state.logs.loading = false;
     renderLogs();
+    if (initial) requestAnimationFrame(scrollLogsToBottom);
   }
+}
+
+function scrollLogsToBottom() {
+  const list = $("logs-list");
+  if (list) list.scrollTop = list.scrollHeight;
 }
 
 function selectedLogsText() {
@@ -243,11 +249,17 @@ function selectedLogs() {
 }
 
 function renderLogSelectionControls() {
+  const visible = visibleLogs();
   const count = selectedLogs().length;
-  const countLabel = $("logs-selected-count");
+  const selectAllButton = $("logs-select-all");
   const copyButton = $("logs-copy");
   const clearButton = $("logs-clear-selection");
-  if (countLabel) countLabel.textContent = count ? `已选 ${count} 条` : "未选择日志";
+  const allVisibleSelected = visible.length > 0
+    && visible.every((row) => state.logs.selected.has(logKey(row)));
+  if (selectAllButton) {
+    selectAllButton.disabled = visible.length === 0;
+    selectAllButton.textContent = allVisibleSelected ? "取消全选" : "全选";
+  }
   if (copyButton) copyButton.disabled = count === 0;
   if (clearButton) clearButton.disabled = count === 0;
 }
@@ -260,15 +272,8 @@ function renderLogs() {
   renderLogSelectionControls();
   const status = $("logs-status");
   if (status) {
-    status.textContent = state.logs.loading
-      ? "正在读取日志……"
-      : state.logs.error
-        ? `加载失败：${state.logs.error}`
-        : state.logs.items.length
-          ? state.logs.query.trim()
-            ? `匹配 ${rows.length} / ${state.logs.items.length} 条日志`
-            : `显示最近 ${state.logs.items.length} 条日志`
-          : "当前没有可显示的插件日志";
+    const selectedCount = selectedLogs().length;
+    status.textContent = `显示最近 ${state.logs.items.length} 条日志${selectedCount ? `，已勾选 ${selectedCount} 条` : ""}`;
   }
   if (state.logs.loading && !state.logs.items.length) {
     list.innerHTML = '<div class="logs-empty">正在读取日志……</div>';
@@ -279,7 +284,7 @@ function renderLogs() {
     return;
   }
   if (!state.logs.items.length) {
-    list.innerHTML = '<div class="logs-empty">当前没有可显示的插件日志。</div>';
+    list.innerHTML = '<div class="logs-empty">当前没有可显示的日志。</div>';
     return;
   }
   if (!rows.length) {
@@ -1387,7 +1392,7 @@ function selectTab(name, focus = false) {
   }
   if (name === "bindings" && state.selectedBot) loadGroups(state.selectedBot);
   if (name === "credentials") loadCredentials();
-  if (name === "logs") loadLogs();
+  if (name === "logs") loadLogs({ initial: true });
   syncLogRefreshTimer();
 }
 
@@ -1592,6 +1597,17 @@ $("time-add").addEventListener("click", () => {
 $("settings-form").addEventListener("submit", saveSettings);
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-level").addEventListener("change", loadLogs);
+$("logs-select-all").addEventListener("click", () => {
+  const rows = visibleLogs();
+  const allSelected = rows.length > 0
+    && rows.every((row) => state.logs.selected.has(logKey(row)));
+  rows.forEach((row) => {
+    const key = logKey(row);
+    if (allSelected) state.logs.selected.delete(key);
+    else state.logs.selected.add(key);
+  });
+  renderLogs();
+});
 $("logs-copy").addEventListener("click", copySelectedLogs);
 $("logs-clear-selection").addEventListener("click", () => {
   state.logs.selected.clear();
@@ -1603,7 +1619,7 @@ $("logs-list").addEventListener("change", (event) => {
   const key = checkbox.dataset.logSelect;
   if (checkbox.checked) state.logs.selected.add(key);
   else state.logs.selected.delete(key);
-  renderLogSelectionControls();
+  renderLogs();
 });
 $("logs-search").addEventListener("input", (event) => {
   state.logs.query = event.target.value;

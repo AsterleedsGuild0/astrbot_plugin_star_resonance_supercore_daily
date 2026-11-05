@@ -193,15 +193,13 @@ h1 {
   line-height: 1.25;
 }
 
-.brand-sub {
-  margin-top: 2px;
-  color: var(--ink-3);
-  font-size: 13px;
-  letter-spacing: 0.04em;
-}
-
 .version {
-  margin-left: 6px;
+  margin-left: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
   font-variant-numeric: tabular-nums;
 }
 
@@ -318,14 +316,6 @@ h1 {
 .tab-note {
   font-size: 12px;
   margin-left: 2px;
-}
-
-.theme-following {
-  align-self: center;
-  margin-left: auto;
-  color: var(--ink-3);
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------ 通用组件 */
@@ -1829,10 +1819,6 @@ h1 {
     overflow-x: auto;
   }
 
-  .theme-following {
-    width: 100%;
-    margin-left: 4px;
-  }
 }
 
 
@@ -2766,23 +2752,8 @@ h1 {
 .logs-head {
   position: relative;
   z-index: 3;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 24px;
-  padding: 21px 24px 18px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--line-neutral);
-}
-
-.logs-kicker {
-  display: block;
-  color: var(--accent-strong);
-  font: 11px/1.2 var(--font-num), sans-serif;
-  letter-spacing: 0.14em;
-}
-
-.logs-heading .section-title {
-  margin-top: 5px;
 }
 
 .logs-actions {
@@ -2790,29 +2761,17 @@ h1 {
   z-index: 4;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
   gap: 10px;
-  flex: none;
-}
-
-.logs-batch-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
   width: 100%;
-  justify-content: flex-end;
-}
-
-.logs-selected-count {
-  margin-right: auto;
-  color: var(--ink-3);
-  font-size: 12px;
+  min-width: max-content;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
 }
 
 .logs-search {
   width: min(240px, 30vw);
+  flex: 0 1 240px;
   margin: 0;
 }
 
@@ -2989,12 +2948,7 @@ h1 {
 
 @media (max-width: 720px) {
   .logs-head {
-    display: block;
-    padding: 18px;
-  }
-
-  .logs-actions {
-    margin-top: 16px;
+    padding: 14px 18px;
   }
 
   .logs-status-line {

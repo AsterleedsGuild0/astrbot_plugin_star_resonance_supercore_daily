@@ -117,8 +117,9 @@ def log_request(
     visible_url = request_url(url, params)
     logger.info("[超核签到] http_request method=%s url=%s", method.upper(), visible_url)
     logger.debug(
-        "[超核签到] http_request_debug method=%s params=%s headers=%s body=%s",
+        "[超核签到] http_request_debug method=%s url=%s params=%s headers=%s body=%s",
         method.upper(),
+        visible_url,
         _text(params or {}),
         _text(headers or {}),
         _text(body) if body is not None else "<none>",
@@ -144,8 +145,9 @@ def log_response(
         elapsed_ms,
     )
     logger.debug(
-        "[超核签到] http_response_debug method=%s status=%s headers=%s body=%s",
+        "[超核签到] http_response_debug method=%s url=%s status=%s headers=%s body=%s",
         method.upper(),
+        url,
         status,
         _text(headers or {}),
         _text(body) if body is not None else "<none>",
