@@ -41,11 +41,17 @@ def test_management_page_exposes_logs_tab_and_refresh_flow():
     assert 'id="tab-logs"' in html
     assert 'id="panel-logs"' in html
     assert 'id="logs-refresh"' in html
+    assert 'id="logs-search"' in html
+    assert 'id="logs-auto-refresh"' in html
     assert 'class="logs-card"' in html
     assert 'class="log-row-meta"' in source
     assert 'class="log-source"' in source
+    assert 'function visibleLogs()' in source
+    assert 'setInterval(() => loadLogs(), 5000)' in source
+    assert 'white-space: nowrap' in (ROOT / "pages/manage/style.css").read_text(encoding="utf-8")
     assert '"logs"' in source
     assert 'apiGet("panel/logs"' in source
+    assert 'limit: 500' in source
     assert 'enhanceSelect($("logs-level"));' in source
     assert 'const TABS = ["teams", "bindings", "settings", "credentials", "logs"];' in source
 
@@ -66,3 +72,6 @@ def test_management_log_endpoint_returns_recent_rows(tmp_path):
     assert data["logs"][0]["level"] == "WARNING"
     assert data["logs"][0]["message"] == "[超核签到] synthetic warning"
     assert data["limit"] == 1
+
+    _, capped = panel_call(module, plugin, "panel_logs", query={"limit": "9999"})
+    assert capped["limit"] == 500
