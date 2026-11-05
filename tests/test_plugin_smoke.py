@@ -654,6 +654,8 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
         "daily_checkin", "paid_checkin", "daily_login_reward",
         "login_streak_reward", "daily_spend_reward", "spend_streak_reward",
     }
+    for item in ("每日签到积分", "消费签到积分", "每日登录礼", "累登礼", "每日消费礼", "累充礼"):
+        assert item in module.CONSENT_TEXT
     # 管理页面显示的版本必须与 WebUI 读取的 metadata.yaml 一致。
     metadata = (Path(__file__).resolve().parent.parent / "metadata.yaml").read_text(encoding="utf-8")
     assert f"version: {data['version']}" in metadata.splitlines()
