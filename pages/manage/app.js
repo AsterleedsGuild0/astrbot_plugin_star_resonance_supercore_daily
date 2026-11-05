@@ -20,6 +20,7 @@ const state = {
   markingCheckin: new Set(),
   mapping: null,
   times: [],
+  logs: {items: [], loading: false, error: ""},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -115,6 +116,22 @@ async function loadGroups(platformId, force = false) {
   renderGroups();
 }
 
+async function loadLogs() {
+  const level = $("logs-level").value;
+  state.logs.loading = true;
+  state.logs.error = "";
+  renderLogs();
+  try {
+    const data = await bridge.apiGet("panel/logs", { limit: 200, level });
+    state.logs.items = Array.isArray(data.logs) ? data.logs : [];
+  } catch (error) {
+    state.logs.error = error.message || "无法获取插件日志";
+  } finally {
+    state.logs.loading = false;
+    renderLogs();
+  }
+}
+
 async function load() {
   $("banner").hidden = true;
   try {
@@ -155,6 +172,40 @@ function applyScheme() {
 }
 
 /* ------------------------------------------------------------------ 页头 */
+
+function renderLogs() {
+  const list = $("logs-list");
+  if (!list) return;
+  list.setAttribute("aria-busy", String(state.logs.loading));
+  const status = $("logs-status");
+  if (status) {
+    status.textContent = state.logs.loading
+      ? "正在读取日志……"
+      : state.logs.error
+        ? `加载失败：${state.logs.error}`
+        : state.logs.items.length
+          ? `显示最近 ${state.logs.items.length} 条日志`
+          : "当前没有可显示的插件日志";
+  }
+  if (state.logs.loading && !state.logs.items.length) {
+    list.innerHTML = '<div class="logs-empty">正在读取日志……</div>';
+    return;
+  }
+  if (state.logs.error && !state.logs.items.length) {
+    list.innerHTML = `<div class="logs-empty is-error">${esc(state.logs.error)}</div>`;
+    return;
+  }
+  if (!state.logs.items.length) {
+    list.innerHTML = '<div class="logs-empty">当前没有可显示的插件日志。</div>';
+    return;
+  }
+  list.innerHTML = state.logs.items.map((row) => `
+    <article class="log-row log-${esc(String(row.level || "INFO").toLowerCase())}">
+      <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
+      <span class="log-level-chip">${esc(row.level)}</span>
+      <code class="log-message">${esc(row.message)}</code>
+    </article>`).join("");
+}
 
 function renderHeader() {
   const ov = state.overview;
@@ -1224,7 +1275,7 @@ async function saveSettings(event) {
 
 /* ------------------------------------------------------------------ 标签页 */
 
-const TABS = ["teams", "bindings", "settings", "credentials"];
+const TABS = ["teams", "bindings", "settings", "credentials", "logs"];
 
 function selectTab(name, focus = false) {
   if (name !== "credentials") closeCredentialForm();
@@ -1238,6 +1289,7 @@ function selectTab(name, focus = false) {
   }
   if (name === "bindings" && state.selectedBot) loadGroups(state.selectedBot);
   if (name === "credentials") loadCredentials();
+  if (name === "logs") loadLogs();
 }
 
 /* ------------------------------------------------------------------ 渲染与事件 */
@@ -1249,6 +1301,7 @@ function renderAll() {
   renderGroups();
   renderBindingTable();
   fillSettings();
+  renderLogs();
 }
 
 document.addEventListener("click", async (event) => {
@@ -1438,6 +1491,8 @@ $("time-add").addEventListener("click", () => {
 });
 
 $("settings-form").addEventListener("submit", saveSettings);
+$("logs-refresh").addEventListener("click", loadLogs);
+$("logs-level").addEventListener("change", loadLogs);
 
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest(".mapping-form");

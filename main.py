@@ -21,12 +21,13 @@ from .core.binding import BoundGroupFilter, CredentialMessageFilter
 from .core.claims import CLAIM_MESSAGES
 from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
 from .core.qr_login import QRLogin
+from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from .core.onebot import bot_self_id, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.7.11"
+PLUGIN_VERSION = "v0.7.12"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -51,6 +52,8 @@ class SupercoreCheckin(Star):
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
+        self._log_buffer = PluginLogBuffer()
+        self._log_buffer_attached = attach_log_buffer(logger, self._log_buffer)
         binding.consent_pending = self._consent_pending
         binding.session_active = self._session_active
         self._scheduler = TaskScheduler(
@@ -99,6 +102,7 @@ class SupercoreCheckin(Star):
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
+            ("logs", self.panel_logs, "GET"),
         ):
             context.register_web_api(
                 f"/{PLUGIN_NAME}/panel/{route}", handler, [method], "超核签到管理"
@@ -118,6 +122,10 @@ class SupercoreCheckin(Star):
             registered[:] = [
                 api for api in registered if getattr(api[1], "__self__", None) is not self
             ]
+        if self._log_buffer_attached:
+            detach_log_buffer(logger, self._log_buffer)
+            self._log_buffer_attached = False
+        self._log_buffer.close()
         binding.consent_pending = lambda platform, sender: False
         binding.session_active = lambda platform, sender, group_id="": False
     # ---------------------------------------------------------------- 通用
@@ -2309,6 +2317,24 @@ class SupercoreCheckin(Star):
             return json_response({"done": False, "unmarked": self.store.unmark_done(team_id, qq)})
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
+
+    async def panel_logs(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        raw_limit = request.query.get("limit", "200")
+        try:
+            limit = max(1, min(int(raw_limit), 200))
+        except (TypeError, ValueError):
+            limit = 200
+        level = str(request.query.get("level", "") or "").upper()
+        if level not in {"", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            level = ""
+        return json_response({
+            "logs": self._log_buffer.snapshot(level=level, limit=limit),
+            "limit": limit,
+            "level": level,
+        })
 
     async def panel_credentials(self):
         denied = self._panel_denied()

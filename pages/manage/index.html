@@ -50,6 +50,7 @@
           <button class="tab" role="tab" id="tab-bindings" aria-controls="panel-bindings" aria-selected="false" tabindex="-1">绑定</button>
           <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
           <button class="tab" role="tab" id="tab-credentials" aria-controls="panel-credentials" aria-selected="false" tabindex="-1">凭证</button>
+          <button class="tab" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1">日志</button>
         </nav>
         <span class="theme-following">跟随 AstrBot 主题</span>
       </div>
@@ -215,6 +216,31 @@
             </div>
           </form>
           <div id="credentials-list" aria-busy="false"></div>
+        </section>
+
+        <section class="panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+          <div class="logs-head">
+            <div>
+              <h2 class="section-title">插件日志</h2>
+              <p class="section-note">仅展示本插件最近运行期间的日志，最多保留 500 条；重启或重载插件后清空，不读取 AstrBot 全局日志。</p>
+            </div>
+            <div class="logs-actions">
+              <label class="log-level">
+                <span>级别</span>
+                <select id="logs-level">
+                  <option value="">全部</option>
+                  <option value="DEBUG">调试</option>
+                  <option value="INFO">信息</option>
+                  <option value="WARNING">警告</option>
+                  <option value="ERROR">错误</option>
+                  <option value="CRITICAL">严重</option>
+                </select>
+              </label>
+              <button class="btn btn-quiet" type="button" id="logs-refresh">刷新日志</button>
+            </div>
+          </div>
+          <p id="logs-status" class="section-note" role="status" aria-live="polite"></p>
+          <div id="logs-list" class="logs-list" aria-live="polite" aria-busy="false"></div>
         </section>
       </main>
 
