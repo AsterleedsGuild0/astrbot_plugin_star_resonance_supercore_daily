@@ -2544,6 +2544,152 @@ h1 {
   padding: 12px;
 }
 
+/* 队员卡片上的签到任务多选下拉：勾选顺序即执行顺序。 */
+.claim-picker {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.claim-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.claim-summary {
+  overflow: hidden;
+  max-width: 22ch;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.claim-trigger[aria-expanded="true"] .select-chevron {
+  transform: rotate(225deg) translate(-1px, -1px);
+}
+
+.claim-menu {
+  position: absolute;
+  z-index: 45;
+  bottom: calc(100% + 7px);
+  right: 0;
+  width: min(300px, calc(100vw - 48px));
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.claim-options {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.claim-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.claim-option:hover,
+.claim-option:focus-visible,
+.claim-option.is-selected {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.claim-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.claim-order {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.claim-option:not(.is-selected) .claim-order {
+  display: none;
+}
+
+.claim-option:not(.is-selected)::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+}
+
+.claim-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claim-note {
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.claim-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-neutral);
+}
+
+.claim-actions small {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+@media (max-width: 560px) {
+  .claim-picker,
+  .claim-trigger {
+    width: 100%;
+  }
+
+  .claim-menu {
+    right: auto;
+    left: 0;
+    width: 100%;
+  }
+
+  .claim-summary {
+    max-width: none;
+    margin-left: auto;
+  }
+}
+
 .picker-head,
 .picker-actions,
 .picker-time-row {

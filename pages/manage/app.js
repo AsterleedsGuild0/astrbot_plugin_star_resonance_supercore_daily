@@ -19,6 +19,8 @@ const state = {
   savingGoal: new Set(),
   markingCheckin: new Set(),
   claiming: new Map(),
+  claimTasks: new Map(),
+  claimOpen: null,
   mapping: null,
   times: [],
   activeTab: "teams",
@@ -545,15 +547,53 @@ function statusChip(team) {
   return `<span class="chip chip-warn">${ICONS.bell}<span class="num">${pending}</span> 人未签${esc(tail)}</span>`;
 }
 
+// Panel task catalogue comes from the backend so the panel and the scheduled
+// jobs keep one mapping. Falls back to the daily sign-in only.
+const FALLBACK_CLAIM_TASKS = [{ id: "daily_checkin", label: "每日签到", note: "默认", default: true }];
+
+function claimTasks() {
+  const list = state.overview?.claim_tasks;
+  return Array.isArray(list) && list.length ? list : FALLBACK_CLAIM_TASKS;
+}
+
+function defaultClaimTasks() {
+  const selected = claimTasks().filter((task) => task.default).map((task) => task.id);
+  return selected.length ? selected : ["daily_checkin"];
+}
+
+function claimSelection(member, team) {
+  const key = `${team.team_id}:${member.member_id}`;
+  const stored = state.claimTasks.get(key);
+  if (!stored) return defaultClaimTasks();
+  const known = new Set(claimTasks().map((task) => task.id));
+  return stored.filter((id) => known.has(id));
+}
+
+function claimTaskPicker(member, team) {
+  const key = `${team.team_id}:${member.member_id}`;
+  const open = state.claimOpen === key;
+  const selected = claimSelection(member, team);
+  const busy = Boolean(state.claiming.get(team.team_id) || team.claiming);
+  const items = claimTasks().map((task) => {
+    const order = selected.indexOf(task.id);
+    const badge = order === -1 ? "" : `<span class="claim-order" aria-hidden="true">${order + 1}</span>`;
+    return `<li><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span><span class="claim-note">${esc(task.note || "")}</span></button></li>`;
+  }).join("");
+  const summary = selected.length
+    ? selected.map((id) => claimTasks().find((task) => task.id === id)?.label || id).join(" → ")
+    : "请选择任务";
+  const menuId = `claim-menu-${esc(team.team_id)}-${esc(member.member_id)}`;
+  return `<div class="claim-picker${open ? " is-open" : ""}">
+    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? "disabled" : ""}>签到 <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
+    ${open ? `<div class="claim-menu" id="${menuId}" role="listbox" aria-multiselectable="true" aria-label="签到任务（按勾选顺序执行）"><ul class="claim-options">${items}</ul>
+      <div class="claim-actions"><small>按勾选顺序执行，任务间隔 1 秒</small><button class="btn btn-primary btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy || !selected.length ? "disabled" : ""}>${busy ? "执行中…" : "执行"}</button></div></div>` : ""}
+  </div>`;
+}
+
 function checkinControl(member, team) {
   if (!team.server_team_id) return "";
   const hasUsable = member.has_usable_credential ?? (member.has_credential || member.source === "server");
-  if (hasUsable) {
-    const claimingMember = state.claiming.get(team.team_id);
-    const busy = Boolean(claimingMember || team.claiming);
-    const active = claimingMember === member.member_id || (!claimingMember && Boolean(team.claiming));
-    return `<button class="btn btn-quiet btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? "正在签到…" : "签到"}</button>`;
-  }
+  if (hasUsable) return claimTaskPicker(member, team);
   if (!member.mapped) return "";
   const marked = member.source === "self" || member.source === "admin";
   const key = `${team.team_id}:${member.member_id}`;
@@ -1128,10 +1168,23 @@ function closePickerMenus(except = null) {
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".custom-select, .picker-shell")) closePickerMenus();
+  if (state.claimOpen && !event.target.closest(".claim-picker")) {
+    state.claimOpen = null;
+    renderTeams();
+  }
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closePickerMenus();
+  if (event.key !== "Escape") return;
+  closePickerMenus();
+  if (state.claimOpen) {
+    const trigger = document.querySelector(
+      `.claim-trigger[data-team="${CSS.escape(state.claimOpen.split(":")[0])}"]`
+    );
+    state.claimOpen = null;
+    renderTeams();
+    trigger?.focus();
+  }
 });
 
 function enhanceSelect(select) {
@@ -1629,19 +1682,50 @@ document.addEventListener("click", async (event) => {
       state.markingCheckin.delete(key);
       renderTeams();
     }
+  } else if (action === "toggle-claim-menu") {
+    const key = `${target.dataset.team}:${target.dataset.member}`;
+    state.claimOpen = state.claimOpen === key ? null : key;
+    renderTeams();
+    if (state.claimOpen) {
+      document.querySelector(`.claim-menu[role="listbox"] .claim-option`)?.focus();
+    }
+  } else if (action === "toggle-claim-task") {
+    const { team: id, member: memberId, task } = target.dataset;
+    const member = state.overview?.teams
+      ?.find((item) => item.team_id === id)
+      ?.members?.find((item) => item.member_id === memberId);
+    if (!id || !memberId || !task || !member || state.claiming.has(id)) return;
+    const key = `${id}:${memberId}`;
+    const selected = claimSelection(member, state.overview.teams.find((item) => item.team_id === id));
+    // Selection order is execution order: unchecking keeps the rest, re-checking appends.
+    state.claimTasks.set(
+      key,
+      selected.includes(task) ? selected.filter((item) => item !== task) : [...selected, task],
+    );
+    renderTeams();
+    document.querySelector(`[data-action="toggle-claim-task"][data-task="${CSS.escape(task)}"]`)?.focus();
   } else if (action === "member-claim") {
     const id = target.dataset.team;
     const memberId = target.dataset.member;
     const team = state.overview?.teams?.find((item) => item.team_id === id);
-    if (!id || !memberId || state.claiming.has(id) || team?.claiming) return;
+    const member = team?.members?.find((item) => item.member_id === memberId);
+    if (!id || !memberId || !member || state.claiming.has(id) || team?.claiming) return;
+    const tasks = claimSelection(member, team);
+    if (!tasks.length) return;
     state.claiming.set(id, memberId);
+    state.claimOpen = null;
     renderTeams();
     try {
-      const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId });
+      const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId, tasks });
       await loadOverview();
       renderAll();
-      const ok = res?.status === "claimed" || res?.status === "already";
-      showToast(res?.message || (ok ? "今日签到积分已领取" : "操作未完成"), ok ? "ok" : "bad");
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      const label = (taskId) => claimTasks().find((task) => task.id === taskId)?.label || taskId;
+      // The toast renders textContent, so multi-line joins would collapse anyway.
+      const summary = rows.map((row) => `${label(row.task)}：${row.message}`).join("；");
+      const ok = rows.length > 0 && rows.every((row) => row.status === "claimed" || row.status === "already");
+      showToast(summary || "操作未完成", ok ? "ok" : "bad");
+      state.claimTasks.delete(`${id}:${memberId}`);
     } catch (error) {
       showToast(error.message || "签到失败", "bad");
     } finally {

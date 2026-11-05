@@ -11,12 +11,12 @@ from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
 from . import timeutil
-from .claims import claim_outcome
+from .claims import PANEL_TASKS, PANEL_TASK_IDS, claim_outcome
 from .credentials import (
     CredentialError, CredentialStore, ROLE_FLOW_IDS, request_activity,
     resolve_claim_role, role_from_member,
 )
-from .store import MAX_TEAM_MEMBERS, Store, TeamError
+from .store import DEFAULT_FLOW_MAP, MAX_TEAM_MEMBERS, Store, TeamError
 
 _MESSAGES = {
     "no_credential": "请先私聊 Bot 发送「超核 登录」，再刷新或建队。",
@@ -30,11 +30,15 @@ _MESSAGES = {
     "missing_team": "小队不存在。",
     "storage": "活动数据或凭证保存失败，请联系管理员。",
     "missing_role": "未找到本人游戏角色，请先登录游戏并刷新小队。",
+    "missing_member": "活动队员不存在。",
+    "invalid_task": "签到任务无效。",
 }
 _REWARD_FLOWS = {
     str(points): str(flow)
     for points, flow in zip((10, 50, 100, 200, 300), range(522116, 522121))
 }
+# Panel task id -> DEFAULT_FLOW_MAP keys; one place for both display and execution.
+_TASK_KEYS = {task["id"]: task["keys"] for task in PANEL_TASKS}
 
 
 class ActivityError(Exception):
@@ -243,6 +247,29 @@ def _attach_points(snapshot: dict, business: dict, at: datetime) -> None:
     snapshot["synced_at"] = at.astimezone(timeutil.TZ).isoformat(timespec="seconds")
 
 
+def _hold_remain(business: dict, flow_id: int) -> int | None:
+    """Read one flow's remaining quota; None means the field is absent or unusable."""
+    holds = business.get("holdList")
+    if not isinstance(holds, dict):
+        raise ActivityError("format")
+    quota = holds.get(str(flow_id))
+    if not isinstance(quota, dict) or "remain" not in quota:
+        return None
+    try:
+        return _integer(quota["remain"])
+    except ActivityError:
+        return None
+
+
+def _hold_qualified(business: dict, flow_id: int) -> bool:
+    """`giftQualified` false is the only explicit disqualification we trust."""
+    holds = business.get("holdList")
+    if not isinstance(holds, dict):
+        raise ActivityError("format")
+    quota = holds.get(str(flow_id))
+    return not (isinstance(quota, dict) and quota.get("giftQualified") in (0, "0", False))
+
+
 def _personal_quota_state(
     business: dict, at: datetime, revision: str | None
 ) -> tuple[dict, int | None, bool]:
@@ -295,11 +322,13 @@ class ActivityService:
         *,
         client=None,
         clock=timeutil.now,
+        sleep=asyncio.sleep,
     ):
         self.store = store
         self.credentials = credentials
         self.client = client
         self.clock = clock
+        self._sleep = sleep
         self._locks: dict[str, asyncio.Lock] = {}
         self._slots: dict[str, tuple[str, dict[str, str | None]]] = {}
 
@@ -955,3 +984,278 @@ class ActivityService:
             except (OSError, TeamError):
                 raise ActivityError("storage") from None
             return results
+
+    async def run_panel_tasks(
+        self,
+        team_id: str,
+        *,
+        target_qq: str,
+        tasks: list[str],
+        interval: float = 1.0,
+        sleep=None,
+    ) -> list[dict[str, object]]:
+        """Run the selected panel tasks for one member, in the given order.
+
+        The whole run holds one team lock, so the per-task helpers below never
+        take it themselves. Role correction and the first 521971 read are shared;
+        each task re-reads 521971 only after it sent a write request.
+        """
+        if not tasks or any(task not in PANEL_TASK_IDS for task in tasks):
+            raise ActivityError("invalid_task")
+        wait = self._sleep if sleep is None else sleep
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            if team.get("server_team_id") is None:
+                raise ActivityError("missing_team")
+            found = next(
+                (
+                    (member_id, mate)
+                    for member_id, mate in (team.get("activity_members") or {}).items()
+                    if mate.get("reminder_qq") == target_qq or mate.get("uid") == target_qq
+                ),
+                None,
+            )
+            if found is None:
+                raise ActivityError("missing_member")
+            member_id, mate = found
+            plan = [
+                (task, [int(DEFAULT_FLOW_MAP[key]) for key in _TASK_KEYS[task]])
+                for task in tasks
+            ]
+            at = self.clock().astimezone(timeutil.TZ)
+            record = self._panel_record(team, mate.get("uid") or "")
+            if record is None:
+                return self._panel_abort(member_id, plan, "no_credential", at)
+            try:
+                record, quota = await self._panel_prepare(record, team_id)
+            except ActivityError as error:
+                status = (
+                    "no_role"
+                    if error.code == "missing_role"
+                    else "invalid_credential"
+                    if error.code == "invalid_credential"
+                    else "failed"
+                )
+                return self._panel_abort(member_id, plan, status, at)
+            results: list[dict[str, object]] = []
+            for index, (task, flow_ids) in enumerate(plan):
+                if index:
+                    await wait(interval)
+                status = "failed"
+                try:
+                    if task == "daily_checkin":
+                        status, quota = await self._panel_daily(record, quota, team_id)
+                    else:
+                        status, quota = await self._panel_rewards(
+                            record, quota, team_id, flow_ids
+                        )
+                except ActivityError as error:
+                    status = (
+                        "invalid_credential"
+                        if error.code == "invalid_credential"
+                        else "no_role"
+                        if error.code == "missing_role"
+                        else "failed"
+                    )
+                results.append(self._panel_result(member_id, task, status, at))
+                if status == "invalid_credential":
+                    # The same rejected credential cannot serve later tasks.
+                    results.extend(
+                        self._panel_result(member_id, rest, status, at)
+                        for rest, _ in plan[index + 1:]
+                    )
+                    break
+            self._panel_persist(team_id, team, member_id, results, quota, record, at)
+            return results
+
+    def _panel_record(self, team: dict, owner: str) -> dict | None:
+        existing = self.credentials.get(owner) if owner else None
+        if existing and (
+            not existing.get("verified")
+            or str(existing.get("team_id")) != team["server_team_id"]
+        ):
+            existing = None
+        return existing if existing and not existing.get("invalid") else None
+
+    async def _panel_prepare(self, record: dict, team_id: str) -> tuple[dict, dict]:
+        """Correct the role once, then read the shared 521971 quota table once."""
+        owner = record["owner_qq"]
+        business = await self._query(record, 522109, team_id)
+        identity = _team_snapshot(business, record)["identity"]
+        if identity is None:
+            raise ActivityError("missing_role")
+        identity["role"] = await self._claim_role(record, identity["role"], team_id)
+        updated = self.credentials.update_identity(
+            owner, expected_headers=record["headers"], **identity
+        )
+        fresh = self.credentials.usable(owner)
+        if not updated or fresh is None:
+            raise ActivityError("no_credential")
+        quota = await self._query(fresh, 521971, team_id)
+        self._used(fresh)
+        return fresh, quota
+
+    async def _panel_daily(
+        self, record: dict, quota: dict, team_id: str
+    ) -> tuple[str, dict]:
+        """522114 keeps the command path's pre-check and post-check semantics."""
+        remaining = _hold_remain(quota, 522114)
+        if remaining is None:
+            return "failed", quota
+        if remaining == 0:
+            return "already", quota
+        if not _hold_qualified(quota, 522114):
+            return "not_logged_in", quota
+        payload = await request_activity(
+            record["headers"],
+            522114,
+            client=self.client,
+            role=record["role"],
+            nickname=record.get("nickname", ""),
+            avatar=record.get("avatar", ""),
+        )
+        status = claim_outcome(payload)
+        if status == "invalid_credential":
+            self._panel_invalidate(record, team_id)
+            raise ActivityError("invalid_credential")
+        confirmed = await self._query(record, 521971, team_id)
+        if _hold_remain(confirmed, 522114) != 0:
+            return ("unconfirmed" if status == "claimed" else status), confirmed
+        return status, confirmed
+
+    async def _panel_rewards(
+        self, record: dict, quota: dict, team_id: str, flow_ids: list[int]
+    ) -> tuple[str, dict]:
+        """Reward tasks: skip already-claimed or explicitly disqualified flows.
+
+        An absent `remain` is unknown, not claimable, so it is never sent. A flow
+        whose `giftQualified` is explicitly false is reported as ineligible rather
+        than as already claimed.
+        """
+        claimed_flows, ineligible, sent = [], [], []
+        for flow in flow_ids:
+            remaining = _hold_remain(quota, flow)
+            if remaining is None:
+                continue
+            if remaining == 0:
+                claimed_flows.append(flow)
+            elif not _hold_qualified(quota, flow):
+                ineligible.append(flow)
+            else:
+                sent.append(flow)
+        if not sent:
+            if claimed_flows and not ineligible:
+                return "already", quota
+            if ineligible and not claimed_flows:
+                return "ineligible", quota
+            return "ineligible" if ineligible else "failed", quota
+        outcomes = []
+        for flow in sent:
+            payload = await request_activity(
+                record["headers"],
+                flow,
+                client=self.client,
+                role=record["role"],
+                nickname=record.get("nickname", ""),
+                avatar=record.get("avatar", ""),
+            )
+            outcome = claim_outcome(payload)
+            if outcome == "invalid_credential":
+                self._panel_invalidate(record, team_id)
+                raise ActivityError("invalid_credential")
+            outcomes.append(outcome)
+        confirmed = await self._query(record, 521971, team_id)
+        if not all(_hold_remain(confirmed, flow) == 0 for flow in sent):
+            # A write response is not proof of the resulting state.
+            return ("unconfirmed" if "claimed" in outcomes else outcomes[0]), confirmed
+        # Every sent flow is now claimed; report the weakest outcome that occurred.
+        if all(item == "claimed" for item in outcomes):
+            return "claimed", confirmed
+        if all(item == "already" for item in outcomes):
+            return "already", confirmed
+        return next(item for item in outcomes if item != "claimed"), confirmed
+
+    def _panel_invalidate(self, record: dict, team_id: str) -> None:
+        try:
+            invalidated = self.credentials.mark_invalid(
+                record["owner_qq"], expected_headers=record["headers"]
+            )
+            if invalidated:
+                self.store.mark_credential_invalid(team_id, record["owner_qq"])
+        except (CredentialError, OSError, TeamError):
+            raise ActivityError("storage") from None
+
+    def _panel_abort(
+        self,
+        member_id: str,
+        plan: list[tuple[str, list[int]]],
+        status: str,
+        at: datetime,
+    ) -> list[dict[str, object]]:
+        """Report one fixed status for every selected task without any request.
+
+        Nothing was sent, so no claim observation is written: the member's stored
+        state must keep whatever the last real read produced.
+        """
+        return [self._panel_result(member_id, task, status, at) for task, _ in plan]
+
+    def _panel_persist(
+        self,
+        team_id: str,
+        team: dict,
+        member_id: str,
+        results: list[dict[str, object]],
+        quota: dict | None,
+        record: dict | None,
+        at: datetime,
+    ) -> None:
+        """Persist the run once; only the daily sign-in result is a claim record.
+
+        `claims` is the per-day sign-in ledger the roster and reminders read, so a
+        reward-only run must not write into it. Per-task detail stays in the panel
+        response instead of being written N times.
+        """
+        states = dict(team.get("gift_states", {}))
+        daily = next(
+            (row for row in results if row["task"] == "daily_checkin"), None
+        )
+        previous = dict(states.get(member_id) or {})
+        if quota is not None and record is not None:
+            state = _personal_quota_state(quota, at, record["revision"])[0]
+        else:
+            state = previous
+        if daily is not None:
+            states[member_id] = {
+                **state,
+                "claim_status": daily["status"],
+                "claim_at": daily["at"],
+            }
+            try:
+                self.store.record_claim_result(team_id, member_id, dict(daily))
+            except (OSError, TeamError):
+                raise ActivityError("storage") from None
+        else:
+            # Keep whatever the last sign-in attempt reported.
+            states[member_id] = {
+                **state,
+                **{
+                    key: previous[key]
+                    for key in ("claim_status", "claim_at")
+                    if key in previous
+                },
+            }
+        try:
+            self.store.record_activity_observations(team_id, states, at=at)
+        except (OSError, TeamError):
+            raise ActivityError("storage") from None
+
+    @staticmethod
+    def _panel_result(
+        member_id: str, task: str, status: str, at: datetime
+    ) -> dict[str, object]:
+        return {
+            "member_id": member_id,
+            "task": task,
+            "status": status,
+            "at": at.isoformat(timespec="seconds"),
+        }

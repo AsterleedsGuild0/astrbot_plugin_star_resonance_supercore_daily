@@ -4,6 +4,49 @@ from __future__ import annotations
 
 import json
 
+# Panel multi-task catalogue. `keys` are DEFAULT_FLOW_MAP names, so the panel and
+# the scheduled jobs share one mapping. Order here is display order only: the
+# panel executes tasks in the order the administrator selects them.
+# 521989 is excluded because calling it performs a real share, and 521972 needs
+# that share first; 522113 and 522116-522120 are outside ACTIVITY_FLOW_IDS.
+PANEL_TASKS = (
+    {"id": "daily_checkin", "label": "每日签到", "keys": ("daily_checkin",), "note": "默认"},
+    {
+        "id": "paid_checkin",
+        "label": "消费签到",
+        "keys": ("paid_checkin",),
+        "note": "当天消费满 10 元才可领",
+    },
+    {
+        "id": "daily_login_reward",
+        "label": "每日登录礼",
+        "keys": ("daily_login_reward",),
+        "note": "超核专属",
+    },
+    {
+        "id": "login_streak_reward",
+        "label": "累登礼",
+        "keys": ("login_streak_7", "login_streak_15", "login_streak_28"),
+        "note": "超核专属",
+    },
+    {
+        "id": "daily_spend_reward",
+        "label": "每日消费礼",
+        "keys": ("daily_spend_reward",),
+        "note": "超核专属",
+    },
+    {
+        "id": "spend_streak_reward",
+        "label": "累充礼",
+        "keys": (
+            "spend_198", "spend_328", "spend_648",
+            "spend_1280", "spend_1980", "spend_3280",
+        ),
+        "note": "超核专属",
+    },
+)
+DEFAULT_PANEL_TASKS = ("daily_checkin",)
+PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
 
 CLAIM_MESSAGES = {
     "claimed": "已自动领取今日签到积分",

@@ -18,7 +18,9 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from .core import avatars, binding, cards, permissions, reminder, rewards, timeutil
 from .core.activity import ActivityError, ActivityService
 from .core.binding import BoundGroupFilter, CredentialMessageFilter
-from .core.claims import CLAIM_MESSAGES
+from .core.claims import (
+    CLAIM_MESSAGES, DEFAULT_PANEL_TASKS, PANEL_TASK_IDS, PANEL_TASKS,
+)
 from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
 from .core.qr_login import QRLogin
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
@@ -27,7 +29,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.5"
+PLUGIN_VERSION = "v0.9.6"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -2268,6 +2270,15 @@ class SupercoreCheckin(Star):
                 "next_claim": next_claim.isoformat() if next_claim else None,
             },
             "settings": settings, "bindings": bindings, "teams": teams,
+            "claim_tasks": [
+                {
+                    "id": task["id"],
+                    "label": task["label"],
+                    "note": task["note"],
+                    "default": task["id"] in DEFAULT_PANEL_TASKS,
+                }
+                for task in PANEL_TASKS
+            ],
         })
 
     async def panel_bots(self):
@@ -2523,6 +2534,9 @@ class SupercoreCheckin(Star):
             return error_response("请指定活动成员", status_code=400)
         if team.get("server_team_id") is None:
             return error_response("仅支持已绑定活动服务器的小队", status_code=400)
+        tasks = self._panel_tasks(payload.get("tasks"))
+        if tasks is None:
+            return error_response("请选择签到任务", status_code=400)
         member_id = payload["member_id"].strip()
         mate = (team.get("activity_members") or {}).get(member_id)
         if mate is None:
@@ -2537,13 +2551,62 @@ class SupercoreCheckin(Star):
         if self.activity._lock(team_id).locked():
             return error_response("该小队正在执行签到，请稍后再试", status_code=409)
         logger.info(
-            "[超核签到] command_received command=panel_claim team=%s member=%s",
+            "[超核签到] command_received command=panel_claim team=%s member=%s tasks=%s",
             team_id,
             member_id,
+            ",".join(tasks),
         )
-        target_qq = mate.get("reminder_qq") or uid
-        status, message = await self._claim_member(team, target_qq)
-        return json_response({"status": status, "message": message})
+        try:
+            results = await self.activity.run_panel_tasks(
+                team_id, target_qq=uid, tasks=tasks
+            )
+        except (ActivityError, TeamError) as error:
+            code = error.code if isinstance(error, ActivityError) else "team_conflict"
+            logger.info(
+                "[超核签到] panel_claim_failed team=%s member=%s code=%s",
+                team_id,
+                member_id,
+                code,
+            )
+            return error_response("签到执行失败，请稍后重试", status_code=502)
+        if any(result["status"] == "claimed" for result in results):
+            # Only a real write changes team points; already-claimed runs skip the reads.
+            await self._refresh_after_claim(team)
+        return json_response(
+            {
+                "results": [
+                    {
+                        "task": result["task"],
+                        "status": result["status"],
+                        "message": CLAIM_MESSAGES.get(
+                            str(result["status"]), CLAIM_MESSAGES["failed"]
+                        ),
+                    }
+                    for result in results
+                ]
+            }
+        )
+
+    @staticmethod
+    def _panel_tasks(raw: object) -> list[str] | None:
+        """Accept an ordered task array; drop repeats but keep the first position."""
+        if not isinstance(raw, list) or not raw or len(raw) > len(PANEL_TASK_IDS):
+            return None
+        tasks: list[str] = []
+        for item in raw:
+            if not isinstance(item, str) or item not in PANEL_TASK_IDS:
+                return None
+            if item not in tasks:
+                tasks.append(item)
+        return tasks
+
+    async def _refresh_after_claim(self, team: dict) -> None:
+        """Refresh team points and gift states after a panel run that wrote data."""
+        members = await group_members(
+            self.context, team["platform_id"], team["group_id"]
+        )
+        refreshed, _ = await self._refresh_team(team, members)
+        await self._refresh_gifts(refreshed)
 
     async def panel_logs(self):
         denied = self._panel_denied()
