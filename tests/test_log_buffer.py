@@ -41,8 +41,12 @@ def test_management_page_exposes_logs_tab_and_refresh_flow():
     assert 'id="tab-logs"' in html
     assert 'id="panel-logs"' in html
     assert 'id="logs-refresh"' in html
+    assert 'class="logs-card"' in html
+    assert 'class="log-row-meta"' in source
+    assert 'class="log-source"' in source
     assert '"logs"' in source
     assert 'apiGet("panel/logs"' in source
+    assert 'enhanceSelect($("logs-level"));' in source
     assert 'const TABS = ["teams", "bindings", "settings", "credentials", "logs"];' in source
 
 
