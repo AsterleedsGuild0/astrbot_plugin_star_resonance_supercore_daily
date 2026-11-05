@@ -1418,7 +1418,7 @@ function fillSchedule() {
   $("claim-before-minutes").value = settings.claim_before_minutes ?? 10;
   $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
   for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
-    $(id).value = settings[id] || "";
+    $(id).value = settings[id.replaceAll("-", "_")] || "";
     $(id)._syncPicker?.();
   }
   $("monthly-summary-time")._syncPicker?.();

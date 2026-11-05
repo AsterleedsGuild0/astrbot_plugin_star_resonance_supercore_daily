@@ -460,6 +460,26 @@ def test_claim_daily_corrects_team_game_app_id_from_pinned_recent_role(harness):
     asyncio.run(run())
 
 
+def test_reward_flows_recorrect_game_app_id_overwritten_by_team_refresh(harness):
+    async def run():
+        team = await harness.create()
+        stale = {**ROLE, "game_app_id": "1488"}
+        harness.credentials.save(
+            OWNER, {**HEADERS, "T-OPENID": OPENID + OWNER}, verified=True,
+            consent_at=CONSENT_AT, team_id=SERVER_ID, team_name="虚构服务器小队",
+            role=stale, nickname="虚构昵称", avatar="https://example.invalid/avatar.jpg",
+        )
+        members = mates()
+        members[2]["gameGopenid"] = "1488"
+        harness.client.responses.extend([info(members=members), envelope({"ret": 0})])
+        await harness.service.run_reward_flows(team["team_id"], [522115])
+        reward = next(request for _, request in harness.client.calls
+                      if request["json"]["flow_id"] == 522115)
+        assert reward["json"]["role"]["game_app_id"] == ROLE["game_app_id"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("payload,status", [
     ({"ret": 0, "roles": []}, "no_role"),
     ({"ret": 0, "roles": [ROLE, ROLE]}, "no_role"),

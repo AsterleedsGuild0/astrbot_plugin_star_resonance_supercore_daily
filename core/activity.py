@@ -432,6 +432,8 @@ class ActivityService:
                 member = team.get("activity_members", {}).get(member_id, {})
                 owner = member.get("uid")
                 record = self.credentials.usable(owner) if owner else None
+                # 522109 的 gameGopenid 会覆盖已校正的 game_app_id，写请求前每人重新校正一次。
+                role_checked = False
                 for flow_id in flow_ids:
                     result: dict[str, object] = {
                         "team_id": team_id,
@@ -445,7 +447,7 @@ class ActivityService:
                         results.append(result)
                         continue
                     try:
-                        if not record.get("role"):
+                        if not role_checked:
                             business = await self._query(record, 522109, team_id)
                             identity = _team_snapshot(business, record)["identity"]
                             if identity is None:
@@ -457,6 +459,7 @@ class ActivityService:
                                 owner, expected_headers=record["headers"], **identity
                             )
                             record = self.credentials.usable(owner)
+                            role_checked = True
                         if not record or not record.get("role"):
                             raise ActivityError("missing_role")
                         payload = await request_activity(

@@ -115,7 +115,7 @@
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
-                <p class="section-note">在每个提醒时刻前自动尝试领取每日签到积分。</p>
+                <p class="section-note">在每个提醒时刻前自动尝试领取每日签到积分，并尝试领取每日消费满 10 元的积分。</p>
                 <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
                 <small class="field-note">当前计算时刻：<span class="num" id="claim-times-preview">—</span></small>
               </fieldset>
@@ -127,35 +127,35 @@
                 <small class="field-note">默认 12:00；留空则不发送月末总结。</small>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional" hidden>
+              <fieldset class="schedule-card schedule-card-optional">
                 <legend><span class="schedule-index">04</span>每日任务分享领取</legend>
                 <p class="section-note">依次调用分享与领取接口，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-task-time" step="60" /></label>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional" hidden>
+              <fieldset class="schedule-card schedule-card-optional">
                 <legend><span class="schedule-index">05</span>每日登录礼</legend>
                 <p class="section-note">自动领取每日登录礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-login-reward-time" step="60" /></label>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional" hidden>
+              <fieldset class="schedule-card schedule-card-optional">
                 <legend><span class="schedule-index">06</span>累登礼</legend>
                 <p class="section-note">一次检查 7 天、15 天、28 天累登礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="login-streak-reward-time" step="60" /></label>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional" hidden>
+              <fieldset class="schedule-card schedule-card-optional">
                 <legend><span class="schedule-index">07</span>每日消费礼</legend>
                 <p class="section-note">自动领取每日消费礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-spend-reward-time" step="60" /></label>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional" hidden>
+              <fieldset class="schedule-card schedule-card-optional">
                 <legend><span class="schedule-index">08</span>消费累充礼</legend>
                 <p class="section-note">一次检查 198、328、648、1280、1980、3280 元档，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
