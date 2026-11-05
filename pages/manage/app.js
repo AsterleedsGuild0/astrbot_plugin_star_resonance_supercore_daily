@@ -1623,6 +1623,7 @@ bridge.onContext((context) => {
 
 applyScheme();
 setupCustomSettingsControls();
+setLogAutoRefresh(state.logs.autoRefresh);
 const initialContext = await bridge.ready();
 if (typeof initialContext?.isDark === "boolean") {
   hostScheme = initialContext.isDark ? "dark" : "light";
