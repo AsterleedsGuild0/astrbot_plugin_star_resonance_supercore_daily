@@ -227,6 +227,11 @@
                 <p class="section-note">仅展示本插件最近运行期间的日志，最多保留 500 条；重启或重载插件后清空，不读取 AstrBot 全局日志。</p>
               </div>
               <div class="logs-actions">
+                <label class="search logs-search">
+                  <span class="visually-hidden">搜索日志关键词</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+                  <input type="search" id="logs-search" placeholder="搜索日志关键词" autocomplete="off" spellcheck="false" />
+                </label>
                 <label class="logs-level-filter">
                   <span>级别</span>
                   <select id="logs-level">
@@ -238,6 +243,10 @@
                     <option value="CRITICAL">严重</option>
                   </select>
                 </label>
+                <button class="switch" type="button" id="logs-auto-refresh" role="switch" aria-checked="false">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">自动刷新</span>
+                </button>
                 <button class="btn btn-quiet" type="button" id="logs-refresh">刷新日志</button>
               </div>
             </div>

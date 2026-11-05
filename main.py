@@ -2322,11 +2322,11 @@ class SupercoreCheckin(Star):
         denied = self._panel_denied()
         if denied is not None:
             return denied
-        raw_limit = request.query.get("limit", "200")
+        raw_limit = request.query.get("limit", "500")
         try:
-            limit = max(1, min(int(raw_limit), 200))
+            limit = max(1, min(int(raw_limit), 500))
         except (TypeError, ValueError):
-            limit = 200
+            limit = 500
         level = str(request.query.get("level", "") or "").upper()
         if level not in {"", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             level = ""

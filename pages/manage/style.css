@@ -2755,7 +2755,8 @@ h1 {
 /* ------------------------------------------------------------------ 日志 */
 
 .logs-card {
-  overflow: hidden;
+  position: relative;
+  overflow: visible;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -2763,6 +2764,8 @@ h1 {
 }
 
 .logs-head {
+  position: relative;
+  z-index: 3;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -2783,10 +2786,19 @@ h1 {
 }
 
 .logs-actions {
+  position: relative;
+  z-index: 4;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
   flex: none;
+}
+
+.logs-search {
+  width: min(240px, 30vw);
+  margin: 0;
 }
 
 .logs-level-filter {
@@ -2928,10 +2940,11 @@ h1 {
   display: block;
   min-width: 0;
   margin-top: 8px;
-  overflow-wrap: anywhere;
+  overflow: hidden;
   color: var(--ink-2);
   font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
-  white-space: pre-wrap;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .logs-empty {

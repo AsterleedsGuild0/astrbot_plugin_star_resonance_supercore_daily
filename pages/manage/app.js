@@ -20,7 +20,8 @@ const state = {
   markingCheckin: new Set(),
   mapping: null,
   times: [],
-  logs: {items: [], loading: false, error: ""},
+  activeTab: "teams",
+  logs: {items: [], loading: false, error: "", query: "", autoRefresh: false, timer: null},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -116,13 +117,32 @@ async function loadGroups(platformId, force = false) {
   renderGroups();
 }
 
+function syncLogRefreshTimer() {
+  if (state.logs.timer) {
+    clearInterval(state.logs.timer);
+    state.logs.timer = null;
+  }
+  if (state.logs.autoRefresh && state.activeTab === "logs") {
+    state.logs.timer = setInterval(() => loadLogs(), 5000);
+  }
+}
+
+function setLogAutoRefresh(enabled) {
+  state.logs.autoRefresh = enabled;
+  const button = $("logs-auto-refresh");
+  button.setAttribute("aria-checked", String(enabled));
+  button.querySelector(".switch-label").textContent = enabled ? "自动刷新中" : "自动刷新";
+  syncLogRefreshTimer();
+}
+
 async function loadLogs() {
+  if (state.logs.loading) return;
   const level = $("logs-level").value;
   state.logs.loading = true;
   state.logs.error = "";
   renderLogs();
   try {
-    const data = await bridge.apiGet("panel/logs", { limit: 200, level });
+    const data = await bridge.apiGet("panel/logs", { limit: 500, level });
     state.logs.items = Array.isArray(data.logs) ? data.logs : [];
   } catch (error) {
     state.logs.error = error.message || "无法获取插件日志";
@@ -173,9 +193,17 @@ function applyScheme() {
 
 /* ------------------------------------------------------------------ 页头 */
 
+function visibleLogs() {
+  const query = state.logs.query.trim().toLocaleLowerCase();
+  if (!query) return state.logs.items;
+  return state.logs.items.filter((row) => [row.time, row.level, row.message]
+    .some((value) => String(value || "").toLocaleLowerCase().includes(query)));
+}
+
 function renderLogs() {
   const list = $("logs-list");
   if (!list) return;
+  const rows = visibleLogs();
   list.setAttribute("aria-busy", String(state.logs.loading));
   const status = $("logs-status");
   if (status) {
@@ -184,7 +212,9 @@ function renderLogs() {
       : state.logs.error
         ? `加载失败：${state.logs.error}`
         : state.logs.items.length
-          ? `显示最近 ${state.logs.items.length} 条日志`
+          ? state.logs.query.trim()
+            ? `匹配 ${rows.length} / ${state.logs.items.length} 条日志`
+            : `显示最近 ${state.logs.items.length} 条日志`
           : "当前没有可显示的插件日志";
   }
   if (state.logs.loading && !state.logs.items.length) {
@@ -199,14 +229,18 @@ function renderLogs() {
     list.innerHTML = '<div class="logs-empty">当前没有可显示的插件日志。</div>';
     return;
   }
-  list.innerHTML = state.logs.items.map((row) => `
+  if (!rows.length) {
+    list.innerHTML = '<div class="logs-empty">没有匹配的日志，请更换关键词。</div>';
+    return;
+  }
+  list.innerHTML = rows.map((row) => `
     <article class="log-row log-${esc(String(row.level || "INFO").toLowerCase())}">
       <div class="log-row-meta">
         <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
         <span class="log-level-chip">${esc(row.level)}</span>
         <span class="log-source">超核签到</span>
       </div>
-      <code class="log-message">${esc(row.message)}</code>
+      <code class="log-message" title="${esc(row.message)}">${esc(row.message)}</code>
     </article>`).join("");
 }
 
@@ -1282,6 +1316,7 @@ async function saveSettings(event) {
 const TABS = ["teams", "bindings", "settings", "credentials", "logs"];
 
 function selectTab(name, focus = false) {
+  state.activeTab = name;
   if (name !== "credentials") closeCredentialForm();
   for (const tab of TABS) {
     const button = $(`tab-${tab}`);
@@ -1294,6 +1329,7 @@ function selectTab(name, focus = false) {
   if (name === "bindings" && state.selectedBot) loadGroups(state.selectedBot);
   if (name === "credentials") loadCredentials();
   if (name === "logs") loadLogs();
+  syncLogRefreshTimer();
 }
 
 /* ------------------------------------------------------------------ 渲染与事件 */
@@ -1497,6 +1533,13 @@ $("time-add").addEventListener("click", () => {
 $("settings-form").addEventListener("submit", saveSettings);
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-level").addEventListener("change", loadLogs);
+$("logs-search").addEventListener("input", (event) => {
+  state.logs.query = event.target.value;
+  renderLogs();
+});
+$("logs-auto-refresh").addEventListener("click", () => {
+  setLogAutoRefresh(!state.logs.autoRefresh);
+});
 
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest(".mapping-form");
