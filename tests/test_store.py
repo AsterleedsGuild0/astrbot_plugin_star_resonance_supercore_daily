@@ -444,3 +444,27 @@ def test_legacy_team_link_is_stripped_on_load_and_activity_url_rejects_query(tmp
     ):
         with pytest.raises(SettingsError):
             restored.update_settings({"activity_url": bad_url})
+
+
+def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
+    store, _ = make_store(tmp_path)
+    saved = store.update_settings({
+        "claim_before_minutes": 15,
+        "monthly_summary_time": "9:05",
+        "daily_task_time": "18:30",
+        "activity_flow_map": {"paid_checkin": 522115},
+        "web_theme": "dark",
+    })
+    assert saved["claim_before_minutes"] == 15
+    assert saved["monthly_summary_time"] == "09:05"
+    assert saved["daily_task_time"] == "18:30"
+    assert saved["activity_flow_map"]["paid_checkin"] == 522115
+    assert saved["activity_flow_map"]["share_daily_task"] == 521989
+    assert saved["web_theme"] == "dark"
+
+
+def test_month_end_cleanup_clears_activity_url(tmp_path):
+    store, _ = make_store(tmp_path)
+    assert store.settings_snapshot()["activity_url"]
+    store.clear_activity_url()
+    assert store.settings_snapshot()["activity_url"] == ""
