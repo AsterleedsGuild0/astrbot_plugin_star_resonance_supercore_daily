@@ -46,6 +46,7 @@ def test_management_page_exposes_logs_tab_and_refresh_flow():
     assert 'aria-checked="true"' in html
     assert 'class="logs-card"' in html
     assert 'autoRefresh: true' in source
+    assert 'setLogAutoRefresh(state.logs.autoRefresh);' in source
     assert 'class="log-row-meta"' in source
     assert '<span class="log-source">超核签到</span>\n        <code class="log-message"' in source
     assert 'class="log-source"' in source
