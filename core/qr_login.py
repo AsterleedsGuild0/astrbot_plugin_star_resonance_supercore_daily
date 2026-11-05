@@ -12,9 +12,17 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 import aiohttp
 from yarl import URL
 
-from .credentials import CredentialError, verify_owner
-from .http_logging import log_error, log_request, log_response
+from astrbot.api import logger
 
+from .credentials import CredentialError, verify_owner
+from .http_logging import (
+    add_session_secrets,
+    clear_session_secrets,
+    log_error,
+    log_request,
+    log_response,
+    sanitize_log_message,
+)
 ACTIVITY_APP_ID = "101813972"
 BASE_CALLBACK = "https://supercore.qq.com/comm-htdocs/login/qc_redirect.html"
 LOGIN_COMPONENT_APP_ID = "716027609"
@@ -455,6 +463,18 @@ class QRLogin:
         self._started = False
         self._finishing = False
         self._closed = False
+        self._session_id = id(self)
+
+    def _track_secrets(self, *values: object) -> None:
+        add_session_secrets(self._session_id, values)
+
+    def _track_cookies(self) -> None:
+        if self._session is None:
+            return
+        for cookie in self._session.cookie_jar:
+            name = str(cookie.key or "").lower()
+            if name not in {"p_uin", "pt2gguin", "superuin"} and not name.startswith("ptnick_"):
+                self._track_secrets(cookie.value)
 
     async def __aenter__(self):
         self._ensure_session()
@@ -484,6 +504,7 @@ class QRLogin:
     async def close(self):
         self._closed = True
         self._discard()
+        clear_session_secrets(self._session_id)
         if self._session is not None:
             session, self._session = self._session, None
             await session.close()
@@ -494,7 +515,16 @@ class QRLogin:
             raise ValueError
         return cookie.value
 
-    async def _request(self, method, url, *, category, **kwargs):
+    async def _request(
+        self,
+        method,
+        url,
+        *,
+        category,
+        suppress_log_request: bool = False,
+        suppress_log_response: bool = False,
+        **kwargs,
+    ):
         try:
             _endpoint(
                 url,
@@ -516,10 +546,12 @@ class QRLogin:
                 params=kwargs.get("params"),
                 headers=kwargs.get("headers"),
                 body=kwargs.get("json", kwargs.get("data")),
+                suppress_debug=suppress_log_request,
             )
             async with self._session.request(
                 method, url, allow_redirects=False, **kwargs
             ) as response:
+                self._track_cookies()
                 if response.status not in {200, 301, 302, 303, 307, 308}:
                     log_response(
                         method,
@@ -527,6 +559,7 @@ class QRLogin:
                         response.status,
                         started,
                         headers={"Location": response.headers.get("Location", "")},
+                        failed=True,
                     )
                     raise CredentialError("network")
                 body = bytearray()
@@ -539,18 +572,27 @@ class QRLogin:
                             response.status,
                             started,
                             headers={"Location": response.headers.get("Location", "")},
-                            body=f"<qr auth response redacted bytes>{MAX_RESPONSE}+",
+                            body=f"<qr auth response bytes>{MAX_RESPONSE}+",
+                            failed=True,
                         )
                         raise CredentialError(category, "fallback")
                 payload = bytes(body)
-                log_response(
-                    method,
-                    visible_url,
-                    response.status,
-                    started,
-                    headers={"Location": response.headers.get("Location", "")},
-                    body=f"<qr auth response redacted bytes={len(payload)}>",
-                )
+                if not suppress_log_response:
+                    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+                        body_for_log: object = payload
+                    else:
+                        try:
+                            body_for_log = payload.decode("utf-8")
+                        except UnicodeError:
+                            body_for_log = payload
+                    log_response(
+                        method,
+                        visible_url,
+                        response.status,
+                        started,
+                        headers={"Location": response.headers.get("Location", "")},
+                        body=body_for_log,
+                    )
                 return (
                     response.status,
                     response.headers.get("Location", ""),
@@ -566,7 +608,6 @@ class QRLogin:
             if "started" in locals():
                 log_error(method, visible_url, started, error)
             raise CredentialError(category, "fallback") from None
-
     async def _page(self, url, allowed, final, *, referer=None):
         for _ in range(MAX_REDIRECTS + 1):
             try:
@@ -593,6 +634,7 @@ class QRLogin:
             self._ensure_session()
             self._state = secrets.token_urlsafe(32)
             self._ui = secrets.token_urlsafe(16)
+            self._track_secrets(self._state)
             url = (
                 AUTHORIZE
                 + "?"
@@ -621,6 +663,7 @@ class QRLogin:
             body = b""
             if not self._config.get("login_sig"):
                 self._config["login_sig"] = self._cookie("pt_login_sig", QR_POLL)
+            self._track_secrets(self._config.get("login_sig"))
             config = self._config
             params = {key: config[key] for key in ("appid", "daid", "pt_3rd_aid")}
             params.update(
@@ -643,7 +686,8 @@ class QRLogin:
             )
             if status != 200 or not image.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise CredentialError("scan", "fallback")
-            self._cookie("qrsig", QR_POLL)
+            qrsig = self._cookie("qrsig", QR_POLL)
+            self._track_secrets(qrsig, str(hash33(qrsig)))
             self._started = True
             return image
         except asyncio.CancelledError:
@@ -658,6 +702,9 @@ class QRLogin:
 
     async def _poll(self) -> str:
         config = self._config
+        qrsig = self._cookie("qrsig", QR_POLL)
+        ptqrtoken = str(hash33(qrsig))
+        self._track_secrets(qrsig, ptqrtoken, config.get("login_sig"))
         params = {
             "u1": config["s_url"],
             "aid": config["appid"],
@@ -665,7 +712,7 @@ class QRLogin:
             "pt_3rd_aid": config["pt_3rd_aid"],
             "ptlang": config["lang"],
             "pt_uistyle": config["style"],
-            "ptqrtoken": str(hash33(self._cookie("qrsig", QR_POLL))),
+            "ptqrtoken": ptqrtoken,
             "login_sig": config["login_sig"],
             "ptredirect": "0",
             "h": "1",
@@ -677,16 +724,27 @@ class QRLogin:
             "pt_js_version": config["pt_js_version"],
             "o1vId": "",
         }
+        last_poll_state: str | None = None
         try:
             for _ in range(MAX_POLLS):
                 await asyncio.sleep(3)
                 params["action"] = "0-0-" + str(int(time.time() * 1000))
+                poll_headers = {"Referer": self._xlogin_url}
+                visible_url, started = log_request(
+                    "GET",
+                    QR_POLL,
+                    params=params,
+                    headers=poll_headers,
+                    suppress_debug=True,
+                )
                 status, _, body = await self._request(
                     "GET",
                     QR_POLL,
                     category="scan",
                     params=params,
-                    headers={"Referer": self._xlogin_url},
+                    headers=poll_headers,
+                    suppress_log_request=True,
+                    suppress_log_response=True,
                 )
                 if status != 200:
                     raise CredentialError(
@@ -695,15 +753,35 @@ class QRLogin:
                 try:
                     text = body.decode("utf-8")
                 except UnicodeError:
+                    log_response("GET", visible_url, status, started, body=body, failed=True)
                     raise CredentialError(
                         "scan", "fallback", stage="poll_encoding"
                     ) from None
                 try:
                     values = _scan_callback(text)
                 except ValueError:
+                    log_response("GET", visible_url, status, started, body="<invalid ptuiCB>", failed=True)
                     raise CredentialError(
                         "scan", "fallback", stage="poll_callback"
                     ) from None
+                if values[2]:
+                    try:
+                        sig_query = _query(values[2])
+                        if sig_query.get("ptsigx"):
+                            self._track_secrets(sig_query["ptsigx"])
+                    except ValueError:
+                        pass
+                state_changed = values[0] != last_poll_state
+                last_poll_state = values[0]
+                if state_changed:
+                    log_request("GET", QR_POLL, params=params, headers=poll_headers)
+                    log_response("GET", visible_url, status, started, body=text)
+                    if values[0] in {"0", "65", "66", "67", "68"}:
+                        logger.debug(
+                            sanitize_log_message(
+                                f"[超核签到] qr_poll status={values[0]}"
+                            )
+                        )
                 if values[0] in {"66", "67"}:
                     continue
                 if values[0] == "65":
@@ -722,7 +800,6 @@ class QRLogin:
             raise CredentialError("scan", "expired")
         finally:
             params.clear()
-
     async def _exchange(self, owner_qq: str | None = None) -> tuple[dict, str]:
         """Keep tickets/response bodies out of the post-exchange coroutine frame."""
         category = "authorization"
@@ -731,6 +808,7 @@ class QRLogin:
             _endpoint(success, {CHECK_SIG})
             query = _query(success)
             scanned = query.get("uin", "")
+            self._track_secrets(query.get("ptsigx"))
             if not re.fullmatch(r"[1-9]\d{4,11}", scanned) or not query.get("ptsigx"):
                 raise CredentialError("identity")
             await self._page(
@@ -757,6 +835,7 @@ class QRLogin:
                 "ui": self._ui,
                 "g_tk": str(hash33(self._cookie("p_skey", AUTHORIZE), 5381)),
             }
+            self._track_secrets(self._cookie("p_skey", AUTHORIZE), form["g_tk"])
             status, callback, _ = await self._request(
                 "POST",
                 AUTHORIZE,
@@ -774,6 +853,7 @@ class QRLogin:
             ):
                 raise CredentialError("authorization")
             code = _secret(callback_query["code"])
+            self._track_secrets(code)
             category = "exchange"
             jsonp_name = "qc_" + secrets.token_hex(12)
             status, _, body = await self._request(
@@ -806,9 +886,11 @@ class QRLogin:
                 raise CredentialError(
                     "exchange", stage="exchange_business", status=result.get("iRet")
                 )
+            token_val = _secret(result.get("access_token"))
+            self._track_secrets(token_val)
             return {
                 "T-OPENID": _secret(result.get("openid")),
-                "T-ACCESS-TOKEN": _secret(result.get("access_token")),
+                "T-ACCESS-TOKEN": token_val,
                 "T-APPID": ACTIVITY_APP_ID,
                 "T-ACCOUNT-TYPE": "qc",
             }, scanned

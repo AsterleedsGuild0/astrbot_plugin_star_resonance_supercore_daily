@@ -21,7 +21,18 @@ const state = {
   mapping: null,
   times: [],
   activeTab: "teams",
-  logs: {items: [], loading: false, error: "", query: "", autoRefresh: true, timer: null, selected: new Set()},
+  logs: {
+    items: [],
+    loading: false,
+    error: "",
+    query: "",
+    autoRefresh: true,
+    timer: null,
+    selected: new Set(),
+    pluginLevel: "",
+    pluginLevelSupported: true,
+    pluginLevelSaving: false,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -133,6 +144,51 @@ function setLogAutoRefresh(enabled) {
   button.setAttribute("aria-checked", String(enabled));
   button.querySelector(".switch-label").textContent = enabled ? "自动刷新中" : "自动刷新";
   syncLogRefreshTimer();
+}
+
+function renderPluginLogLevelControl() {
+  const wrap = $("logs-plugin-level-wrap");
+  const hint = $("logs-plugin-level-hint");
+  const select = $("logs-plugin-level");
+  if (!wrap || !hint || !select) return;
+  wrap.hidden = !state.logs.pluginLevelSupported;
+  hint.hidden = state.logs.pluginLevelSupported;
+  select.disabled = state.logs.pluginLevelSaving;
+  if (select.value !== state.logs.pluginLevel) {
+    select.value = state.logs.pluginLevel;
+    select._syncPicker?.();
+  }
+}
+
+async function loadPluginLogLevel() {
+  try {
+    const data = await bridge.apiGet("panel/log-level");
+    state.logs.pluginLevelSupported = true;
+    state.logs.pluginLevel = typeof data?.log_level === "string" ? data.log_level : "";
+  } catch {
+    state.logs.pluginLevelSupported = false;
+  }
+  renderPluginLogLevelControl();
+}
+
+async function savePluginLogLevel() {
+  const select = $("logs-plugin-level");
+  if (!select || state.logs.pluginLevelSaving) return;
+  const nextLevel = select.value;
+  state.logs.pluginLevelSaving = true;
+  renderPluginLogLevelControl();
+  try {
+    const data = await bridge.apiPost("panel/log-level", { log_level: nextLevel });
+    state.logs.pluginLevelSupported = true;
+    state.logs.pluginLevel = typeof data?.log_level === "string" ? data.log_level : "";
+    showToast(`日志级别已设为 ${state.logs.pluginLevel || "跟随全局"}`);
+  } catch {
+    state.logs.pluginLevelSupported = false;
+    showToast("请在 AstrBot 插件配置中修改", "bad");
+  } finally {
+    state.logs.pluginLevelSaving = false;
+    renderPluginLogLevelControl();
+  }
 }
 
 async function loadLogs({ initial = false } = {}) {
@@ -1325,6 +1381,7 @@ function createTimePicker(input, label) {
 function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
   enhanceSelect($("web-theme"));
+  enhanceSelect($("logs-plugin-level"));
   enhanceSelect($("logs-level"));
   createTimePicker($("time-input"), "新增提醒时刻");
   for (const [id, label] of [
@@ -1485,7 +1542,10 @@ function selectTab(name, focus = false) {
   }
   if (name === "bindings" && state.selectedBot) loadGroups(state.selectedBot);
   if (name === "credentials") loadCredentials();
-  if (name === "logs") loadLogs({ initial: true });
+  if (name === "logs") {
+    loadPluginLogLevel();
+    loadLogs({ initial: true });
+  }
   syncLogRefreshTimer();
 }
 
@@ -1704,6 +1764,7 @@ $("activity-parse").addEventListener("click", () => {
   }
 });
 $("logs-refresh").addEventListener("click", loadLogs);
+$("logs-plugin-level")?.addEventListener("change", savePluginLogLevel);
 $("logs-level").addEventListener("change", loadLogs);
 $("logs-select-all").addEventListener("click", () => {
   const rows = visibleLogs();

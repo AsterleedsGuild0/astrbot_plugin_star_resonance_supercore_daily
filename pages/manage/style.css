@@ -2799,6 +2799,18 @@ h1 {
   font-size: 12px;
 }
 
+.logs-level-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+@media (max-width: 960px) {
+  .logs-actions {
+    flex-wrap: wrap;
+  }
+}
+
 .logs-status-line {
   display: flex;
   align-items: center;

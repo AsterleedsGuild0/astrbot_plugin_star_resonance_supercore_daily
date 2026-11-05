@@ -124,28 +124,41 @@ async def _download(session: aiohttp.ClientSession, url: str) -> str | None:
                 "image/png",
                 "image/webp",
             }:
-                log_response("GET", visible_url, response.status, started)
+                log_response("GET", visible_url, response.status, started, failed=True)
                 return None
             if (
                 response.content_length is not None
                 and response.content_length > _MAX_BYTES
             ):
-                log_response("GET", visible_url, response.status, started, body="<image too large>")
+                log_response(
+                    "GET", visible_url, response.status, started, body="<image too large>", failed=True
+                )
                 return None
             payload = bytearray()
             async for chunk in response.content.iter_chunked(16384):
                 if len(payload) + len(chunk) > _MAX_BYTES:
-                    log_response("GET", visible_url, response.status, started, body="<image too large>")
+                    log_response(
+                        "GET", visible_url, response.status, started, body="<image too large>", failed=True
+                    )
                     return None
                 payload.extend(chunk)
             if (
                 response.content_length is not None
                 and len(payload) != response.content_length
             ):
-                log_response("GET", visible_url, response.status, started, body="<incomplete image>")
+                log_response(
+                    "GET", visible_url, response.status, started, body="<incomplete image>", failed=True
+                )
                 return None
             result = await asyncio.to_thread(_image_data, bytes(payload), mime)
-            log_response("GET", visible_url, response.status, started, body=bytes(payload))
+            log_response(
+                "GET",
+                visible_url,
+                response.status,
+                started,
+                body=bytes(payload),
+                failed=result is None,
+            )
             return result
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
         log_error("GET", visible_url, started, error)

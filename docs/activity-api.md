@@ -450,8 +450,8 @@ GET https://ams.game.qq.com/ams/userLoginSvr
 - 使用“等待扫码 → 已扫待确认 → 登录跳转 → 授权码兑换 → 应用核对 → 所有者核对”的状态区分；扫码回调 `0` 不能直接当作凭证绑定成功。
 - 活动 appid、回调地址和登录组件 appid 是不同配置项。动态版本、签名、二维码会话不得跨用户共享；成功跳转和 OAuth 回调均应限制目标，并校验 `state`。
 - 本次示例保留了常规请求头和完整 CookieJar，未证明最小请求头或最小登录 Cookie 集合。失败时区分网络/HTTP、扫码状态、授权、兑换、活动业务和身份错误，不用一次重试掩盖所有失败。
-- 二维码只用于短期授权，不作为截图或长期调试附件留存；日志只允许状态、固定字段名和布尔核对结果，不能记录完整 URL 查询串、异常中的请求头、原始响应或 HAR。
-- QQ 号用于程序对应群成员，同群成员之间不视为保密信息；需要保密的是 token、openid、Cookie 值和授权码等中间值。
+- 二维码只用于短期授权，不作为截图或长期调试附件留存。日志按 #29 敏感信息分类处理：任何级别下均遮盖认证秘密（`T-ACCESS-TOKEN`、OAuth `access_token`/`code`/`state`、QQ 登录 Cookie 如 `p_skey`/`skey`/`pt4_token`/`supertoken`/`superkey`/`pt_oauth_token`/`airkey`、扫码票据 `ptsigx`/`qrsig`/`ptqrtoken`/`login_sig`、`qc_code`、`g_tk`）；DEBUG 级别可输出遮盖认证秘密后的请求头、请求体与响应体，INFO 级别仅在请求失败时记录摘要，扫码轮询仅在状态变化时记录。
+- QQ 号、昵称、头像、`T-OPENID` 与各类 openid（含游戏 openid）、`T-APPID`、`T-ACCOUNT-TYPE`、角色 ID 与角色名、区服、积分、小队编号和业务返回码属于非敏感字段，可原样输出；需要保密并遮盖的是 `T-ACCESS-TOKEN`、OAuth `access_token`/`code`/`state`、登录 Cookie 值、扫码票据等认证秘密。
 - 两次探测服务均正常退出，二维码随退出删除；临时脚本仅用于本次调查，不作为插件实现交付。浏览器仅用于经授权的源码取证，已释放连接，没有关闭或修改已有活动标签页的登录态。
 
 ### 8.9 来源

@@ -14,7 +14,13 @@ import aiohttp
 from astrbot.api import logger
 from cryptography.fernet import Fernet
 
-from .http_logging import log_error, log_request, log_response
+from .http_logging import (
+    add_session_secrets,
+    log_error,
+    log_request,
+    log_response,
+    register_secret_source,
+)
 
 
 HEADER_NAMES = ("T-OPENID", "T-APPID", "T-ACCESS-TOKEN", "T-ACCOUNT-TYPE")
@@ -330,6 +336,9 @@ class CredentialStore:
                 self._records = records
                 if migrated:
                     self._persist(records)
+                register_secret_source(self._secret_tokens)
+            else:
+                register_secret_source(self._secret_tokens)
         except Exception as error:
             logger.warning(
                 "[超核签到] 凭证存储初始化失败 "
@@ -539,6 +548,15 @@ class CredentialStore:
             }
             for record in self._records.values()
         ]
+    def _secret_tokens(self) -> list[str]:
+        return [
+            str(record.get("headers", {}).get("T-ACCESS-TOKEN") or "")
+            for record in self._records.values()
+            if isinstance(record, dict)
+            and isinstance(record.get("headers"), dict)
+            and record["headers"].get("T-ACCESS-TOKEN")
+        ]
+
 
     def get(self, owner_qq: str) -> dict | None:
         record = self._records.get(owner_qq)
@@ -758,7 +776,7 @@ async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
             try:
                 payload = await response.json(content_type=None)
             except (ValueError, TypeError):
-                log_response("POST", visible_url, response.status, started)
+                log_response("POST", visible_url, response.status, started, failed=True)
                 raise CredentialError("activity") from None
             log_response("POST", visible_url, response.status, started, body=payload)
     except CredentialError:
@@ -803,6 +821,8 @@ async def request_activity(
     if flow_id not in ACTIVITY_FLOW_IDS:
         raise CredentialError("activity")
     headers = _headers(headers)
+    if headers.get("T-ACCESS-TOKEN"):
+        add_session_secrets(0, (headers["T-ACCESS-TOKEN"],))
     role = _role(role)
     if flow_id in ROLE_FLOW_IDS and not role:
         raise CredentialError("identity", "missing_role")
@@ -861,7 +881,12 @@ async def request_activity(
     }
     params = {"flowId": str(flow_id), "actId": "31015"}
     visible_url, started = log_request(
-        "POST", ACTIVITY_URL, params=params, headers=request_headers, body=body
+        "POST",
+        ACTIVITY_URL,
+        params=params,
+        headers=request_headers,
+        body=body,
+        flow_id=flow_id,
     )
     try:
         async with client.post(
@@ -873,17 +898,21 @@ async def request_activity(
             timeout=aiohttp.ClientTimeout(total=20),
         ) as response:
             if response.status != 200:
-                log_response("POST", visible_url, response.status, started)
+                log_response("POST", visible_url, response.status, started, flow_id=flow_id)
                 raise CredentialError("network")
             try:
                 payload = await response.json(content_type=None)
             except (ValueError, TypeError):
-                log_response("POST", visible_url, response.status, started)
+                log_response(
+                    "POST", visible_url, response.status, started, flow_id=flow_id, failed=True
+                )
                 raise CredentialError("activity") from None
-            log_response("POST", visible_url, response.status, started, body=payload)
+            log_response(
+                "POST", visible_url, response.status, started, body=payload, flow_id=flow_id
+            )
     except CredentialError:
         raise
     except Exception as error:
-        log_error("POST", visible_url, started, error)
+        log_error("POST", visible_url, started, error, flow_id=flow_id)
         raise CredentialError("network") from None
     return payload

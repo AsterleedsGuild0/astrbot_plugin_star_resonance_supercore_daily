@@ -256,8 +256,19 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
                   <input type="search" id="logs-search" placeholder="搜索日志关键词" autocomplete="off" spellcheck="false" />
                 </label>
+                <label class="logs-level-filter" id="logs-plugin-level-wrap">
+                  <span>日志级别</span>
+                  <select id="logs-plugin-level">
+                    <option value="">跟随全局</option>
+                    <option value="DEBUG">DEBUG</option>
+                    <option value="INFO">INFO</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="ERROR">ERROR</option>
+                  </select>
+                </label>
+                <span id="logs-plugin-level-hint" class="logs-level-hint section-note" hidden>请在 AstrBot 插件配置中修改</span>
                 <label class="logs-level-filter">
-                  <span>级别</span>
+                  <span>筛选</span>
                   <select id="logs-level">
                     <option value="">全部</option>
                     <option value="DEBUG">调试</option>

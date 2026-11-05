@@ -138,6 +138,8 @@ class SupercoreCheckin(Star):
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
             ("logs", self.panel_logs, "GET"),
+            ("log-level", self.panel_log_level, "GET"),
+            ("log-level", self.panel_set_log_level, "POST"),
         ):
             context.register_web_api(
                 f"/{PLUGIN_NAME}/panel/{route}", handler, [method], "超核签到管理"
@@ -2528,6 +2530,62 @@ class SupercoreCheckin(Star):
             "limit": limit,
             "level": level,
         })
+    @staticmethod
+    def _log_manager():
+        try:
+            from astrbot.core.log import LogManager
+        except Exception:
+            return None
+        if not callable(getattr(LogManager, "get_plugin_log_level", None)) or not callable(
+            getattr(LogManager, "set_plugin_log_level", None)
+        ):
+            return None
+        return LogManager
+
+    async def panel_log_level(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        manager = self._log_manager()
+        if manager is None:
+            return error_response("请在 AstrBot 插件配置中修改", status_code=501)
+        try:
+            level = manager.get_plugin_log_level(PLUGIN_NAME)
+        except Exception:
+            return error_response("请在 AstrBot 插件配置中修改", status_code=501)
+        return json_response({"log_level": level if isinstance(level, str) else ""})
+
+    async def panel_set_log_level(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or "log_level" not in payload:
+            return error_response("请求体必须包含 log_level", status_code=400)
+        raw_level = payload.get("log_level")
+        if raw_level in (None, ""):
+            normalized: str | None = None
+        elif isinstance(raw_level, str) and raw_level.upper() in {
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR",
+        }:
+            normalized = raw_level.upper()
+        else:
+            return error_response("日志级别无效", status_code=400)
+        manager = self._log_manager()
+        if manager is None:
+            return error_response("请在 AstrBot 插件配置中修改", status_code=501)
+        try:
+            manager.set_plugin_log_level(PLUGIN_NAME, normalized)
+            current = manager.get_plugin_log_level(PLUGIN_NAME)
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        except Exception:
+            return error_response("请在 AstrBot 插件配置中修改", status_code=501)
+        return json_response({"log_level": current if isinstance(current, str) else ""})
+
 
     async def panel_credentials(self):
         denied = self._panel_denied()
