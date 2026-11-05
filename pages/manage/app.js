@@ -61,6 +61,12 @@ function esc(value) {
   })[char]);
 }
 
+function cssAttr(value) {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(String(value ?? ""))
+    : String(value ?? "").replace(/["\\]/g, "\\$&");
+}
+
 function zonedParts(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
@@ -578,21 +584,42 @@ function claimTaskPicker(member, team) {
   const key = `${team.team_id}:${member.member_id}`;
   const open = state.claimOpen === key;
   const selected = claimSelection(member, team);
-  const busy = Boolean(state.claiming.get(team.team_id) || team.claiming);
+  const claimingMember = state.claiming.get(team.team_id);
+  const busy = Boolean(claimingMember || team.claiming);
+  const active = claimingMember === member.member_id || (!claimingMember && Boolean(team.claiming));
   const items = claimTasks().map((task) => {
     const order = selected.indexOf(task.id);
     const badge = order === -1 ? "" : `<span class="claim-order" aria-hidden="true">${order + 1}</span>`;
-    return `<li><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span><span class="claim-note">${esc(task.note || "")}</span></button></li>`;
+    return `<li role="presentation"><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span><span class="claim-note">${esc(task.note || "")}</span></button></li>`;
   }).join("");
   const summary = selected.length
     ? selected.map((id) => claimTasks().find((task) => task.id === id)?.label || id).join(" → ")
     : "请选择任务";
   const menuId = `claim-menu-${esc(team.team_id)}-${esc(member.member_id)}`;
   return `<div class="claim-picker${open ? " is-open" : ""}">
-    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? "disabled" : ""}>签到 <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
-    ${open ? `<div class="claim-menu" id="${menuId}" role="listbox" aria-multiselectable="true" aria-label="签到任务（按勾选顺序执行）"><ul class="claim-options">${items}</ul>
+    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? "执行中…" : "签到"} <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
+    ${open ? `<div class="claim-menu" id="${menuId}" role="listbox" aria-multiselectable="true" aria-label="签到任务（按勾选顺序执行）"><ul class="claim-options" role="presentation">${items}</ul>
       <div class="claim-actions"><small>按勾选顺序执行，任务间隔 1 秒</small><button class="btn btn-primary btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy || !selected.length ? "disabled" : ""}>${busy ? "执行中…" : "执行"}</button></div></div>` : ""}
   </div>`;
+}
+
+function alignOpenClaimMenu() {
+  if (!state.claimOpen || typeof document.querySelector !== "function") return;
+  const menu = document.querySelector(".claim-picker.is-open .claim-menu");
+  if (!menu || typeof menu.getBoundingClientRect !== "function") return;
+  menu.style.left = "";
+  menu.style.right = "";
+  const host = menu.closest?.(".team") || document.documentElement;
+  const hostRect = host?.getBoundingClientRect?.();
+  const rect = menu.getBoundingClientRect();
+  if (!hostRect || !rect.width) return;
+  if (rect.left < hostRect.left + 8) {
+    menu.style.left = "0";
+    menu.style.right = "auto";
+  } else if (rect.right > hostRect.right - 8) {
+    menu.style.left = "auto";
+    menu.style.right = "0";
+  }
 }
 
 function checkinControl(member, team) {
@@ -1291,15 +1318,51 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  closePickerMenus();
-  if (state.claimOpen) {
-    const trigger = document.querySelector(
-      `.claim-trigger[data-team="${CSS.escape(state.claimOpen.split(":")[0])}"]`
-    );
-    state.claimOpen = null;
-    renderTeams();
-    trigger?.focus();
+  if (event.key === "Escape") {
+    closePickerMenus();
+    if (state.claimOpen) {
+      event.preventDefault();
+      const sep = state.claimOpen.lastIndexOf(":");
+      const teamId = sep === -1 ? state.claimOpen : state.claimOpen.slice(0, sep);
+      const memberId = sep === -1 ? "" : state.claimOpen.slice(sep + 1);
+      state.claimOpen = null;
+      renderTeams();
+      document.querySelector(
+        `.claim-trigger[data-team="${cssAttr(teamId)}"][data-member="${cssAttr(memberId)}"]`,
+      )?.focus();
+    }
+    return;
+  }
+  const trigger = event.target?.closest?.(".claim-trigger");
+  if (trigger && !trigger.disabled && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    const key = `${trigger.dataset.team}:${trigger.dataset.member}`;
+    if (state.claimOpen !== key) {
+      state.claimOpen = key;
+      renderTeams();
+      alignOpenClaimMenu();
+    }
+    const options = [
+      ...document.querySelectorAll(".claim-picker.is-open .claim-option:not(:disabled)"),
+    ];
+    options[event.key === "ArrowUp" ? options.length - 1 : 0]?.focus();
+    return;
+  }
+  const menu = event.target?.closest?.(".claim-menu");
+  if (menu && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    const options = [...menu.querySelectorAll(".claim-option:not(:disabled)")];
+    if (!options.length) return;
+    event.preventDefault();
+    const index = options.indexOf(document.activeElement);
+    if (event.key === "Home") {
+      options[0]?.focus();
+    } else if (event.key === "End") {
+      options[options.length - 1]?.focus();
+    } else if (event.key === "ArrowDown") {
+      options[index === -1 ? 0 : (index + 1) % options.length]?.focus();
+    } else {
+      options[index <= 0 ? options.length - 1 : index - 1]?.focus();
+    }
   }
 });
 
@@ -1830,23 +1893,26 @@ document.addEventListener("click", async (event) => {
     state.claimOpen = state.claimOpen === key ? null : key;
     renderTeams();
     if (state.claimOpen) {
-      document.querySelector(`.claim-menu[role="listbox"] .claim-option`)?.focus();
+      alignOpenClaimMenu();
+      document.querySelector(".claim-picker.is-open .claim-option:not(:disabled)")?.focus();
     }
   } else if (action === "toggle-claim-task") {
     const { team: id, member: memberId, task } = target.dataset;
-    const member = state.overview?.teams
-      ?.find((item) => item.team_id === id)
-      ?.members?.find((item) => item.member_id === memberId);
-    if (!id || !memberId || !task || !member || state.claiming.has(id)) return;
+    const team = state.overview?.teams?.find((item) => item.team_id === id);
+    const member = team?.members?.find((item) => item.member_id === memberId);
+    if (!id || !memberId || !task || !member || state.claiming.has(id) || team?.claiming) return;
     const key = `${id}:${memberId}`;
-    const selected = claimSelection(member, state.overview.teams.find((item) => item.team_id === id));
+    const selected = claimSelection(member, team);
     // Selection order is execution order: unchecking keeps the rest, re-checking appends.
     state.claimTasks.set(
       key,
       selected.includes(task) ? selected.filter((item) => item !== task) : [...selected, task],
     );
     renderTeams();
-    document.querySelector(`[data-action="toggle-claim-task"][data-task="${CSS.escape(task)}"]`)?.focus();
+    alignOpenClaimMenu();
+    document.querySelector(
+      `.claim-option[data-team="${cssAttr(id)}"][data-member="${cssAttr(memberId)}"][data-task="${cssAttr(task)}"]`,
+    )?.focus();
   } else if (action === "member-claim") {
     const id = target.dataset.team;
     const memberId = target.dataset.member;
@@ -1867,8 +1933,9 @@ document.addEventListener("click", async (event) => {
       // The toast renders textContent, so multi-line joins would collapse anyway.
       const summary = rows.map((row) => `${label(row.task)}：${row.message}`).join("；");
       const ok = rows.length > 0 && rows.every((row) => row.status === "claimed" || row.status === "already");
-      showToast(summary || "操作未完成", ok ? "ok" : "bad");
-      state.claimTasks.delete(`${id}:${memberId}`);
+      const failed = !rows.length || rows.some((row) => ["failed", "invalid_credential", "no_credential", "no_role"].includes(row.status));
+      showToast(summary || "操作未完成", ok ? "ok" : failed ? "bad" : "warn");
+      if (ok) state.claimTasks.delete(`${id}:${memberId}`);
     } catch (error) {
       showToast(error.message || "签到失败", "bad");
     } finally {
