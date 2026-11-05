@@ -43,8 +43,11 @@ def test_management_page_exposes_logs_tab_and_refresh_flow():
     assert 'id="logs-refresh"' in html
     assert 'id="logs-search"' in html
     assert 'id="logs-auto-refresh"' in html
+    assert 'aria-checked="true"' in html
     assert 'class="logs-card"' in html
+    assert 'autoRefresh: true' in source
     assert 'class="log-row-meta"' in source
+    assert '<span class="log-source">超核签到</span>\n        <code class="log-message"' in source
     assert 'class="log-source"' in source
     assert 'function visibleLogs()' in source
     assert 'setInterval(() => loadLogs(), 5000)' in source
