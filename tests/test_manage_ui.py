@@ -154,6 +154,8 @@ assert.equal((visible(bareHead).match(/100001/g) || []).length, 1);
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -250,6 +252,8 @@ assert(!/data-action="member-claim"[^>]*disabled/.test(context.openHTML));
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -327,4 +331,207 @@ assert(html.includes('src="https://q1.qlogo.cn/g?b=qq&amp;nk=9900000002&amp;s=10
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_teams_page_collapses_groups_and_teams_with_bulk_controls():
+    """默认只展开第一个群的第一支小队，并提供单卡与一键展开/折叠。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const elements = {
+  "teams-content": {innerHTML: "", hidden: false},
+  "teams-loading": {hidden: true},
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id]
+      || {hidden: false, textContent: "", innerHTML: "", setAttribute() {}},
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(source, context);
+vm.runInContext(`
+const member = (id, name) => ({
+  member_id: id, number: 1, qq: "1002", label: name, leader: false, points: 5,
+  mapped: false, reminder_enabled: true, checkin_status: "pending",
+  source: "server", source_label: "官方记录",
+});
+const team = (id, name, groupId) => ({
+  team_id: id, name, group_id: groupId, platform_id: "p1", server_team_id: "s-" + id,
+  members: [member(id + "-m", "队员甲")], points: 5, next_tier: 100, bound: true,
+  enabled: true, done_today: 0, member_count: 1, day_index: 3, rewards: [], gifts: [],
+});
+state.overview = {
+  activity: {active: true, days_left: 22},
+  schedule: {},
+  settings: {},
+  bindings: [
+    {platform_id: "p1", group_id: "g1", group_name: "一群", team_count: 2},
+    {platform_id: "p1", group_id: "g2", group_name: "二群", team_count: 1},
+  ],
+  teams: [team("t1", "一队", "g1"), team("t2", "二队", "g1"), team("t3", "三队", "g2")],
+};
+renderTeams();
+this.defaultHTML = $("teams-content").innerHTML;
+setAllCollapsed(true);
+renderTeams();
+this.shutHTML = $("teams-content").innerHTML;
+setAllCollapsed(false);
+renderTeams();
+this.openHTML = $("teams-content").innerHTML;
+`, context);
+const groupCollapsed = (html) => (html.match(/<section class="group[^"]*is-collapsed/g) || []).length;
+const teamCollapsed = (html) => (html.match(/<article class="team[^"]*is-collapsed/g) || []).length;
+// 首屏只展开第一个群的第一支小队。
+assert.equal(groupCollapsed(context.defaultHTML), 1);
+assert.equal(teamCollapsed(context.defaultHTML), 2);
+assert(/<article class="team[^"]*"[^>]*data-team="t1"/.test(context.defaultHTML));
+assert(!/is-collapsed[^"]*"[^>]*data-team="t1"/.test(context.defaultHTML));
+// 群和小队各自都有右上角折叠按钮，且都绑定到自己的内容容器。
+assert.equal((context.defaultHTML.match(/data-action="toggle-group"/g) || []).length, 2);
+assert.equal((context.defaultHTML.match(/data-action="toggle-team"/g) || []).length, 3);
+assert.equal((context.defaultHTML.match(/class="group-collapse" id="[^"]+"/g) || []).length, 2);
+assert.equal((context.defaultHTML.match(/class="team-collapse" id="[^"]+"/g) || []).length, 3);
+assert.equal((context.defaultHTML.match(/aria-controls="group-body-[^"]+"/g) || []).length, 2);
+assert.equal((context.defaultHTML.match(/aria-controls="team-body-[^"]+"/g) || []).length, 3);
+// 折叠状态通过 aria-expanded 表达，折叠的正文加 hidden。
+assert.equal((context.defaultHTML.match(/class="collapse-toggle"[^>]*aria-expanded="false"/g) || []).length, 3);
+assert.equal((context.defaultHTML.match(/class="collapse-toggle"[^>]*aria-expanded="true"/g) || []).length, 2);
+assert.equal((context.defaultHTML.match(/class="group-collapse" id="[^"]+" hidden/g) || []).length, 1);
+assert.equal((context.defaultHTML.match(/class="team-collapse" id="[^"]+" hidden/g) || []).length, 2);
+// 一键折叠/展开覆盖所有群和小队。
+assert.equal(groupCollapsed(context.shutHTML), 2);
+assert.equal(teamCollapsed(context.shutHTML), 3);
+assert.equal(groupCollapsed(context.openHTML), 0);
+assert.equal(teamCollapsed(context.openHTML), 0);
+// 已经全部展开或全部折叠时，对应按钮禁用。
+assert(!/data-action="expand-all" disabled/.test(context.defaultHTML));
+assert(!/data-action="collapse-all" disabled/.test(context.defaultHTML));
+assert(/data-action="expand-all" disabled/.test(context.openHTML));
+assert(/data-action="collapse-all" disabled/.test(context.shutHTML));
+// 新出现的群默认收起；已解绑群同样可折叠。
+vm.runInContext(`
+state.overview.teams.push({...team("t9", "九队", "g9"), bound: false});
+state.overview.bindings.push({platform_id: "p1", group_id: "g3", group_name: "三群", team_count: 0});
+renderTeams();
+this.lateHTML = $("teams-content").innerHTML;
+`, context);
+assert(/<section class="group group-orphans is-collapsed"/.test(context.lateHTML));
+assert.equal((context.lateHTML.match(/data-action="toggle-group"/g) || []).length, 4);
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_group_header_is_a_card_with_stats_next_to_the_collapse_toggle():
+    """群头部是卡片：统计信息与折叠按钮同排，避免按钮孤零零贴在最右边。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const elements = {"teams-content": {innerHTML: "", hidden: false}, "teams-loading": {hidden: true}};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {documentElement: {dataset: {scheme: "light"}}, addEventListener() {},
+    getElementById: (id) => elements[id]
+      || {hidden: false, textContent: "", innerHTML: "", setAttribute() {}}},
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(source, context);
+vm.runInContext(`
+const member = (id) => ({
+  member_id: id, number: 1, qq: "1002", label: "队员甲", leader: false, points: 5,
+  mapped: false, reminder_enabled: true, checkin_status: "pending",
+  source: "server", source_label: "官方记录",
+});
+const team = (id, name, groupId, done, size) => ({
+  team_id: id, name, group_id: groupId, platform_id: "p1", server_team_id: "s-" + id,
+  members: [member(id + "-m")], points: 5, next_tier: 100, bound: true, enabled: true,
+  done_today: done, member_count: size, day_index: 3, rewards: [], gifts: [],
+});
+state.overview = {
+  activity: {active: true, days_left: 22},
+  schedule: {},
+  settings: {},
+  bindings: [
+    {platform_id: "p1", group_id: "g1", group_name: "示例一群", team_count: 2},
+    {platform_id: "p1", group_id: "g2", group_name: "示例二群", team_count: 0},
+  ],
+  teams: [team("t1", "一队", "g1", 1, 2), team("t2", "二队", "g1", 2, 2)],
+};
+renderTeams();
+this.html = $("teams-content").innerHTML;
+this.stats = groupStats(state.overview.teams.slice(0, 2));
+this.allDoneStats = groupStats([{done_today: 2, member_count: 2}, {done_today: 2, member_count: 2}]);
+this.emptyStats = groupStats([]);
+`, context);
+const html = context.html;
+const head = html.match(/<header class="group-head">[\s\S]*?<\/header>/)[0];
+// 去掉标签后把连续空白压成一个空格，避免内联 span 之间残留空档影响断言。
+const visible = head.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+// 统计在群头部卡片内，并且排在折叠按钮之前。
+assert(head.includes('class="group-stats"'));
+assert(head.indexOf('class="group-stats"') < head.indexOf('class="collapse-toggle"'));
+assert(visible.includes("2 支小队"));
+assert(/今日 3\s*\/\s*4 人已签/.test(visible));
+// 全员已签时统计用已签色强调。
+assert(/今日 4\s*\/\s*4 人已签/.test(context.allDoneStats.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")));
+assert(context.allDoneStats.includes("is-done"));
+assert(!context.stats.includes("is-done"));
+// 没有小队的群仍然显示 0，不会因为空数据崩掉。
+const emptyVisible = context.emptyStats.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+assert(emptyVisible.includes("0 支小队"));
+assert(!context.emptyStats.includes("is-done"));
+// 已解绑群也有统计位，保持卡片结构一致。
+vm.runInContext(`
+state.overview.teams.push({...team("t9", "九队", "g9", 0, 1), bound: false});
+renderTeams();
+this.orphanHTML = $("teams-content").innerHTML;
+`, context);
+const orphanHead = context.orphanHTML.match(/<header class="group-head">[\s\S]*?<\/header>(?=[\s\S]*group-orphans)/)
+  || context.orphanHTML.match(/<section class="group group-orphans[\s\S]*?<\/header>/);
+assert(/class="group-stats"/.test(context.orphanHTML));
+assert(/class="collapse-toggle"/.test(context.orphanHTML));
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def test_collapse_toggle_does_not_clip_team_card_dropdowns():
+    """折叠样式不得给卡片加 overflow: hidden，否则签到下拉会被裁切。"""
+    style = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
+    blocks = re.findall(r"([^{}]*is-collapsed[^{}]*)\{([^{}]*)\}", style)
+    assert blocks, "collapse styles should exist"
+    for selector, body in blocks:
+        assert "overflow: hidden" not in body, selector
