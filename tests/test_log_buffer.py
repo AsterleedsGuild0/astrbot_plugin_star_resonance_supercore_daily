@@ -49,6 +49,43 @@ def test_attach_log_buffer_captures_debug_records_and_restores_level():
         logger.setLevel(previous)
 
 
+def test_attach_log_buffer_supports_logging_compatible_context_facade():
+    class ContextLogger:
+        def __init__(self):
+            self._logger = logging.getLogger("test-plugin-context-logger")
+
+        @property
+        def level(self):
+            return self._logger.level
+
+        def getEffectiveLevel(self):
+            return self._logger.getEffectiveLevel()
+
+        def setLevel(self, level):
+            self._logger.setLevel(level)
+
+        def addHandler(self, handler):
+            self._logger.addHandler(handler)
+
+        def removeHandler(self, handler):
+            self._logger.removeHandler(handler)
+
+        def debug(self, message):
+            self._logger.debug(message)
+
+    logger = ContextLogger()
+    logger.setLevel(logging.INFO)
+    buffer = PluginLogBuffer()
+    try:
+        assert attach_log_buffer(logger, buffer)
+        logger.debug("[超核签到] context facade debug diagnostics")
+        assert buffer.snapshot()[0]["level"] == "DEBUG"
+    finally:
+        detach_log_buffer(logger, buffer)
+        buffer.close()
+        logger.setLevel(logging.WARNING)
+
+
 def test_management_page_exposes_logs_tab_and_refresh_flow():
     html = (ROOT / "pages/manage/index.html").read_text(encoding="utf-8")
     source = (ROOT / "pages/manage/app.js").read_text(encoding="utf-8")
@@ -63,11 +100,17 @@ def test_management_page_exposes_logs_tab_and_refresh_flow():
     assert 'autoRefresh: true' in source
     assert 'setLogAutoRefresh(state.logs.autoRefresh);' in source
     assert 'class="log-row-meta"' in source
-    assert '<span class="log-source">超核签到</span>\n        <code class="log-message"' in source
-    assert 'class="log-source"' in source
+    assert 'data-log-select' in source
+    assert 'id="logs-copy"' in html
+    assert 'id="logs-clear-selection"' in html
+    assert 'navigator.clipboard' in source
     assert 'function visibleLogs()' in source
     assert 'setInterval(() => loadLogs(), 5000)' in source
-    assert 'white-space: nowrap' in (ROOT / "pages/manage/style.css").read_text(encoding="utf-8")
+    style = (ROOT / "pages/manage/style.css").read_text(encoding="utf-8")
+    assert 'white-space: pre-wrap' in style
+    assert 'overflow-wrap: anywhere' in style
+    assert 'white-space: nowrap' in style
+    assert 'class="log-source"' not in source
     assert '"logs"' in source
     assert 'apiGet("panel/logs"' in source
     assert 'limit: 500' in source
