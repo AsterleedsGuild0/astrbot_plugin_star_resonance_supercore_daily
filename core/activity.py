@@ -1045,6 +1045,10 @@ class ActivityService:
                 try:
                     if task == "daily_checkin":
                         status, quota = await self._panel_daily(record, quota, team_id)
+                    elif task == "daily_task":
+                        status, quota = await self._panel_share(
+                            record, quota, team_id, flow_ids
+                        )
                     else:
                         status, quota = await self._panel_rewards(
                             record, quota, team_id, flow_ids
@@ -1120,6 +1124,47 @@ class ActivityService:
             raise ActivityError("invalid_credential")
         confirmed = await self._query(record, 521971, team_id)
         if _hold_remain(confirmed, 522114) != 0:
+            return ("unconfirmed" if status == "claimed" else status), confirmed
+        return status, confirmed
+
+    async def _panel_share(
+        self, record: dict, quota: dict, team_id: str, flow_ids: list[int]
+    ) -> tuple[str, dict]:
+        """Share precondition, then claim.
+
+        521972 reports `remain=0` both before the share and after the reward is
+        taken, so its own quota cannot tell "not yet" from "already". 521989 is
+        the discriminator: while it still has a share left today, the reward is
+        gated and the share must run first; once it is spent, a zero 521972 means
+        the reward was already claimed.
+        """
+        share_flow, claim_flow = flow_ids
+        share_left = _hold_remain(quota, share_flow)
+        claim_left = _hold_remain(quota, claim_flow)
+        if share_left is None or claim_left is None:
+            return "failed", quota
+        if claim_left == 0 and share_left == 0:
+            return "already", quota
+        if claim_left == 0 and not _hold_qualified(quota, claim_flow):
+            return "ineligible", quota
+        status = "already"
+        for flow in (share_flow, claim_flow):
+            payload = await request_activity(
+                record["headers"],
+                flow,
+                client=self.client,
+                role=record["role"],
+                nickname=record.get("nickname", ""),
+                avatar=record.get("avatar", ""),
+            )
+            outcome = claim_outcome(payload)
+            if outcome == "invalid_credential":
+                self._panel_invalidate(record, team_id)
+                raise ActivityError("invalid_credential")
+            if flow == claim_flow:
+                status = outcome
+        confirmed = await self._query(record, 521971, team_id)
+        if _hold_remain(confirmed, claim_flow) != 0:
             return ("unconfirmed" if status == "claimed" else status), confirmed
         return status, confirmed
 
