@@ -14,6 +14,8 @@ import aiohttp
 from astrbot.api import logger
 from cryptography.fernet import Fernet
 
+from .http_logging import log_error, log_request, log_response
+
 
 HEADER_NAMES = ("T-OPENID", "T-APPID", "T-ACCESS-TOKEN", "T-ACCOUNT-TYPE")
 ROLE_FIELDS = (
@@ -722,31 +724,41 @@ async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
         ) as session:
             return await resolve_claim_role(headers, role, client=session)
+    url = "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList"
+    request_headers = {
+        **headers,
+        "T-MODE": "true",
+        "T-ACT-ENV": "production",
+        "T-DEVICE-TYPE": "pc",
+        "X-Request-Source": "ceiba",
+        "Origin": "https://act.supercore.qq.com",
+        "Referer": ACTIVITY_REFERER,
+    }
+    body = {"game_code": "bpm", "device": "both", "num": 5, "scene": "ceiba"}
+    visible_url, started = log_request(
+        "POST", url, headers=request_headers, body=body
+    )
     try:
         async with client.post(
-            "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList",
-            headers={
-                **headers,
-                "T-MODE": "true",
-                "T-ACT-ENV": "production",
-                "T-DEVICE-TYPE": "pc",
-                "X-Request-Source": "ceiba",
-                "Origin": "https://act.supercore.qq.com",
-                "Referer": ACTIVITY_REFERER,
-            },
-            json={"game_code": "bpm", "device": "both", "num": 5, "scene": "ceiba"},
+            url,
+            headers=request_headers,
+            json=body,
             allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=20),
         ) as response:
             if response.status != 200:
+                log_response("POST", visible_url, response.status, started)
                 raise CredentialError("network")
             try:
                 payload = await response.json(content_type=None)
             except (ValueError, TypeError):
+                log_response("POST", visible_url, response.status, started)
                 raise CredentialError("activity") from None
+            log_response("POST", visible_url, response.status, started, body=payload)
     except CredentialError:
         raise
-    except Exception:
+    except Exception as error:
+        log_error("POST", visible_url, started, error)
         raise CredentialError("network") from None
     if isinstance(payload, dict) and str(payload.get("ret")) == "7001":
         raise CredentialError("activity", "invalid_credential")
@@ -841,23 +853,31 @@ async def request_activity(
             ensure_ascii=False,
         ),
     }
+    params = {"flowId": str(flow_id), "actId": "31015"}
+    visible_url, started = log_request(
+        "POST", ACTIVITY_URL, params=params, headers=request_headers, body=body
+    )
     try:
         async with client.post(
             ACTIVITY_URL,
-            params={"flowId": str(flow_id), "actId": "31015"},
+            params=params,
             headers=request_headers,
             json=body,
             allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=20),
         ) as response:
             if response.status != 200:
+                log_response("POST", visible_url, response.status, started)
                 raise CredentialError("network")
             try:
                 payload = await response.json(content_type=None)
             except (ValueError, TypeError):
+                log_response("POST", visible_url, response.status, started)
                 raise CredentialError("activity") from None
+            log_response("POST", visible_url, response.status, started, body=payload)
     except CredentialError:
         raise
-    except Exception:
+    except Exception as error:
+        log_error("POST", visible_url, started, error)
         raise CredentialError("network") from None
     return payload

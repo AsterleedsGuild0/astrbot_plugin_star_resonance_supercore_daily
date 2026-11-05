@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import aiohttp
 from PIL import Image, UnidentifiedImageError
 
+from .http_logging import log_error, log_request, log_response
+
 _HOSTS = frozenset(
     {
         "q1.qlogo.cn",
@@ -108,6 +110,7 @@ def _image_data(payload: bytes, mime: str) -> str | None:
 
 
 async def _download(session: aiohttp.ClientSession, url: str) -> str | None:
+    visible_url, started = log_request("GET", url)
     try:
         async with session.get(url, allow_redirects=False) as response:
             mime = (
@@ -121,24 +124,31 @@ async def _download(session: aiohttp.ClientSession, url: str) -> str | None:
                 "image/png",
                 "image/webp",
             }:
+                log_response("GET", visible_url, response.status, started)
                 return None
             if (
                 response.content_length is not None
                 and response.content_length > _MAX_BYTES
             ):
+                log_response("GET", visible_url, response.status, started, body="<image too large>")
                 return None
             payload = bytearray()
             async for chunk in response.content.iter_chunked(16384):
                 if len(payload) + len(chunk) > _MAX_BYTES:
+                    log_response("GET", visible_url, response.status, started, body="<image too large>")
                     return None
                 payload.extend(chunk)
             if (
                 response.content_length is not None
                 and len(payload) != response.content_length
             ):
+                log_response("GET", visible_url, response.status, started, body="<incomplete image>")
                 return None
-            return await asyncio.to_thread(_image_data, bytes(payload), mime)
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+            result = await asyncio.to_thread(_image_data, bytes(payload), mime)
+            log_response("GET", visible_url, response.status, started, body=bytes(payload))
+            return result
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
+        log_error("GET", visible_url, started, error)
         return None
 
 

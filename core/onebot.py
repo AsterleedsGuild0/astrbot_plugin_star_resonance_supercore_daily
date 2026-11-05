@@ -21,7 +21,17 @@ async def group_members(context: Any, platform_id: str, group_id: str) -> list[d
     """返回群成员列表；平台不可用或调用失败时返回 None。"""
     action = _call_action(context, platform_id)
     if action is None:
+        logger.debug(
+            "[超核签到] onebot_action_unavailable action=get_group_member_list platform=%s group=%s",
+            platform_id,
+            group_id,
+        )
         return None
+    logger.debug(
+        "[超核签到] onebot_action action=get_group_member_list platform=%s group=%s",
+        platform_id,
+        group_id,
+    )
     try:
         data = await asyncio.wait_for(action("get_group_member_list", group_id=int(group_id)), timeout=10)
     except Exception as exc:  # noqa: BLE001 - OneBot 各实现的异常类型不统一
@@ -37,7 +47,14 @@ async def group_members(context: Any, platform_id: str, group_id: str) -> list[d
 async def bot_self_id(context: Any, platform_id: str) -> str | None:
     action = _call_action(context, platform_id)
     if action is None:
+        logger.debug(
+            "[超核签到] onebot_action_unavailable action=get_login_info platform=%s",
+            platform_id,
+        )
         return None
+    logger.debug(
+        "[超核签到] onebot_action action=get_login_info platform=%s", platform_id
+    )
     try:
         info = await asyncio.wait_for(action("get_login_info"), timeout=5)
     except Exception:  # noqa: BLE001

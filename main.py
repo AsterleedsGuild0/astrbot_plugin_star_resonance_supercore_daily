@@ -243,6 +243,15 @@ class SupercoreCheckin(Star):
         umo = f"{platform_id}:GroupMessage:{group_id}" if group_id else event.unified_msg_origin
         return umo, platform_id, group_id, str(event.get_sender_id() or "")
 
+    def _log_command(self, event: AstrMessageEvent, command: str) -> None:
+        _, platform_id, group_id, _ = self._event_ids(event)
+        logger.info(
+            "[超核签到] command_received command=%s platform=%s group=%s",
+            command,
+            platform_id,
+            group_id or "private",
+        )
+
     def _enabled(self, umo: str) -> bool:
         return self.store.is_group_enabled(umo)
 
@@ -809,6 +818,7 @@ class SupercoreCheckin(Star):
     @supercore.command("登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent):
         """在已绑定群聊或已绑定 Bot 的群成员私聊时开始扫码登录。"""
+        self._log_command(event, "登录")
         umo, platform_id, group_id, owner = self._event_ids(event)
         settings = self.store.settings_snapshot()
         if group_id:
@@ -938,6 +948,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):
+        self._log_command(event, "删除凭证")
         if (
             event.get_group_id()
             or str(event.get_platform_id()) not in self._platforms()
@@ -957,6 +968,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("开启", priority=HANDLER_PRIORITY)
     async def cmd_enable(self, event: AstrMessageEvent):
+        self._log_command(event, "开启")
         umo, platform_id, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -969,6 +981,7 @@ class SupercoreCheckin(Star):
         )
     @supercore.command("关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
+        self._log_command(event, "关闭")
         umo, _, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -980,6 +993,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
+        self._log_command(event, "删除小队")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1006,6 +1020,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("建队", priority=HANDLER_PRIORITY)
     async def cmd_create_team(self, event: AstrMessageEvent):
+        self._log_command(event, "建队")
         umo, platform_id, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1038,6 +1053,7 @@ class SupercoreCheckin(Star):
         )
     @supercore.command("同步", priority=HANDLER_PRIORITY)
     async def cmd_sync(self, event: AstrMessageEvent, points: int = -1):
+        self._log_command(event, "同步")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1072,6 +1088,7 @@ class SupercoreCheckin(Star):
         )
     @supercore.command("目标", priority=HANDLER_PRIORITY)
     async def cmd_goal(self, event: AstrMessageEvent, goal: int = -1):
+        self._log_command(event, "目标")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1097,6 +1114,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("对应", priority=HANDLER_PRIORITY)
     async def cmd_map_member(self, event: AstrMessageEvent, number: int = 0):
+        self._log_command(event, "对应")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1135,6 +1153,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("加入", priority=HANDLER_PRIORITY)
     async def cmd_join(self, event: AstrMessageEvent, text: str = ""):
+        self._log_command(event, "加入")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1192,6 +1211,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("退出提醒队列", priority=HANDLER_PRIORITY)
     async def cmd_leave(self, event: AstrMessageEvent):
+        self._log_command(event, "退出提醒队列")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1210,6 +1230,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("解散", priority=HANDLER_PRIORITY)
     async def cmd_dissolve(self, event: AstrMessageEvent):
+        self._log_command(event, "解散")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1273,6 +1294,7 @@ class SupercoreCheckin(Star):
         }[row.get("checkin_status", "unknown")]
     @supercore.command("已签", priority=HANDLER_PRIORITY)
     async def cmd_mark(self, event: AstrMessageEvent):
+        self._log_command(event, "已签")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1286,6 +1308,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("签到", priority=HANDLER_PRIORITY)
     async def cmd_claim(self, event: AstrMessageEvent):
+        self._log_command(event, "签到")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1331,6 +1354,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("撤销", priority=HANDLER_PRIORITY)
     async def cmd_unmark(self, event: AstrMessageEvent):
+        self._log_command(event, "撤销")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1356,6 +1380,7 @@ class SupercoreCheckin(Star):
 
     @supercore.command("状态", priority=HANDLER_PRIORITY)
     async def cmd_status(self, event: AstrMessageEvent):
+        self._log_command(event, "状态")
         umo, _, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
@@ -1425,6 +1450,7 @@ class SupercoreCheckin(Star):
         umo, _, group_id, sender = self._event_ids(event)
         if not group_id:
             return
+        self._log_command(event, "回复提醒:已签")
         team = self._team_for(umo, sender)
         if team is None:
             return

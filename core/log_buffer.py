@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from threading import RLock
 from typing import Any
 
+from .http_logging import sanitize
+
 _PLUGIN_PREFIX = "[超核签到]"
 _SECRET_PATTERN = re.compile(
     r"(T-(?:OPENID|APPID|ACCESS-TOKEN|ACCOUNT-TYPE)\s*[:=]\s*)[^\s,;]+",
@@ -24,6 +26,7 @@ class PluginLogBuffer(logging.Handler):
         self.max_records = max(1, int(max_records))
         self._records: deque[dict[str, str]] = deque(maxlen=self.max_records)
         self._lock = RLock()
+        self._previous_logger_level: int | None = None
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -31,6 +34,7 @@ class PluginLogBuffer(logging.Handler):
             if not message.startswith(_PLUGIN_PREFIX):
                 return
             message = _CONTROL_PATTERN.sub(" ", message).strip()
+            message = str(sanitize(message))
             message = _SECRET_PATTERN.sub(r"\1[REDACTED]", message)
             row = {
                 "time": datetime.fromtimestamp(
@@ -64,6 +68,11 @@ def attach_log_buffer(logger: Any, buffer: PluginLogBuffer) -> bool:
     add_handler = getattr(logger, "addHandler", None)
     if not callable(add_handler):
         return False
+    # AstrBot normally runs at INFO. Lower the standard logger only while this
+    # buffer is attached so DEBUG diagnostics also reach the WebUI, then restore it.
+    if isinstance(logger, logging.Logger) and logger.getEffectiveLevel() > logging.DEBUG:
+        buffer._previous_logger_level = logger.level
+        logger.setLevel(logging.DEBUG)
     add_handler(buffer)
     return True
 
@@ -72,3 +81,11 @@ def detach_log_buffer(logger: Any, buffer: PluginLogBuffer) -> None:
     remove_handler = getattr(logger, "removeHandler", None)
     if callable(remove_handler):
         remove_handler(buffer)
+    previous = buffer._previous_logger_level
+    if (
+        previous is not None
+        and isinstance(logger, logging.Logger)
+        and logger.level == logging.DEBUG
+    ):
+        logger.setLevel(previous)
+        buffer._previous_logger_level = None

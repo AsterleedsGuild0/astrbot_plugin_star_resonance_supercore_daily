@@ -13,6 +13,7 @@ import aiohttp
 from yarl import URL
 
 from .credentials import CredentialError, verify_owner
+from .http_logging import log_error, log_request, log_response
 
 ACTIVITY_APP_ID = "101813972"
 BASE_CALLBACK = "https://supercore.qq.com/comm-htdocs/login/qc_redirect.html"
@@ -509,26 +510,61 @@ class QRLogin:
                     ME,
                 },
             )
+            visible_url, started = log_request(
+                method,
+                url,
+                params=kwargs.get("params"),
+                headers=kwargs.get("headers"),
+                body=kwargs.get("json", kwargs.get("data")),
+            )
             async with self._session.request(
                 method, url, allow_redirects=False, **kwargs
             ) as response:
                 if response.status not in {200, 301, 302, 303, 307, 308}:
+                    log_response(
+                        method,
+                        visible_url,
+                        response.status,
+                        started,
+                        headers={"Location": response.headers.get("Location", "")},
+                    )
                     raise CredentialError("network")
                 body = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
                     body.extend(chunk)
                     if len(body) > MAX_RESPONSE:
+                        log_response(
+                            method,
+                            visible_url,
+                            response.status,
+                            started,
+                            headers={"Location": response.headers.get("Location", "")},
+                            body=f"<qr auth response redacted bytes>{MAX_RESPONSE}+",
+                        )
                         raise CredentialError(category, "fallback")
+                payload = bytes(body)
+                log_response(
+                    method,
+                    visible_url,
+                    response.status,
+                    started,
+                    headers={"Location": response.headers.get("Location", "")},
+                    body=f"<qr auth response redacted bytes={len(payload)}>",
+                )
                 return (
                     response.status,
                     response.headers.get("Location", ""),
-                    bytes(body),
+                    payload,
                 )
         except CredentialError:
             raise
-        except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError):
+        except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError) as error:
+            if "started" in locals():
+                log_error(method, visible_url, started, error)
             raise CredentialError("network") from None
-        except (ValueError, TypeError, UnicodeError):
+        except (ValueError, TypeError, UnicodeError) as error:
+            if "started" in locals():
+                log_error(method, visible_url, started, error)
             raise CredentialError(category, "fallback") from None
 
     async def _page(self, url, allowed, final, *, referer=None):
