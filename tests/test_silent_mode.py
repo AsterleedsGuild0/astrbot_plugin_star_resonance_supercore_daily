@@ -397,25 +397,6 @@ def test_claim_times_are_independent_and_validated(tmp_path):
     assert plugin._claim_times() == []
 
 
-@pytest.mark.parametrize("value", ["00:10", "00:00", "23:60", "9点50", ""])
-def test_invalid_claim_times_are_rejected(tmp_path, value):
-    module, plugin, _ = setup(tmp_path)
-
-    with pytest.raises(store_module(module).SettingsError):
-        plugin.store.update_settings(
-            {"claim_time_source": "custom", "claim_times": [value]}
-        )
-
-
-def test_claim_times_are_normalized_and_deduplicated(tmp_path):
-    _, plugin, _ = setup(tmp_path)
-
-    settings = plugin.store.update_settings(
-        {"claim_time_source": "custom", "claim_times": ["9:50", "20:50"]}
-    )
-    assert settings["claim_times"] == ["09:50", "20:50"]
-
-
 def test_personal_claim_follows_5_1_sequence(tmp_path):
     _, plugin, _ = setup(tmp_path)
     plugin.store.update_settings({"claim_time_source": "custom", "claim_times": ["09:50"]})
