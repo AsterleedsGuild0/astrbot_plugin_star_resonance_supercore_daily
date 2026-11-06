@@ -1917,8 +1917,10 @@ function renderFlowMap(flowMap, actId) {
   // 未设置活动地址或单个可选流程未解析到时，对应格子显示占位符。
   const cleared = !flowMap || Object.keys(flowMap).length === 0;
   const values = cleared ? {} : flowMap;
-  const cell = (label, value) =>
-    `<span class="flow-map-item${cleared ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${cleared ? "—" : esc(value)}</code></span>`;
+  const cell = (label, value) => {
+    const missing = cleared || value === undefined || value === null || value === "" || value === 0;
+    return `<span class="flow-map-item${missing ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${missing ? "—" : esc(value)}</code></span>`;
+  };
   // actId 不属于任何流程分组：单独成组并占满整行，四列网格里不会空出三格。
   const head = `<div class="flow-map-group is-single">
       <h3 class="flow-map-title">活动</h3>

@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.13.1"
+PLUGIN_VERSION = "v0.13.2"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -388,9 +388,55 @@ class SupercoreCheckin(Star):
             )
 
     async def initialize(self) -> None:
+        await self._backfill_missing_flows()
         self._scheduler.start()
         logger.info("[超核签到] 插件已启动")
 
+    async def _backfill_missing_flows(self) -> None:
+        """从 v0.9.15/v0.10.1 升级时自动补齐当前活动页缺失的语义流程编号。
+
+        不修改已保存的 activity_url 或现有编号；仅当活动地址已配置且映射缺少
+        新增语义键（如 team_gift、team_points_*）时只读解析一次当前活动页。
+        """
+        settings = self.store.settings_snapshot()
+        url = (settings.get("activity_url") or "").strip()
+        flow_map = dict(settings.get("activity_flow_map") or {})
+        if not url or not flow_map:
+            return
+        missing = [key for key in FLOW_KEYS if key not in flow_map]
+        if not missing:
+            return
+        try:
+            parsed = await parse_activity_page(url)
+        except Exception as exc:
+            logger.warning(
+                "[超核签到] 启动补齐流程编号跳过 error=%s", type(exc).__name__
+            )
+            return
+        act_id = int(settings.get("act_id") or 0)
+        parsed_act_id = int(parsed.get("act_id") or 0)
+        if act_id and parsed_act_id and act_id != parsed_act_id:
+            logger.warning(
+                "[超核签到] 启动补齐流程编号跳过 reason=act_id_mismatch"
+            )
+            return
+        added: list[str] = []
+        for key in missing:
+            val = (parsed.get("flows") or {}).get(key)
+            if val:
+                flow_map[key] = int(val)
+                added.append(key)
+        if not added:
+            return
+        try:
+            self.store.update_settings({"activity_flow_map": flow_map})
+            logger.info(
+                "[超核签到] 已从当前活动页补齐流程编号 count=%s keys=%s",
+                len(added),
+                ",".join(added),
+            )
+        except SettingsError as exc:
+            logger.warning("[超核签到] 补齐流程编号写回失败 error=%s", exc)
     async def terminate(self) -> None:
         await self._scheduler.stop()
         for owner in list(self._login_sessions):
@@ -2861,10 +2907,9 @@ class SupercoreCheckin(Star):
                     reward_notices.append((tier_key, tier_label, remaining))
         all_done = bool(rows) and all(row["done"] for row in rows)
         if day["all_done_sent"]:
-            if not invalid_owners:
+            if not invalid_owners and not auto_claimed_notices:
                 return
             reward_notices = []
-            auto_claimed_notices = []
             include_card = False
         elif goal_reached:
             # 达标后仍要发送代领回执与催促，两者都为空的时刻才彻底静默。

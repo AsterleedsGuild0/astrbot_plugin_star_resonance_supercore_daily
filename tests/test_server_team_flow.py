@@ -502,6 +502,92 @@ def test_auto_team_rewards_skips_unbound_groups_and_personal_owners(tmp_path, mo
     asyncio.run(scenario())
 
 
+def test_all_done_sent_still_delivers_late_auto_claimed_receipt_without_card(
+    tmp_path, monkeypatch
+):
+    """M7 回归：当天全员已签（all_done_sent=True）后才代领成功的礼包，下一条提醒仍发送文字回执且不重复发卡。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        team = await create(plugin)
+        # 标记当天已发送过全员已签提醒。
+        http.daily_done.add(OWNER)
+        plugin.store.mark_all_done_sent(team["team_id"])
+        # 随后自动领取成功代领了成行礼与 10 分档。
+        await plugin._run_claims()
+        assert plugin.store.day_record(team["team_id"])["auto_claimed"] == {
+            "gift": [OWNER],
+            "10": [OWNER],
+        }
+
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        chain = context.sent[-1][1]
+        text = texts(module, chain)
+        assert "成行礼已代为领取。" in text
+        assert "10 分档礼包已代为领取。" in text
+        assert not any(isinstance(seg, module.Comp.Image) for seg in chain.chain)
+
+        # 同一天下一时刻不再重复发送回执。
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert context.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_initialize_backfills_missing_reward_flows_from_current_activity_url(
+    tmp_path, monkeypatch
+):
+    """M4 回归：从 18 键旧配置升级启动时，自动只读解析当前活动页补齐成行礼与档位礼包流程号，不改动地址。"""
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch, day=7)
+    http.only_owner = True
+    http.scores = "24"
+
+    async def scenario():
+        await create(plugin)
+        original_settings = plugin.store.settings_snapshot()
+        legacy_18_flows = {
+            k: v
+            for k, v in original_settings["activity_flow_map"].items()
+            if k not in {
+                "team_gift",
+                "team_points_10",
+                "team_points_50",
+                "team_points_100",
+                "team_points_200",
+                "team_points_300",
+            }
+        }
+        assert len(legacy_18_flows) == 18
+        plugin.store.update_settings({"activity_flow_map": legacy_18_flows})
+
+        async def fake_parse(url):
+            assert url == original_settings["activity_url"]
+            return {
+                "act_id": 31015,
+                "flows": dict(original_settings["activity_flow_map"]),
+            }
+
+        monkeypatch.setattr(module, "parse_activity_page", fake_parse)
+        await plugin.initialize()
+        await plugin.terminate()
+
+        after = plugin.store.settings_snapshot()
+        assert after["activity_url"] == original_settings["activity_url"]
+        assert after["activity_flow_map"]["team_gift"] == 522113
+        assert after["activity_flow_map"]["team_points_10"] == 522116
+
+        http.calls.clear()
+        await plugin._run_claims()
+        flows = [flow for flow, _ in http.calls]
+        assert 522116 in flows
+
+    asyncio.run(scenario())
+
 def test_auto_claim_reflects_in_subsequent_reminder_without_mentioning_no_credential(
     tmp_path, monkeypatch
 ):

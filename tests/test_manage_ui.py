@@ -105,6 +105,7 @@ assert.equal(context.customAddHidden, false);
 assert.equal(context.autoRewardsChecked, "true");
 // 已解析到的项显示编号，未解析到的可选流程（如成行礼）显示 — 并带 is-cleared（S3）
 assert(context.flowHTML.includes("<code>522114</code>"));
+assert(context.flowHTML.includes("flow-map-item is-cleared\"><span>成行礼</span><code>—</code>"));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],
@@ -125,6 +126,8 @@ def test_credentials_page_renders_personal_mode_failure_notify_and_consent_scope
     root = Path(__file__).resolve().parents[1]
     html_doc = (root / "pages/manage/index.html").read_text(encoding="utf-8")
     cred_section = html_doc.split('id="panel-credentials"', 1)[1].split("</section>", 1)[0]
+    assert "小队成行礼" in cred_section
+    assert "积分档位礼包" in cred_section
 
     app = root / "pages/manage/app.js"
     script = r"""
@@ -1316,6 +1319,108 @@ def test_scan_login_modes_use_switches_on_separate_rows():
     assert 'event.target.closest(".switch-track")' in source
     assert 'fromKeyboard = event.detail === 0' in source
 
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_auto_team_rewards_switch_saves_and_rolls_back_on_error():
+    """设置页的 auto-team-rewards 开关：保存失败时回滚到服务端真实值，不退化。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const schedPart = full.split("/* ------------------------------------------------------------------ 定时与设置 */")[1].split("/* ------------------------------------------------------------------ 居中确认弹窗 */")[0];
+const elements = {};
+const getEl = (id) => {
+  if (!elements[id]) {
+    elements[id] = {
+      id, value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+      dataset: {}, attributes: {"aria-checked": "true"},
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+    };
+  }
+  return elements[id];
+};
+let shouldFail = false;
+const posted = [];
+const bridge = {
+  apiGet: async () => ({
+    version: "v0.13.1",
+    now: "2026-11-06T22:00:00+08:00",
+    activity: {start: "2026-11-01 00:00", end: "2026-11-30 23:59", active: true, days_left: 24},
+    schedule: {reminder_times: ["10:00"], claim_times: ["09:50"]},
+    settings: {
+      reminder_times: ["10:00"],
+      claim_before_minutes: 10,
+      claim_time_source: "derive",
+      claim_times: [],
+      monthly_summary_time: "12:00",
+      month_end_reset_time: "23:59",
+      activity_link_check_times: ["12:00"],
+      activity_url: "https://act.supercore.qq.com/supercore/act/a/index.html",
+      act_id: 31015,
+      activity_flow_map: {quota: 521971},
+      card_theme: "light",
+      web_theme: "auto",
+      private_login_enabled: true,
+      group_login_enabled: true,
+      auto_team_rewards: true,
+    },
+    bindings: [],
+    teams: [],
+    silent_claims: {},
+    claim_tasks: [],
+  }),
+  apiPost: async (route, body) => {
+    posted.push([route, body]);
+    if (shouldFail) throw new Error("后端拒绝");
+    return {};
+  },
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: bridge, matchMedia: () => ({matches: false})},
+  matchMedia: () => ({matches: false}),
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: getEl,
+  },
+  assert,
+  setFail(val) { shouldFail = val; },
+  Intl, Date, Set, Map, URL, console, setTimeout: () => 1, clearTimeout() {},
+  process,
+});
+const testBody = `
+function renderAll() { fillSettings(); }
+(async () => {
+  await loadOverview();
+  fillSettings();
+  assert.equal($("auto-team-rewards").getAttribute("aria-checked"), "true");
+
+  setFail(true);
+  setSwitch("auto-team-rewards", false);
+  assert.equal($("auto-team-rewards").getAttribute("aria-checked"), "false");
+  const ok = await patchSettings({auto_team_rewards: false});
+  assert.equal(ok, false);
+  assert.equal($("auto-team-rewards").getAttribute("aria-checked"), "true");
+  assert.equal($("settings-error").textContent, "后端拒绝");
+})().catch((err) => { console.error(err); process.exit(1); });
+`;
+vm.runInContext(prefix + "\n" + schedPart + "\n" + testBody, context);
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
 
 def test_logs_layout_stays_readable_on_mobile():
     """移动端日志：时间只留时:分:秒，正文可横向滚动。"""

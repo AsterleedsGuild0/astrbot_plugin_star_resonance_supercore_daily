@@ -72,7 +72,7 @@ def activity_scope(settings: dict | None = None) -> dict:
     flow_map = settings.get("activity_flow_map") or {}
     allowed: dict[str, int] = {}
     for key, value in flow_map.items():
-        if type(value) is int and value > 0:
+        if key in FLOW_KEYS and type(value) is int and value > 0:
             allowed[key] = value
     try:
         act_id = int(settings.get("act_id") or 0)

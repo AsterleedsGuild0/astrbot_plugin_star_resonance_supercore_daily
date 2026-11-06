@@ -77,6 +77,7 @@ _REWARD_STATUS_ORDER = (
     "invalid_credential",
     "claimed",
     "unconfirmed",
+    "not_supercore",
     "ineligible",
     "no_role",
     "already",
@@ -1505,6 +1506,7 @@ class ActivityService:
                 return self._panel_abort(
                     member_id, plan, status, at, skipped=skipped
                 )
+            initial_quota = quota
             results: list[dict[str, object]] = []
             wrote = False
             current_task_waited = False
@@ -1569,7 +1571,15 @@ class ActivityService:
                         for rest, _ in plan[index + 1:]
                     )
                     break
-            self._panel_persist(team_id, member_id, results, quota, record, at)
+            self._panel_persist(
+                team_id,
+                member_id,
+                results,
+                quota,
+                record,
+                at,
+                initial_quota=initial_quota,
+            )
             # 被跳过的附加任务排在后面：它们没发请求，也不参与台账写入。
             results.extend(
                 self._panel_result(member_id, task, "ineligible", at)
@@ -1753,12 +1763,12 @@ class ActivityService:
         member_id: str,
         results: list[dict[str, object]],
         state: dict,
+        initial_quota: dict | None = None,
     ) -> dict[str, list[str]]:
         """面板代领成功后要记的档位回执；键与提醒的 reward_notices 一致。
 
-        面板任务粒度是「整组」（成行礼一组、五个档位一组），拿不到逐档明细，
-        所以用本次运行算出的 `state` 反推：只有本次结果里有 team_gift /
-        team_point_tiers 且该档状态为 claimed 的，才算本插件代领成功。
+        只记录本次运行前 remain > 0、运行后归零的档位，避免把往日已领的
+        历史档位误写入今日 auto_claimed 台账。
         """
         claimed_tasks = {
             str(row["task"])
@@ -1773,10 +1783,23 @@ class ActivityService:
             return {}
         receipts: dict[str, list[str]] = {}
         if "team_gift" in claimed_tasks and state.get("status") == "claimed":
-            receipts["gift"] = [str(qq)]
+            gift_flow = self.optional_flow("team_gift")
+            if (
+                initial_quota is None
+                or gift_flow is None
+                or _hold_remain(initial_quota, gift_flow) != 0
+            ):
+                receipts["gift"] = [str(qq)]
         if "team_point_tiers" in claimed_tasks:
-            for tier in REWARD_POINT_KEYS:
-                if (state.get("rewards") or {}).get(str(tier)) == "claimed":
+            for tier, flow_key in REWARD_POINT_KEYS.items():
+                if (state.get("rewards") or {}).get(str(tier)) != "claimed":
+                    continue
+                flow = self.optional_flow(flow_key)
+                if (
+                    initial_quota is None
+                    or flow is None
+                    or _hold_remain(initial_quota, flow) != 0
+                ):
                     receipts[str(tier)] = [str(qq)]
         return receipts
 
@@ -1812,6 +1835,8 @@ class ActivityService:
         quota: dict | None,
         record: dict | None,
         at: datetime,
+        *,
+        initial_quota: dict | None = None,
     ) -> None:
         """Persist the run once; only the daily sign-in result is a claim record.
 
@@ -1867,7 +1892,9 @@ class ActivityService:
             state = previous
         # 面板代领成功后，按档位写当天台账：随后的提醒才能回执「已代为领取」。
         # 只认 claimed，与定时任务同一口径。用刚算出的 state，不读旧快照。
-        panel_claimed = self._panel_claimed_receipts(team, member_id, results, state)
+        panel_claimed = self._panel_claimed_receipts(
+            team, member_id, results, state, initial_quota
+        )
         if panel_claimed:
             try:
                 self.store.mark_auto_claimed(

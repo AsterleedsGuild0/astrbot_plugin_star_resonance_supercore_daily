@@ -1662,6 +1662,60 @@ def test_panel_abort_still_reports_skipped_conditional_task(harness):
     asyncio.run(run())
 
 
+def test_panel_team_point_tiers_does_not_record_historical_claimed_tier(harness):
+    """M7 回归：10 分档往日已领（初始 remain=0），本次面板只新领 50 分档时，只为 50 分档写今日代领回执。"""
+    async def run():
+        team = await harness.create()
+        harness.client.responses.extend([
+            info(),
+            points(values="20,20,10,10", total=60),
+        ])
+        await harness.service.refresh(team["team_id"], GROUP)
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522116": {"remain": 0},
+                "522117": {"remain": 1},
+                "522118": {"remain": 1},
+            }),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={
+                "522116": {"remain": 0},
+                "522117": {"remain": 0},
+                "522118": {"remain": 1},
+            }),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_point_tiers"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "claimed"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows == [522109, 521971, 522117, 521971]
+        receipts = harness.store.day_record(team["team_id"])["auto_claimed"]
+        assert receipts == {"50": [OWNER]}
+
+    asyncio.run(run())
+
+
+def test_activity_scope_ignores_unknown_flow_keys(harness):
+    """S6 回归：activity_scope 只把 FLOW_KEYS 内的已知语义键纳入白名单。"""
+    harness.store.update_settings(
+        {
+            "activity_flow_map": {
+                **harness.store.settings_snapshot()["activity_flow_map"],
+                "unexpected_lottery_flow": 999999,
+            }
+        }
+    )
+    scope = harness.service.scope()
+    assert "unexpected_lottery_flow" not in scope["allowed"]
+    assert 999999 not in scope["allowed_ids"]
+
+
 def test_panel_mixed_tasks_reports_skipped_alongside_claimed(harness):
     """混合勾选时，能领的照领，不可领的附加任务也要如实回报。"""
     async def run():
