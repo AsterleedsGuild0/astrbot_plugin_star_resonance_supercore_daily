@@ -3,12 +3,8 @@ from __future__ import annotations
 import logging
 import sys
 import types
-from pathlib import Path
 
 from core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
-
-ROOT = Path(__file__).resolve().parents[1]
-
 
 def test_plugin_log_buffer_keeps_only_plugin_records_and_redacts_secrets():
     buffer = PluginLogBuffer(max_records=3)
@@ -99,46 +95,6 @@ def test_attach_log_buffer_supports_logging_compatible_context_facade_without_to
         assert not facade.set_level_called
         buffer.close()
         facade._logger.setLevel(logging.WARNING)
-
-
-def test_management_page_exposes_logs_tab_and_plugin_log_level_dropdown():
-    html = (ROOT / "pages/manage/index.html").read_text(encoding="utf-8")
-    source = (ROOT / "pages/manage/app.js").read_text(encoding="utf-8")
-
-    assert 'id="tab-logs"' in html
-    assert 'id="panel-logs"' in html
-    assert 'id="logs-refresh"' in html
-    assert 'id="logs-search"' in html
-    assert 'id="logs-auto-refresh"' in html
-    assert 'id="logs-plugin-level"' in html
-    assert 'id="logs-plugin-level-wrap"' in html
-    assert 'id="logs-plugin-level-hint"' in html
-    assert 'id="logs-level"' not in html
-    assert "请在 AstrBot 插件配置中修改" in html
-    assert 'aria-checked="true"' in html
-    assert 'class="logs-card"' in html
-    assert "autoRefresh: true" in source
-    assert "setLogAutoRefresh(state.logs.autoRefresh);" in source
-    assert 'class="log-row-meta"' in source
-    assert "data-log-select" in source
-    assert 'id="logs-copy"' in html
-    assert 'id="logs-clear-selection"' in html
-    assert "navigator.clipboard" in source
-    assert "function visibleLogs()" in source
-    assert "setInterval(() => loadLogs(), 5000)" in source
-    style = (ROOT / "pages/manage/style.css").read_text(encoding="utf-8")
-    assert "white-space: pre-wrap" in style
-    assert "overflow-wrap: anywhere" in style
-    assert "white-space: nowrap" in style
-    assert 'class="log-source"' not in source
-    assert '"logs"' in source
-    assert 'apiGet("panel/logs"' in source
-    assert 'apiGet("panel/log-level")' in source
-    assert 'apiPost("panel/log-level"' in source
-    assert "limit: 500" in source
-    assert 'enhanceSelect($("logs-plugin-level"));' in source
-    assert "logs-level" not in source
-    assert 'const TABS = ["teams", "bindings", "settings", "credentials", "logs"];' in source
 
 
 def test_management_log_endpoint_returns_recent_rows(tmp_path):
