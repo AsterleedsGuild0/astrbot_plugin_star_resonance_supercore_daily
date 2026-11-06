@@ -1378,9 +1378,14 @@ function closePickerMenus(except = null) {
     });
 }
 
+// 弹层的点击处理会重建弹层，被点的按钮此时已脱离文档，target.closest() 找不到外层容器。
+// composedPath() 是派发时固定的路径，不受之后的 DOM 重建影响。
+const clickedInside = (event, selector) =>
+  event.composedPath().some((node) => node instanceof Element && node.matches(selector));
+
 document.addEventListener("click", (event) => {
-  if (!event.target.closest(".custom-select, .picker-shell")) closePickerMenus();
-  if (state.claimOpen && !event.target.closest(".claim-picker")) {
+  if (!clickedInside(event, ".custom-select, .picker-shell")) closePickerMenus();
+  if (state.claimOpen && !clickedInside(event, ".claim-picker")) {
     state.claimOpen = null;
     renderTeams();
   }

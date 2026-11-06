@@ -698,6 +698,221 @@ assert(/class="collapse-toggle"/.test(context.orphanHTML));
     )
 
 
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_pickers_stay_open_while_their_click_handler_rebuilds_the_popover():
+    """#33: a click handler rebuilds the popover, then the event bubbles to document.
+
+    The browser fixes the propagation path at dispatch time, so the document
+    listener still runs after the clicked button has been detached. The pickers
+    must stay open; clicking outside or pressing Escape still closes them.
+    """
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const slice = full.slice(
+  full.indexOf("/* ------------------------------------------------------------------ 设置控件 */"),
+  full.indexOf("/* ------------------------------------------------------------------ 定时与设置 */"),
+);
+
+// Minimal DOM: enough tree, selector and event semantics for the picker code.
+const parseSelector = (part) => {
+  const attrs = [...part.matchAll(/\[([\w-]+)(?:=['"]?([^'"\]]*)['"]?)?\]/g)].map((m) => [m[1], m[2]]);
+  const base = part.replace(/\[[^\]]*\]/g, "");
+  const classes = [...base.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+  const tag = (/^[a-z]+/.exec(base) || [])[0] || "";
+  return {tag, classes, attrs};
+};
+class El {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.dataset = {};
+    this.attrs = {};
+    this.hidden = false;
+    this.value = "";
+    this.className = "";
+    for (const [name, value] of Object.entries(attrs)) this.setAttribute(name, value);
+    const self = this;
+    this.classList = {
+      add(...names) { for (const n of names) if (!self.classList.contains(n)) self.className = `${self.className} ${n}`.trim(); },
+      remove(n) { self.className = self.className.split(/\s+/).filter((c) => c !== n).join(" "); },
+      toggle(n, on) { (on ?? !self.classList.contains(n)) ? self.classList.add(n) : self.classList.remove(n); },
+      contains(n) { return self.className.split(/\s+/).includes(n); },
+    };
+  }
+  setAttribute(name, value) {
+    value = String(value);
+    if (name === "class") this.className = value;
+    else if (name === "id") this.id = value;
+    else if (name === "value") this.value = value;
+    else if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = value;
+    else this.attrs[name] = value;
+  }
+  getAttribute(name) {
+    if (name === "id") return this.id ?? null;
+    return name in this.attrs ? this.attrs[name] : null;
+  }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
+  prepend(...nodes) { for (const node of [...nodes].reverse()) { node.remove(); node.parentNode = this; this.children.unshift(node); } }
+  insertBefore(node, ref) { node.remove(); node.parentNode = this; this.children.splice(this.children.indexOf(ref), 0, node); }
+  remove() { if (this.parentNode) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } }
+  set innerHTML(html) {
+    for (const child of [...this.children]) child.remove();
+    for (const match of String(html).matchAll(/<(button|input)\b([^>]*)>/g)) {
+      const attrs = {};
+      for (const a of match[2].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = a[2];
+      this.append(new El(match[1], attrs));
+    }
+  }
+  matches(selector) {
+    return selector.split(",").map((s) => s.trim()).some((part) => {
+      if (/[\s:]/.test(part)) return false;
+      const {tag, classes, attrs} = parseSelector(part);
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      if (!classes.every((c) => this.classList.contains(c))) return false;
+      return attrs.every(([name, value]) => {
+        const actual = name.startsWith("data-")
+          ? this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())]
+          : this.getAttribute(name);
+        return value === undefined ? actual != null : actual === value;
+      });
+    });
+  }
+  closest(selector) {
+    for (let node = this; node instanceof El; node = node.parentNode) if (node.matches(selector)) return node;
+    return null;
+  }
+  *descendants() { for (const child of this.children) { yield child; yield* child.descendants(); } }
+  querySelectorAll(selector) { return [...this.descendants()].filter((node) => node.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatchEvent(event) { return dispatch(this, event); }
+  focus() { doc.activeElement = this; }
+}
+
+const doc = new El("#document");
+doc.documentElement = new El("html");
+doc.createElement = (tag) => new El(tag);
+doc.activeElement = null;
+const body = new El("body");
+doc.append(body);
+
+function dispatch(target, event) {
+  // Like the browser: the propagation path is fixed before any listener runs.
+  const path = [];
+  for (let node = target; node; node = node.parentNode) path.push(node);
+  event.target = target;
+  event.composedPath = () => path.slice();
+  event.preventDefault ||= () => {};
+  for (const node of event.bubbles === false ? [target] : path) {
+    for (const fn of node.listeners[event.type] || []) fn(event);
+  }
+  return true;
+}
+const click = (node) => dispatch(node, {type: "click"});
+
+let rendered = 0;
+const context = vm.createContext({
+  document: doc,
+  window: {addEventListener() {}},
+  Element: El,
+  Event: class { constructor(type, init = {}) { this.type = type; this.bubbles = Boolean(init.bubbles); } },
+  state: {claimOpen: null},
+  renderTeams() { rendered += 1; },
+  alignOpenClaimMenu() {},
+  esc: (value) => String(value),
+  cssAttr: (value) => String(value),
+  Intl, Date, Number, String, Array, Math, console,
+});
+vm.runInContext(slice, context);
+
+function field(id, value = "") {
+  const label = new El("label");
+  const input = new El("input", {id, value});
+  label.append(input);
+  body.append(label);
+  return input;
+}
+const outside = new El("button", {class: "outside"});
+body.append(outside);
+const timeInput = field("time-input");
+let changes = 0;
+timeInput.addEventListener("change", () => { changes += 1; });
+context.createTimePicker(timeInput, "新增提醒时刻");
+const timeShell = timeInput.parentNode;
+const [timeTrigger, timePopover] = timeShell.children;
+
+// Pick hour, then minute: each click re-renders the popover before bubbling to document.
+click(timeTrigger);
+assert.equal(timePopover.hidden, false);
+const hour = timePopover.querySelector('[data-hour="19"]');
+click(hour);
+assert.equal(hour.parentNode, null, "the clicked hour button is detached by render()");
+assert.equal(timePopover.hidden, false, "time picker closed after choosing the hour");
+click(timePopover.querySelector('[data-minute="30"]'));
+assert.equal(timePopover.hidden, false, "time picker closed after choosing the minute");
+click(timePopover.querySelector('[data-picker-action="done"]'));
+assert.equal(timeInput.value, "19:30");
+assert.equal(changes, 1);
+assert.equal(timePopover.hidden, true);
+
+// Outside click and Escape still close the picker.
+click(timeTrigger);
+click(timePopover.querySelector('[data-hour="8"]'));
+assert.equal(timePopover.hidden, false);
+click(outside);
+assert.equal(timePopover.hidden, true);
+assert.equal(timeTrigger.getAttribute("aria-expanded"), "false");
+click(timeTrigger);
+assert.equal(timePopover.hidden, false);
+dispatch(doc.activeElement || timeTrigger, {type: "keydown", key: "Escape"});
+assert.equal(timePopover.hidden, true);
+
+// Date-time picker: changing month and choosing a day keep it open.
+const dateInput = field("activity-end", "2026-11-30T23:59");
+context.createDateTimePicker(dateInput, "结束时间");
+const [dateTrigger, datePopover] = dateInput.parentNode.children;
+click(dateTrigger);
+click(datePopover.querySelector('[data-month="1"]'));
+assert.equal(datePopover.hidden, false, "date picker closed after changing month");
+click(datePopover.querySelector('[data-day="2"]'));
+assert.equal(datePopover.hidden, false, "date picker closed after choosing a day");
+click(datePopover.querySelector('[data-picker-action="done"]'));
+assert.equal(dateInput.value, "2026-12-02T23:59");
+assert.equal(datePopover.hidden, true);
+
+// Claim picker: a click inside it that re-renders the team cards must not close it.
+const card = new El("div", {class: "claim-picker is-open"});
+const option = new El("button", {class: "claim-option"});
+card.append(option);
+body.append(card);
+option.addEventListener("click", () => card.remove());
+context.state.claimOpen = "t-1:m-1";
+click(option);
+assert.equal(context.state.claimOpen, "t-1:m-1", "claim menu closed by its own re-render");
+assert.equal(rendered, 0);
+click(outside);
+assert.equal(context.state.claimOpen, null);
+assert.equal(rendered, 1);
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
 def test_schedule_page_exposes_month_end_reset_and_link_check_times():
     """定时页面需要暴露月末失效解散时间与链接巡检时刻两个新设置。"""
     root = Path(__file__).resolve().parents[1]
