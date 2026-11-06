@@ -981,12 +981,17 @@ class ActivityService:
         tasks: list[str],
         interval: float = 1.0,
         sleep=None,
+        on_progress=None,
     ) -> list[dict[str, object]]:
         """Run the selected panel tasks for one member, in the given order.
 
         The whole run holds one team lock, so the per-task helpers below never
         take it themselves. Role correction and the first 521971 read are shared;
         each task re-reads 521971 only after it sent a write request.
+
+        ``on_progress`` is called as ``on_progress(task, None)`` when a task
+        starts and ``on_progress(task, status)`` when it finishes, so the panel
+        can show per-task progress while one request is still in flight.
         """
         if not tasks or any(task not in PANEL_TASK_IDS for task in tasks):
             raise ActivityError("invalid_task")
@@ -1054,6 +1059,8 @@ class ActivityService:
             for index, (task, flow_ids) in enumerate(plan):
                 current_task_waited = False
                 status = "failed"
+                if on_progress is not None:
+                    on_progress(task, None)
                 try:
                     if task == "daily_checkin":
                         status, quota = await self._panel_daily(
@@ -1083,6 +1090,8 @@ class ActivityService:
                         else "failed"
                     )
                 results.append(self._panel_result(member_id, task, status, at))
+                if on_progress is not None:
+                    on_progress(task, status)
                 if status == "invalid_credential":
                     # The same rejected credential cannot serve later tasks.
                     results.extend(

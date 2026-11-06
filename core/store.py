@@ -270,16 +270,20 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     flow_map = merged.get("activity_flow_map")
     if not isinstance(flow_map, dict):
         raise SettingsError("活动流程编号必须是对象")
-    normalized_flows = {}
-    for key, default in DEFAULT_FLOW_MAP.items():
-        try:
-            value = int(flow_map.get(key, default))
-        except (TypeError, ValueError) as exc:
-            raise SettingsError(f"活动流程 {key} 必须是整数") from exc
-        if value <= 0:
-            raise SettingsError(f"活动流程 {key} 必须是正整数")
-        normalized_flows[key] = value
-    merged["activity_flow_map"] = normalized_flows
+    if not flow_map:
+        # 清空活动地址时同时清空映射：保留空对象，不再回填内置编号。
+        merged["activity_flow_map"] = {}
+    else:
+        normalized_flows = {}
+        for key, default in DEFAULT_FLOW_MAP.items():
+            try:
+                value = int(flow_map.get(key, default))
+            except (TypeError, ValueError) as exc:
+                raise SettingsError(f"活动流程 {key} 必须是整数") from exc
+            if value <= 0:
+                raise SettingsError(f"活动流程 {key} 必须是正整数")
+            normalized_flows[key] = value
+        merged["activity_flow_map"] = normalized_flows
 
     if merged.get("card_theme") not in CARD_THEMES:
         raise SettingsError("群卡片配色只能是 light 或 dark")

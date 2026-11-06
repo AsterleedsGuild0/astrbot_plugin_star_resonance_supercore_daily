@@ -116,8 +116,12 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
                 <p class="section-note">在每个提醒时刻前自动尝试领取每日签到积分，并尝试领取每日消费满 10 元的积分。</p>
-                <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
+                <div class="inline-field">
+                  <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
+                  <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
+                </div>
                 <small class="field-note">当前计算时刻：<span class="num" id="claim-times-preview">—</span></small>
+                <small class="field-note">本项需点“保存”生效。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
@@ -179,7 +183,6 @@
             </div>
             <div class="form-foot">
               <span class="form-error" id="schedule-error" role="alert"></span>
-              <button class="btn btn-primary" type="submit" id="schedule-save">保存定时</button>
             </div>
           </form>
         </section>
@@ -191,7 +194,8 @@
               <p class="section-note">必须设置本期超核活动 URL。每月最后一天 23:59 自动解散小队并清空地址；下一期请先更新 URL，再创建小队。</p>
               <div class="url-row">
                 <label class="field field-wide" for="activity-url"><span>活动 URL</span><input type="url" id="activity-url" inputmode="url" spellcheck="false" required /></label>
-                <button class="btn btn-quiet" type="button" id="activity-parse">解析</button>
+                <button class="btn btn-primary" type="button" id="activity-parse">保存并解析</button>
+                <button class="btn btn-danger-quiet" type="button" id="activity-clear">清空地址</button>
               </div>
               <small id="activity-parse-status" class="field-note">解析逻辑预留中；当前地址使用内置流程编号映射。</small>
               <div class="flow-map" id="flow-map-list"></div>
@@ -200,9 +204,17 @@
             <fieldset class="field-group settings-block">
               <legend>扫码登录模式</legend>
               <p class="section-note">关闭后，对应场景不会发起扫码；两项都关闭时只能在管理页面备用录入凭证。</p>
-              <div class="choice-grid">
-                <label class="choice-card" for="private-login-enabled"><input type="checkbox" id="private-login-enabled" checked /><span><strong>私聊扫码</strong><small>需在已绑定群内的成员私聊 Bot 发起</small></span></label>
-                <label class="choice-card" for="group-login-enabled"><input type="checkbox" id="group-login-enabled" checked /><span><strong>群聊扫码</strong><small>需在已绑定群内引用回复确认</small></span></label>
+              <div class="switch-list">
+                <button class="switch" type="button" id="private-login-enabled" role="switch" aria-checked="true">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">私聊扫码</span>
+                  <span class="switch-note">需在已绑定群内的成员私聊 Bot 发起</span>
+                </button>
+                <button class="switch" type="button" id="group-login-enabled" role="switch" aria-checked="true">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">群聊扫码</span>
+                  <span class="switch-note">需在已绑定群内引用回复确认</span>
+                </button>
               </div>
             </fieldset>
 
@@ -215,7 +227,6 @@
             </fieldset>
             <div class="form-foot">
               <span class="form-error" id="settings-error" role="alert"></span>
-              <button class="btn btn-primary" type="submit" id="settings-save">保存设置</button>
             </div>
           </form>
         </section>
@@ -299,6 +310,18 @@
       </main>
 
       <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+      <div class="modal" id="confirm-modal" hidden>
+        <div class="modal-scrim" data-modal-dismiss></div>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+          <h2 id="confirm-title">清空超核活动地址</h2>
+          <p id="confirm-text"></p>
+          <div class="modal-actions">
+            <button class="btn modal-cancel" type="button" id="confirm-cancel" data-modal-dismiss>取消</button>
+            <button class="btn btn-danger" type="button" id="confirm-ok">确认清空</button>
+          </div>
+        </div>
+      </div>
     </div>
     <script type="module" src="./app.js"></script>
   </body>

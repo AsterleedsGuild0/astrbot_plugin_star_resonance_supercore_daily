@@ -557,8 +557,26 @@ h1 {
   to { opacity: 1; }
 }
 
+/* 按钮内的转圈：与文字同色，尺寸跟随字号。 */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.btn-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: spin 720ms linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; }
+  .btn-spinner { animation-duration: 2s; }
   * { transition: none !important; }
 }
 
@@ -2807,6 +2825,44 @@ h1 {
   white-space: nowrap;
 }
 
+/* 逐项执行状态：与右侧说明同位置，执行中带转圈。 */
+.claim-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.claim-status .btn-spinner {
+  width: 9px;
+  height: 9px;
+  margin-right: 0;
+  border-width: 1.5px;
+}
+
+.claim-status.is-idle {
+  color: var(--ink-3);
+}
+
+.claim-status.is-running {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.claim-status.is-done {
+  color: var(--signed);
+  font-weight: 600;
+}
+
+.claim-status.is-warn {
+  color: var(--warn);
+}
+
+.claim-status.is-bad {
+  color: var(--bad);
+}
+
 .claim-actions {
   display: flex;
   align-items: center;
@@ -3207,11 +3263,17 @@ h1 {
 }
 
 .log-time {
+  display: inline-flex;
+  gap: 5px;
   color: var(--ink-3);
   font: 12px/1.4 var(--font-num), monospace;
   white-space: nowrap;
 }
 
+.log-date {
+  color: var(--ink-3);
+  opacity: 0.75;
+}
 .log-level-chip {
   width: max-content;
   flex: none;
@@ -3286,6 +3348,41 @@ h1 {
 
   .logs-level-filter .custom-select {
     width: 112px;
+  }
+
+  /* 移动端把时间压到只留时:分，级别收窄，把宽度让给日志正文。 */
+  .log-row {
+    padding: 10px 10px 11px 15px;
+  }
+
+  .log-row-meta {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .log-time {
+    flex: none;
+    font-size: 11px;
+  }
+
+  /* 窄屏隐藏日期，只留时:分:秒，避免时间占掉一半宽度。 */
+  .log-date {
+    display: none;
+  }
+
+  .log-level-chip {
+    padding: 1px 6px;
+    font-size: 10px;
+  }
+
+  /* 正文独占一行，允许横向滚动查看超长单行内容。 */
+  .log-message {
+    flex: 1 0 100%;
+    overflow-x: auto;
+    white-space: pre;
+    overflow-wrap: normal;
+    word-break: normal;
+    scrollbar-width: thin;
   }
 }
 
@@ -3435,67 +3532,45 @@ h1 {
   font: 700 12px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
-.choice-grid {
+/* 扫码登录模式：两个滑动开关分两行，比原来的选择卡更紧凑。 */
+.switch-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 18px;
+  gap: 4px;
+  margin-top: 16px;
 }
 
-.choice-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  min-height: 76px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  cursor: pointer;
-  transition: border-color 160ms ease, background-color 160ms ease;
+.switch-list .switch {
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-neutral);
+  text-align: left;
 }
 
-.choice-card:hover {
-  border-color: var(--accent);
+.switch-list .switch:last-child {
+  border-bottom: 0;
 }
 
-.choice-card:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.choice-card input {
-  appearance: none;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin: 1px 0 0;
-  border: 2px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  cursor: pointer;
-}
-
-.choice-card input:checked {
-  border-color: var(--accent);
-  background: var(--accent);
-  box-shadow: inset 0 0 0 4px var(--surface);
-}
-
-.choice-card strong,
-.choice-card small {
-  display: block;
-}
-
-.choice-card strong {
+.switch-list .switch-label {
   color: var(--ink);
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
-.choice-card small {
-  margin-top: 3px;
+.switch-note {
   color: var(--ink-3);
   font-size: 12px;
+}
+
+@media (max-width: 560px) {
+  .switch-list .switch {
+    flex-wrap: wrap;
+  }
+
+  .switch-note {
+    flex-basis: 100%;
+    padding-left: 44px;
+  }
 }
 
 .settings-block {
@@ -3503,8 +3578,7 @@ h1 {
 }
 
 @media (max-width: 760px) {
-  .schedule-grid,
-  .choice-grid {
+  .schedule-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -3526,4 +3600,92 @@ h1 {
   .flow-map {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 定时页“提前尝试分钟数”右侧的独立保存按钮。 */
+.inline-field {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  margin-top: auto;
+}
+
+.inline-field .field {
+  margin-top: 0;
+}
+
+.inline-field > .btn {
+  height: 36px;
+  flex: none;
+}
+
+/* 已清空的流程编号映射：保留格子结构，但内容为占位符。 */
+.flow-map-item.is-cleared code {
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------------ 居中确认弹窗 */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.modal[hidden] {
+  display: none;
+}
+
+.modal-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 10, 18, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.modal-card {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 22px 24px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.modal-card h2 {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal-card p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+/* 取消用白底，确认用红色，避免误点。 */
+.modal-cancel {
+  border-color: var(--line-strong);
+  background: #ffffff;
+  color: #1b2130;
+}
+
+.modal-cancel:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: #f1f3f8;
+  color: #1b2130;
 }

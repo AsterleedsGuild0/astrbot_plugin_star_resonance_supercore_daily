@@ -37,7 +37,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.14"
+PLUGIN_VERSION = "v0.9.15"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -238,6 +238,8 @@ class SupercoreCheckin(Star):
         self.activity = ActivityService(self.store, self.credentials)
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
+        # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
+        self._claim_progress: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
         self._log_buffer = PluginLogBuffer()
         self._log_buffer_attached = attach_log_buffer(logger, self._log_buffer)
@@ -328,6 +330,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
+            ("claim-progress", self.panel_claim_progress, "GET"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
@@ -1935,7 +1938,10 @@ class SupercoreCheckin(Star):
         settings = self._activity_settings(now_dt)
         if not self._activity_active(now_dt, settings):
             return
-        flow_id = int((settings.get("activity_flow_map") or {}).get("paid_checkin", 522115))
+        flow_map = settings.get("activity_flow_map") or {}
+        if "paid_checkin" not in flow_map:
+            return
+        flow_id = int(flow_map["paid_checkin"])
         for team in self.store.teams():
             if (
                 team.get("server_team_id") is None
@@ -1966,7 +1972,11 @@ class SupercoreCheckin(Star):
                 "spend_1980", "spend_3280",
             ],
         }
-        flow_ids = [int(configured[name]) for name in flow_groups.get(kind, [])]
+        flow_ids = [
+            int(configured[name])
+            for name in flow_groups.get(kind, [])
+            if name in configured
+        ]
         if not flow_ids:
             return
         for team in self.store.teams():
@@ -2781,8 +2791,6 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
         payload = {key: value for key, value in payload.items() if key != "bindings"}
-        if "activity_url" in payload and not str(payload.get("activity_url") or "").strip():
-            return error_response("请先设置每月活动 URL 地址", status_code=400)
         try:
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
@@ -2965,9 +2973,31 @@ class SupercoreCheckin(Star):
             member_id,
             ",".join(tasks),
         )
+        progress_key = f"{team_id}:{member_id}"
+        self._claim_progress[progress_key] = {
+            "team_id": team_id,
+            "member_id": member_id,
+            "tasks": list(tasks),
+            "current": tasks[0],
+            "results": [],
+            "finished": False,
+        }
+
+        def report(task: str, status: str | None) -> None:
+            row = self._claim_progress.get(progress_key)
+            if row is None:
+                return
+            if status is None:
+                row["current"] = task
+                return
+            row["results"].append(
+                {"task": task, "status": status, "message": panel_task_message(task, status)}
+            )
+            row["current"] = ""
+
         try:
             results = await self.activity.run_panel_tasks(
-                team_id, target_qq=uid, tasks=tasks
+                team_id, target_qq=uid, tasks=tasks, on_progress=report
             )
         except (ActivityError, TeamError) as error:
             code = error.code if isinstance(error, ActivityError) else "team_conflict"
@@ -2977,7 +3007,9 @@ class SupercoreCheckin(Star):
                 member_id,
                 code,
             )
+            self._claim_progress.pop(progress_key, None)
             return error_response("签到执行失败，请稍后重试", status_code=502)
+        self._claim_progress.pop(progress_key, None)
         if any(
             result["task"] in {"daily_checkin", "paid_checkin"}
             and result["status"] == "claimed"
@@ -2997,6 +3029,32 @@ class SupercoreCheckin(Star):
                     }
                     for result in results
                 ]
+            }
+        )
+
+    async def panel_claim_progress(self):
+        """返回面板代领的逐项进度；前端轮询本接口刷新任务状态。
+
+        只读内存中的进度表，不做任何活动请求，因此可以高频轮询。
+        """
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team_id = str(request.query.get("team_id", "") or "")
+        member_id = str(request.query.get("member_id", "") or "")
+        if not team_id or not member_id:
+            return error_response("请指定小队与活动成员", status_code=400)
+        row = self._claim_progress.get(f"{team_id}:{member_id}")
+        if row is None:
+            return json_response({"running": False})
+        return json_response(
+            {
+                "running": True,
+                "team_id": row["team_id"],
+                "member_id": row["member_id"],
+                "tasks": row["tasks"],
+                "current": row["current"],
+                "results": list(row["results"]),
             }
         )
 

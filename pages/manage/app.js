@@ -21,6 +21,8 @@ const state = {
   claiming: new Map(),
   claimTasks: new Map(),
   claimOpen: null,
+  // 面板代领的逐项进度：key 为 team:member，value 为 { current, done: Map<task, row> }
+  claimProgress: new Map(),
   mapping: null,
   times: [],
   linkChecks: [],
@@ -352,6 +354,13 @@ function renderLogSelectionControls() {
   if (clearButton) clearButton.disabled = count === 0;
 }
 
+/** 日志时间拆成日期与时刻两段：窄屏只保留时刻，把宽度让给正文。 */
+function logTimeParts(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/.exec(String(value || ""));
+  if (!match) return { date: "", time: String(value || "") };
+  return { date: `${match[2]}-${match[3]}`, time: match[4] };
+}
+
 function renderLogs() {
   const list = $("logs-list");
   if (!list) return;
@@ -382,13 +391,14 @@ function renderLogs() {
   list.innerHTML = rows.map((row) => {
     const key = logKey(row);
     const checked = state.logs.selected.has(key);
+    const stamp = logTimeParts(row.time);
     return `
     <article class="log-row log-${esc(String(row.level || "INFO").toLowerCase())}">
       <div class="log-row-meta">
         <label class="log-select" title="选择此条日志">
           <input type="checkbox" data-log-select="${esc(key)}" ${checked ? "checked" : ""} aria-label="选择 ${esc(row.time)} ${esc(row.level)} 日志">
         </label>
-        <time class="log-time" datetime="${esc(row.time)}">${esc(row.time)}</time>
+        <time class="log-time" datetime="${esc(row.time)}">${stamp.date ? `<span class="log-date">${esc(stamp.date)}</span>` : ""}<span class="log-clock">${esc(stamp.time)}</span></time>
         <span class="log-level-chip">${esc(row.level)}</span>
         <code class="log-message" title="${esc(row.message)}">${esc(row.message)}</code>
       </div>
@@ -581,6 +591,55 @@ function claimSelection(member, team) {
   return stored.filter((id) => known.has(id));
 }
 
+const SPINNER = '<span class="btn-spinner" aria-hidden="true"></span>';
+
+/** 某位队员本次面板代领的逐项进度；没有进行中的任务时返回 null。 */
+function claimProgressFor(team, member) {
+  return state.claimProgress.get(`${team.team_id}:${member.member_id}`) || null;
+}
+
+/** 代领请求进行中时轮询逐项进度；返回停止函数，调用方在结束时清理。 */
+function pollClaimProgress(teamId, memberId, key) {
+  let stopped = false;
+  let timer = null;
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const data = await bridge.apiGet("panel/claim-progress", {
+        team_id: teamId,
+        member_id: memberId,
+      });
+      const progress = state.claimProgress.get(key);
+      if (stopped || !progress) return;
+      if (data?.running) {
+        progress.current = data.current || "";
+        for (const row of data.results || []) progress.done.set(row.task, row);
+        renderTeams();
+      }
+    } catch {
+      // 轮询失败不打断主请求；最终结果仍由 claim 响应补齐。
+    }
+    if (!stopped) timer = setTimeout(tick, 700);
+  };
+  timer = setTimeout(tick, 700);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+/** 逐项状态只有三种文案，结果好坏用颜色区分，明细放在 title 里。 */
+function claimRowStatus(progress, taskId) {
+  const row = progress.done.get(taskId);
+  if (row) {
+    const ok = row.status === "claimed" || row.status === "already";
+    const warn = row.status === "not_supercore" || row.status === "not_logged_in" || row.status === "ineligible";
+    return { text: "执行完成", tone: ok ? "done" : warn ? "warn" : "bad", title: row.message || "" };
+  }
+  if (progress.current === taskId) return { text: "执行中…", tone: "running", title: "" };
+  return { text: "待执行", tone: "idle", title: "" };
+}
+
 function claimTaskPicker(member, team) {
   const key = `${team.team_id}:${member.member_id}`;
   const open = state.claimOpen === key;
@@ -588,19 +647,28 @@ function claimTaskPicker(member, team) {
   const claimingMember = state.claiming.get(team.team_id);
   const busy = Boolean(claimingMember || team.claiming);
   const active = claimingMember === member.member_id || (!claimingMember && Boolean(team.claiming));
+  const progress = claimProgressFor(team, member);
   const items = claimTasks().map((task) => {
     const order = selected.indexOf(task.id);
     const badge = order === -1 ? "" : `<span class="claim-order" aria-hidden="true">${order + 1}</span>`;
-    return `<li role="presentation"><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span><span class="claim-note">${esc(task.note || "")}</span></button></li>`;
+    // 执行中把右侧说明换成逐项状态，便于看出哪一步在跑、哪一步还没跑。
+    // 未勾选且没有结果的任务本次不会执行，仍然显示原来的说明。
+    const status = progress && (order !== -1 || progress.done.has(task.id))
+      ? claimRowStatus(progress, task.id)
+      : null;
+    const tail = status
+      ? `<span class="claim-status is-${status.tone}"${status.title ? ` title="${esc(status.title)}"` : ""}${status.tone === "running" ? ' aria-live="polite"' : ""}>${status.tone === "running" ? SPINNER : ""}${esc(status.text)}</span>`
+      : `<span class="claim-note">${esc(task.note || "")}</span>`;
+    return `<li role="presentation"><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span>${tail}</button></li>`;
   }).join("");
   const summary = selected.length
     ? selected.map((id) => claimTasks().find((task) => task.id === id)?.label || id).join(" → ")
     : "请选择任务";
   const menuId = `claim-menu-${esc(team.team_id)}-${esc(member.member_id)}`;
   return `<div class="claim-picker${open ? " is-open" : ""}">
-    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? "执行中…" : "签到"} <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
+    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? SPINNER : ""}${active ? "执行中…" : "签到"} <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
     ${open ? `<div class="claim-menu" id="${menuId}" role="listbox" aria-multiselectable="true" aria-label="签到任务（按勾选顺序执行）"><ul class="claim-options" role="presentation">${items}</ul>
-      <div class="claim-actions"><small>按勾选顺序执行，任务间隔 1 秒</small><button class="btn btn-primary btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy || !selected.length ? "disabled" : ""}>${busy ? "执行中…" : "执行"}</button></div></div>` : ""}
+      <div class="claim-actions"><small>按勾选顺序执行，任务间隔 1 秒</small><button class="btn btn-primary btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy || !selected.length ? "disabled" : ""}>${busy ? SPINNER : ""}${busy ? "执行中…" : "执行"}</button></div></div>` : ""}
   </div>`;
 }
 
@@ -1667,7 +1735,10 @@ function fillSchedule() {
   renderTimes();
   state.linkChecks = [...(settings.activity_link_check_times || [])].sort();
   renderLinkChecks();
-  $("claim-before-minutes").value = settings.claim_before_minutes ?? 10;
+  // 未点“保存”的提前分钟数不能被其它设置的实时保存回滚。
+  const before = $("claim-before-minutes");
+  if (before && !before.dataset.dirty) before.value = settings.claim_before_minutes ?? 10;
+  syncClaimSaveButton();
   $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
   $("month-end-reset-time").value = settings.month_end_reset_time || "23:59";
   for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
@@ -1682,6 +1753,15 @@ function fillSchedule() {
   $("schedule-error").textContent = "";
 }
 
+/** 提前分钟数只有点右侧“保存”才提交，其余定时设置改动即保存。 */
+function syncClaimSaveButton() {
+  const button = $("claim-before-save");
+  const input = $("claim-before-minutes");
+  if (!button || !input) return;
+  const saved = state.overview?.settings?.claim_before_minutes ?? 10;
+  button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
+}
+
 function updateClaimPreview() {
   const offset = Number($("claim-before-minutes")?.value || 0);
   const preview = state.times.map((time) => {
@@ -1693,84 +1773,147 @@ function updateClaimPreview() {
 }
 
 function renderFlowMap(flowMap, actId = 31015) {
-  const values = {...BUILTIN_FLOW_MAP, ...(flowMap || {})};
+  // 空对象表示映射已被清空：保留格子结构，但不再回填内置编号。
+  const cleared = !flowMap || Object.keys(flowMap).length === 0;
+  const values = cleared ? {} : {...BUILTIN_FLOW_MAP, ...flowMap};
   const act = `<span class="flow-map-item"><span>活动 actId</span><code>${esc(actId)}</code></span>`;
   $("flow-map-list").innerHTML = act + Object.entries(FLOW_LABELS).map(([key, label]) =>
-    `<span class="flow-map-item"><span>${esc(label)}</span><code>${esc(values[key])}</code></span>`
+    `<span class="flow-map-item${cleared ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${cleared ? "—" : esc(values[key])}</code></span>`
   ).join("");
 }
 
 function fillSettings() {
   const settings = state.overview.settings;
-  $("activity-url").value = settings.activity_url || "";
+  // 地址输入框里有未保存的编辑时不覆盖，避免其它设置的实时保存把输入冲掉。
+  const url = $("activity-url");
+  if (!url.dataset.dirty) url.value = settings.activity_url || "";
   $("card-theme").value = settings.card_theme || "light";
   $("card-theme")._syncPicker?.();
   $("web-theme").value = settings.web_theme || "auto";
   $("web-theme")._syncPicker?.();
-  $("private-login-enabled").checked = settings.private_login_enabled !== false;
-  $("group-login-enabled").checked = settings.group_login_enabled !== false;
+  setSwitch("private-login-enabled", settings.private_login_enabled !== false);
+  setSwitch("group-login-enabled", settings.group_login_enabled !== false);
   renderFlowMap(settings.activity_flow_map, settings.act_id);
   $("settings-error").textContent = "";
 }
 
-async function saveSchedule(event) {
-  event.preventDefault();
-  const payload = {
-    reminder_times: state.times,
-    claim_before_minutes: Number($("claim-before-minutes").value),
-    monthly_summary_time: $("monthly-summary-time").value,
-    month_end_reset_time: $("month-end-reset-time").value,
-    activity_link_check_times: state.linkChecks,
-    daily_task_time: $("daily-task-time").value,
-    daily_login_reward_time: $("daily-login-reward-time").value,
-    login_streak_reward_time: $("login-streak-reward-time").value,
-    daily_spend_reward_time: $("daily-spend-reward-time").value,
-    spend_streak_reward_time: $("spend-streak-reward-time").value,
-  };
-  const button = $("schedule-save");
-  button.disabled = true;
-  $("schedule-error").textContent = "";
+function setSwitch(id, checked) {
+  $(id)?.setAttribute("aria-checked", String(Boolean(checked)));
+}
+
+const switchState = (id) => $(id)?.getAttribute("aria-checked") === "true";
+
+/** 设置页所有控件都走这里：只提交变化的字段，保存后重新渲染。 */
+async function patchSettings(patch, { toast = "", scheme = false } = {}) {
   try {
-    await bridge.apiPost("panel/settings", payload);
+    await bridge.apiPost("panel/settings", patch);
     await loadOverview();
     renderAll();
-    showToast("定时已保存，后台任务已重新安排");
+    if (scheme) applyScheme();
+    if (toast) showToast(toast);
+    return true;
   } catch (error) {
-    $("schedule-error").textContent = error.message || "保存失败";
-  } finally {
-    button.disabled = false;
+    $("settings-error").textContent = error.message || "保存失败";
+    showToast(error.message || "保存失败", "bad");
+    return false;
   }
 }
 
-async function saveSettings(event) {
-  event.preventDefault();
-  const url = $("activity-url").value.trim();
-  if (!url) {
-    $("settings-error").textContent = "请先设置每月活动 URL 地址";
-    return;
-  }
-  const button = $("settings-save");
-  button.disabled = true;
-  $("settings-error").textContent = "";
+/** 定时页实时保存：每次只提交一个字段，校验仍由后端统一负责。 */
+async function patchSchedule(key, value) {
   try {
-    await bridge.apiPost("panel/settings", {
-      activity_url: url,
-      activity_flow_map: BUILTIN_FLOW_MAP,
-      card_theme: $("card-theme").value,
-      web_theme: $("web-theme").value,
-      private_login_enabled: $("private-login-enabled").checked,
-      group_login_enabled: $("group-login-enabled").checked,
-    });
+    await bridge.apiPost("panel/settings", { [key]: value });
     await loadOverview();
-    applyScheme();
     renderAll();
-    showToast("设置已保存");
+    showToast("定时已更新，后台任务已重新安排");
+    return true;
   } catch (error) {
-    $("settings-error").textContent = error.message || "保存失败";
-  } finally {
-    button.disabled = false;
+    $("schedule-error").textContent = error.message || "保存失败";
+    showToast(error.message || "保存失败", "bad");
+    // 失败时回滚到服务端的真实值，避免界面显示未生效的设置。
+    await loadOverview().catch(() => {});
+    renderAll();
+    return false;
   }
 }
+
+const SCHEDULE_TIME_FIELDS = {
+  "monthly-summary-time": "monthly_summary_time",
+  "month-end-reset-time": "month_end_reset_time",
+  "daily-task-time": "daily_task_time",
+  "daily-login-reward-time": "daily_login_reward_time",
+  "login-streak-reward-time": "login_streak_reward_time",
+  "daily-spend-reward-time": "daily_spend_reward_time",
+  "spend-streak-reward-time": "spend_streak_reward_time",
+};
+
+/** 提前分钟数单独保存；其它定时字段改动即保存。 */
+async function saveClaimBeforeMinutes() {
+  const button = $("claim-before-save");
+  const input = $("claim-before-minutes");
+  const value = Number(input.value);
+  if (!Number.isInteger(value) || value < 0 || value > 720) {
+    $("schedule-error").textContent = "提前尝试分钟数必须是 0 到 720 的整数";
+    return;
+  }
+  button.disabled = true;
+  $("schedule-error").textContent = "";
+  const saved = await patchSchedule("claim_before_minutes", value);
+  delete input.dataset.dirty;
+  if (saved) showToast(`提前尝试分钟数已保存为 ${value} 分钟`);
+  syncClaimSaveButton();
+}
+
+/* ------------------------------------------------------------------ 居中确认弹窗 */
+
+const CLEAR_URL_WARNING = "清空超核活动地址后所有功能不可用，流程编号映射也会清空，需要 BOT 管理页重新设置地址，是否确认？";
+
+let confirmState = null;
+
+/** 页面中心的二次确认弹窗：聚焦确认按钮，Esc/遮罩/取消都还原焦点。 */
+function openConfirm({ title, text, confirmText = "确认", onConfirm }) {
+  const modal = $("confirm-modal");
+  confirmState = { onConfirm, opener: document.activeElement };
+  $("confirm-title").textContent = title;
+  $("confirm-text").textContent = text;
+  $("confirm-ok").textContent = confirmText;
+  $("confirm-ok").disabled = false;
+  modal.hidden = false;
+  $("confirm-cancel").focus();
+}
+
+function closeConfirm() {
+  const modal = $("confirm-modal");
+  if (modal.hidden) return;
+  modal.hidden = true;
+  const opener = confirmState?.opener;
+  confirmState = null;
+  opener?.focus?.();
+}
+
+async function runConfirm() {
+  if (!confirmState) return;
+  const { onConfirm } = confirmState;
+  $("confirm-ok").disabled = true;
+  try {
+    await onConfirm();
+  } finally {
+    closeConfirm();
+  }
+}
+
+async function clearActivityUrl() {
+  const done = await patchSettings(
+    { activity_url: "", activity_flow_map: {} },
+    { toast: "活动地址与流程编号映射已清空" },
+  );
+  if (done) {
+    $("activity-url").value = "";
+    delete $("activity-url").dataset.dirty;
+    $("activity-parse-status").textContent = "地址已清空；请由 Bot 管理员在管理页重新设置本期地址。";
+  }
+}
+
 
 /* ------------------------------------------------------------------ 标签页 */
 
@@ -1830,10 +1973,13 @@ document.addEventListener("click", async (event) => {
     if (target.dataset.linkCheck !== undefined) {
       state.linkChecks = state.linkChecks.filter((time) => time !== target.dataset.linkCheck);
       renderLinkChecks();
+      patchSchedule("activity_link_check_times", state.linkChecks);
       return;
     }
     state.times = state.times.filter((time) => time !== target.dataset.time);
     renderTimes();
+    updateClaimPreview();
+    patchSchedule("reminder_times", state.times);
     return;
   }
   const action = target.dataset.action;
@@ -1912,7 +2058,10 @@ document.addEventListener("click", async (event) => {
     }
   } else if (action === "toggle-claim-menu") {
     const key = `${target.dataset.team}:${target.dataset.member}`;
-    state.claimOpen = state.claimOpen === key ? null : key;
+    const closing = state.claimOpen === key;
+    state.claimOpen = closing ? null : key;
+    // 收起菜单时丢弃上一次的执行结果，下次展开回到常规说明文字。
+    if (closing) state.claimProgress.delete(key);
     renderTeams();
     if (state.claimOpen) {
       alignOpenClaimMenu();
@@ -1943,24 +2092,40 @@ document.addEventListener("click", async (event) => {
     if (!id || !memberId || !member || state.claiming.has(id) || team?.claiming) return;
     const tasks = claimSelection(member, team);
     if (!tasks.length) return;
+    const key = `${id}:${memberId}`;
     state.claiming.set(id, memberId);
-    state.claimOpen = null;
+    // 保持菜单展开：逐项状态就显示在任务列表右侧，关掉就看不到了。
+    state.claimOpen = key;
+    state.claimProgress.set(key, { current: tasks[0], done: new Map(), finished: false });
     renderTeams();
+    alignOpenClaimMenu();
+    const stopPolling = pollClaimProgress(id, memberId, key);
     try {
       const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId, tasks });
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      const progress = state.claimProgress.get(key);
+      if (progress) {
+        // 请求返回后补齐最终结果，轮询可能漏掉最后一两项；保留状态供用户查看。
+        progress.current = "";
+        progress.finished = true;
+        rows.forEach((row) => progress.done.set(row.task, row));
+        renderTeams();
+        alignOpenClaimMenu();
+      }
       await loadOverview();
       renderAll();
-      const rows = Array.isArray(res?.results) ? res.results : [];
       const label = (taskId) => claimTasks().find((task) => task.id === taskId)?.label || taskId;
       // The toast renders textContent, so multi-line joins would collapse anyway.
       const summary = rows.map((row) => `${label(row.task)}：${row.message}`).join("；");
       const ok = rows.length > 0 && rows.every((row) => row.status === "claimed" || row.status === "already");
       const failed = !rows.length || rows.some((row) => ["failed", "invalid_credential", "no_credential", "no_role"].includes(row.status));
       showToast(summary || "操作未完成", ok ? "ok" : failed ? "bad" : "warn");
-      if (ok) state.claimTasks.delete(`${id}:${memberId}`);
+      if (ok) state.claimTasks.delete(key);
     } catch (error) {
+      state.claimProgress.delete(key);
       showToast(error.message || "签到失败", "bad");
     } finally {
+      stopPolling();
       state.claiming.delete(id);
       renderTeams();
     }
@@ -2070,6 +2235,7 @@ $("time-add").addEventListener("click", () => {
   $("schedule-error").textContent = "";
   renderTimes();
   updateClaimPreview();
+  patchSchedule("reminder_times", state.times);
 });
 
 $("link-check-add").addEventListener("click", () => {
@@ -2084,20 +2250,82 @@ $("link-check-add").addEventListener("click", () => {
   $("link-check-input").value = "";
   $("schedule-error").textContent = "";
   renderLinkChecks();
+  patchSchedule("activity_link_check_times", state.linkChecks);
 });
 
-$("claim-before-minutes").addEventListener("input", updateClaimPreview);
-$("schedule-form").addEventListener("submit", saveSchedule);
-$("settings-form").addEventListener("submit", saveSettings);
-$("activity-parse").addEventListener("click", () => {
-  const url = $("activity-url").value.trim();
-  if (url === BUILTIN_ACTIVITY_URL) {
-    renderFlowMap(BUILTIN_FLOW_MAP);
-    $("activity-parse-status").textContent = "已匹配本期内置地址与流程编号。后续换期可在此接入自动解析。";
-  } else {
-    $("activity-parse-status").textContent = "暂未识别此地址，已保留当前流程编号；解析逻辑预留中。";
-  }
+$("claim-before-minutes").addEventListener("input", (event) => {
+  event.target.dataset.dirty = "true";
+  updateClaimPreview();
+  syncClaimSaveButton();
 });
+$("claim-before-save").addEventListener("click", saveClaimBeforeMinutes);
+// 定时页改为实时保存：时间选择器改完即提交，提交事件只做阻止默认，避免回车刷新页面。
+$("schedule-form").addEventListener("change", (event) => {
+  const key = SCHEDULE_TIME_FIELDS[event.target.id];
+  if (!key) return;
+  patchSchedule(key, event.target.value);
+});
+$("schedule-form").addEventListener("submit", (event) => event.preventDefault());
+$("settings-form").addEventListener("submit", (event) => event.preventDefault());
+
+$("activity-parse").addEventListener("click", async () => {
+  const url = $("activity-url").value.trim();
+  if (!url) {
+    $("settings-error").textContent = "请先填写每月活动 URL 地址";
+    return;
+  }
+  const button = $("activity-parse");
+  button.disabled = true;
+  // 解析逻辑尚未接入：命中内置地址时把内置流程编号一并写回，保证映射与地址一致。
+  const matched = url === BUILTIN_ACTIVITY_URL;
+  const patch = matched
+    ? { activity_url: url, activity_flow_map: BUILTIN_FLOW_MAP }
+    : { activity_url: url };
+  const done = await patchSettings(patch, { toast: "活动地址已保存" });
+  button.disabled = false;
+  if (!done) return;
+  delete $("activity-url").dataset.dirty;
+  $("activity-parse-status").textContent = matched
+    ? "已保存并匹配本期内置流程编号；后续换期可在此接入自动解析。"
+    : "已保存地址，暂未识别流程编号，仍保留当前映射；解析逻辑预留中。";
+});
+
+$("activity-url").addEventListener("input", (event) => {
+  event.target.dataset.dirty = "true";
+  $("settings-error").textContent = "";
+});
+
+$("activity-clear").addEventListener("click", () => {
+  openConfirm({
+    title: "清空超核活动地址",
+    text: CLEAR_URL_WARNING,
+    confirmText: "确认清空",
+    onConfirm: clearActivityUrl,
+  });
+});
+$("confirm-ok").addEventListener("click", runConfirm);
+document.querySelectorAll("[data-modal-dismiss]").forEach((node) => {
+  node.addEventListener("click", () => closeConfirm());
+});
+
+// 设置页其它控件改动即保存。
+$("card-theme").addEventListener("change", (event) => {
+  patchSettings({ card_theme: event.target.value }, { toast: "群卡片配色已更新" });
+});
+$("web-theme").addEventListener("change", (event) => {
+  patchSettings({ web_theme: event.target.value }, { scheme: true, toast: "WebUI 配色已更新" });
+});
+for (const [id, key] of [
+  ["private-login-enabled", "private_login_enabled"],
+  ["group-login-enabled", "group_login_enabled"],
+]) {
+  $(id).addEventListener("click", () => {
+    const next = !switchState(id);
+    setSwitch(id, next);
+    patchSettings({ [key]: next }, { toast: next ? "已开启扫码登录" : "已关闭扫码登录" });
+  });
+}
+
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-plugin-level")?.addEventListener("change", savePluginLogLevel);
 $("logs-select-all").addEventListener("click", () => {
