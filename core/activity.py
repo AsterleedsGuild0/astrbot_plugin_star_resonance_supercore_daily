@@ -496,7 +496,9 @@ class ActivityService:
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
-    async def _claim_role(self, record: dict, role: dict, team_id: str) -> dict:
+    async def _claim_role(
+        self, record: dict, role: dict, team_id: str | None = None
+    ) -> dict:
         try:
             return await resolve_claim_role(
                 record["headers"], role, client=self.client, scope=self.scope()
@@ -507,7 +509,7 @@ class ActivityService:
                     invalidated = self.credentials.mark_invalid(
                         record["owner_qq"], expected_headers=record["headers"]
                     )
-                    if invalidated:
+                    if invalidated and team_id is not None:
                         self.store.mark_credential_invalid(team_id, record["owner_qq"])
                 except (CredentialError, OSError, TeamError):
                     raise ActivityError("storage") from None
@@ -962,7 +964,12 @@ class ActivityService:
                 raise ActivityError("storage") from None
 
     async def claim_daily(
-        self, team_id: str, *, target_qq: str | None = None
+        self,
+        team_id: str,
+        *,
+        target_qq: str | None = None,
+        slot: str | None = None,
+        day: str | None = None,
     ) -> list[dict]:
         """Refresh each owner's role, then claim at most once per owner per run."""
         async with self._lock(team_id):
@@ -972,6 +979,7 @@ class ActivityService:
                 return results
             states = dict(team.get("gift_states", {}))
             at = self.clock().astimezone(timeutil.TZ)
+            claim_day = day or timeutil.today(at)
             month = timeutil.month_of(at)
             order = list(team.get("activity_order", []))
             if target_qq is not None:
@@ -1040,103 +1048,121 @@ class ActivityService:
                 }
                 if not record:
                     result["status"] = "no_credential"
+                elif slot is not None and not self.store.begin_owner_claim(
+                    owner, slot, day=claim_day
+                ):
+                    existing = self.store.owner_claim(owner, slot, day=claim_day) or {}
+                    prior = str(existing.get("status") or "already")
+                    result["status"] = (
+                        "already"
+                        if prior in {"claimed", "already", "pending"}
+                        else prior
+                    )
+                    if result["status"] == "already":
+                        state["checkin"] = "done"
                 else:
-                    try:
-                        # Refresh identity first, including legacy records without a role.
-                        business = await self._query(
-                            record, "team_info", team_id
-                        )
-                        identity = _team_snapshot(business, record)["identity"]
-                        if identity is None:
-                            raise ActivityError("missing_role")
-                        identity["role"] = await self._claim_role(
-                            record, identity["role"], team_id
-                        )
-                        updated = self.credentials.update_identity(
-                            owner, expected_headers=record["headers"], **identity
-                        )
-                        fresh_record = self.credentials.usable(owner)
-                        if not updated or fresh_record is None:
-                            result["status"] = "no_credential"
-                        else:
-                            record = fresh_record
-                            quota = await self._query(
-                                record, "quota", team_id
+                    async with self._lock(f"owner:{owner}"):
+                        try:
+                            # Refresh identity first, including legacy records without a role.
+                            business = await self._query(
+                                record, "team_info", team_id
                             )
-                            state, remaining, qualified = _personal_quota_state(
-                                quota,
-                                at,
-                                record["revision"],
-                                daily_flow=self.flow("daily_checkin"),
-                                gift_flow=self.optional_flow("team_gift"),
-                                reward_flows=self.reward_flows(),
+                            identity = _team_snapshot(business, record)["identity"]
+                            if identity is None:
+                                raise ActivityError("missing_role")
+                            identity["role"] = await self._claim_role(
+                                record, identity["role"], team_id
                             )
-                            if remaining is None:
-                                result["status"] = "failed"
-                            elif remaining == 0:
-                                result["status"] = "already"
-                            elif not qualified:
-                                result["status"] = "not_logged_in"
+                            updated = self.credentials.update_identity(
+                                owner, expected_headers=record["headers"], **identity
+                            )
+                            fresh_record = self.credentials.usable(owner)
+                            if not updated or fresh_record is None:
+                                result["status"] = "no_credential"
                             else:
-                                daily_flow = self.flow("daily_checkin")
-                                payload = await request_activity(
-                                    record["headers"],
-                                    daily_flow,
-                                    client=self.client,
-                                    role=record["role"],
-                                    nickname=record.get("nickname", ""),
-                                    avatar=record.get("avatar", ""),
-                                    scope=self.scope(),
+                                record = fresh_record
+                                quota = await self._query(
+                                    record, "quota", team_id
                                 )
-                                result["status"] = claim_outcome(
-                                    payload,
-                                    flow_id=daily_flow,
-                                    daily_flow_id=daily_flow,
+                                state, remaining, qualified = _personal_quota_state(
+                                    quota,
+                                    at,
+                                    record["revision"],
+                                    daily_flow=self.flow("daily_checkin"),
+                                    gift_flow=self.optional_flow("team_gift"),
+                                    reward_flows=self.reward_flows(),
                                 )
-                                if result["status"] == "invalid_credential":
-                                    try:
-                                        invalidated = self.credentials.mark_invalid(
-                                            owner, expected_headers=record["headers"]
+                                if remaining is None:
+                                    result["status"] = "failed"
+                                elif remaining == 0:
+                                    result["status"] = "already"
+                                elif not qualified:
+                                    result["status"] = "not_logged_in"
+                                else:
+                                    daily_flow = self.flow("daily_checkin")
+                                    payload = await request_activity(
+                                        record["headers"],
+                                        daily_flow,
+                                        client=self.client,
+                                        role=record["role"],
+                                        nickname=record.get("nickname", ""),
+                                        avatar=record.get("avatar", ""),
+                                        scope=self.scope(),
+                                    )
+                                    result["status"] = claim_outcome(
+                                        payload,
+                                        flow_id=daily_flow,
+                                        daily_flow_id=daily_flow,
+                                    )
+                                    if result["status"] == "invalid_credential":
+                                        try:
+                                            invalidated = self.credentials.mark_invalid(
+                                                owner, expected_headers=record["headers"]
+                                            )
+                                            if invalidated:
+                                                self.store.mark_credential_invalid(team_id, owner)
+                                        except (CredentialError, OSError, TeamError):
+                                            raise ActivityError("storage") from None
+                                        raise ActivityError("invalid_credential")
+                                    if result["status"] in {"claimed", "already"}:
+                                        # A write response is not proof of the resulting state.
+                                        # Re-read once and report unconfirmed instead of success.
+                                        confirmed = await self._query(
+                                            record, "quota", team_id
                                         )
-                                        if invalidated:
-                                            self.store.mark_credential_invalid(team_id, owner)
-                                    except (CredentialError, OSError, TeamError):
-                                        raise ActivityError("storage") from None
-                                    raise ActivityError("invalid_credential")
-                                if result["status"] in {"claimed", "already"}:
-                                    # A write response is not proof of the resulting state.
-                                    # Re-read once and report unconfirmed instead of success.
-                                    confirmed = await self._query(
-                                        record, "quota", team_id
-                                    )
-                                    state, _, _ = _personal_quota_state(
-                                        confirmed,
-                                        at,
-                                        record["revision"],
-                                        daily_flow=self.flow("daily_checkin"),
-                                        gift_flow=self.optional_flow("team_gift"),
-                                        reward_flows=self.reward_flows(),
-                                    )
-                                    if state["checkin"] != "done":
-                                        if result["status"] == "claimed":
-                                            result["status"] = "unconfirmed"
-                                        else:
-                                            result["status"] = "already"
-                            self._used(record)
-                    except CredentialError as error:
-                        if error.category == "network":
-                            result["status"] = "failed"
-                        else:
-                            raise ActivityError("storage") from None
-                    except ActivityError as error:
-                        if error.code == "missing_role":
-                            result["status"] = "no_role"
-                        elif error.code == "invalid_credential":
-                            result["status"] = "invalid_credential"
-                            state["checkin"] = "unknown"
-                            state["credential_revision"] = None
-                        else:
-                            result["status"] = "failed"
+                                        state, _, _ = _personal_quota_state(
+                                            confirmed,
+                                            at,
+                                            record["revision"],
+                                            daily_flow=self.flow("daily_checkin"),
+                                            gift_flow=self.optional_flow("team_gift"),
+                                            reward_flows=self.reward_flows(),
+                                        )
+                                        if state["checkin"] != "done":
+                                            if result["status"] == "claimed":
+                                                result["status"] = "unconfirmed"
+                                            else:
+                                                result["status"] = "already"
+                                self._used(record)
+                        except CredentialError as error:
+                            if error.category == "network":
+                                result["status"] = "failed"
+                            else:
+                                raise ActivityError("storage") from None
+                        except ActivityError as error:
+                            if error.code == "missing_role":
+                                result["status"] = "no_role"
+                            elif error.code == "invalid_credential":
+                                result["status"] = "invalid_credential"
+                                state["checkin"] = "unknown"
+                                state["credential_revision"] = None
+                            else:
+                                result["status"] = "failed"
+                        finally:
+                            if slot is not None:
+                                self.store.finish_owner_claim(
+                                    owner, slot, result["status"], day=claim_day
+                                )
                 result["checkin"] = state["checkin"]
                 states[member_id] = {
                     **state,
@@ -1175,20 +1201,22 @@ class ActivityService:
             record = self.credentials.usable_for_initiator(owner_qq)
         if record is None or record.get("team_id") is None:
             return result
-        # 同一所有者的个人流程互斥，避免面板与定时任务同时写 522114。
-        async with self._lock(f"owner:{owner_qq}"):
+        actual_owner = str(record["owner_qq"])
+        result["owner_qq"] = actual_owner
+        # 同一所有者的个人流程与小队流程按真实所有者互斥，避免并发写 522114。
+        async with self._lock(f"owner:{actual_owner}"):
             try:
                 business = await self._query(record, "team_info")
                 identity = _team_snapshot(business, record)["identity"]
                 if identity is None:
                     raise ActivityError("missing_role")
                 identity["role"] = await self._claim_role(
-                    record, identity["role"], record["owner_qq"]
+                    record, identity["role"]
                 )
                 updated = self.credentials.update_identity(
-                    record["owner_qq"], expected_headers=record["headers"], **identity
+                    actual_owner, expected_headers=record["headers"], **identity
                 )
-                fresh = self.credentials.usable(record["owner_qq"])
+                fresh = self.credentials.usable(actual_owner)
                 if not updated or fresh is None:
                     result["status"] = "no_credential"
                     return result
@@ -1222,6 +1250,14 @@ class ActivityService:
                     result["status"] = claim_outcome(
                         payload, flow_id=daily_flow, daily_flow_id=daily_flow
                     )
+                    if result["status"] == "invalid_credential":
+                        try:
+                            self.credentials.mark_invalid(
+                                actual_owner, expected_headers=record["headers"]
+                            )
+                        except (CredentialError, OSError):
+                            raise ActivityError("storage") from None
+                        raise ActivityError("invalid_credential")
                     if result["status"] in {"claimed", "already"}:
                         # 写响应不能当作结果本身：必须再读一次才敢报成功。
                         confirmed = await self._query(record, "quota")

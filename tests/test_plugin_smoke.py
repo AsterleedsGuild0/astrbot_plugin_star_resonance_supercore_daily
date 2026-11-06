@@ -693,8 +693,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
         "platform_id": "aiocqhttp", "group_id": "123456", "team_count": 1,
-        "group_name": "测试群", "mode": "reminder",
-        "silent_notify": {"enabled": False, "kinds": []},
+        "group_name": "测试群",
     }]
     row = data["teams"][0]
     assert row["group_name"] == "测试群"
@@ -755,13 +754,7 @@ def test_panel_bindings_and_delete(tmp_path):
     team = make_team(plugin)
     pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair, pair]})
-    assert result == (
-        "json",
-        {"bindings": [{
-            **pair, "team_count": 1, "mode": "reminder",
-            "silent_notify": {"enabled": False, "kinds": []},
-        }]},
-    )
+    assert result == ("json", {"bindings": [{**pair, "team_count": 1}]})
     assert not hasattr(plugin, "panel_toggle_group")
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "json", {"deleted": team["team_id"]},
@@ -779,13 +772,7 @@ def test_panel_binding_updates_bound_state(tmp_path):
     assert not plugin.store.is_bound("aiocqhttp", "123456")
 
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
-    assert result == (
-        "json",
-        {"bindings": [{
-            **pair, "team_count": 0, "mode": "reminder",
-            "silent_notify": {"enabled": False, "kinds": []},
-        }]},
-    )
+    assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
     assert plugin.store.is_bound("aiocqhttp", "123456")
 def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
     """清空地址走专用接口：地址与流程编号映射一起清空，不被 400 拒绝。"""

@@ -224,52 +224,124 @@ def test_custom_claim_times_are_independent_and_survive_reload(tmp_path):
     assert store.update_settings({"claim_times": []})["claim_times"] == []
 
 
-def test_group_mode_switch_and_defaults(tmp_path):
-    store, _ = make_store(tmp_path)
-    store.bind_group("aiocqhttp", "1")
-    store.bind_group("aiocqhttp", "2")
-    # 老配置默认 reminder，行为不变。
-    assert store.group_mode("aiocqhttp", "1") == "reminder"
-    assert store.is_silent("aiocqhttp", "1") is False
-    assert store.set_group_mode("aiocqhttp", "2", "silent") is True
-    assert store.is_silent("aiocqhttp", "2") is True
-    assert [item["group_id"] for item in store.silent_bindings()] == ["2"]
-    # 未绑定的群不能设模式，也不会被当成静默群。
-    assert store.set_group_mode("aiocqhttp", "9", "silent") is False
-    assert store.is_silent("aiocqhttp", "9") is False
-    with pytest.raises(SettingsError):
-        store.set_group_mode("aiocqhttp", "2", "other")
+def test_legacy_v0101_and_v0110_settings_and_state_upgrade_cleanly(tmp_path):
+    """模拟从 v0.10.1 以及带 mode/silent_notify 的 v0.11.0 升级，不报错且丢弃旧键。"""
+    # 1) v0.10.1 设置与状态（无 claim_time_source、auto_team_rewards、claims、notices）
+    v0101_dir = tmp_path / "v0101"
+    v0101_dir.mkdir()
+    (v0101_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "bindings": [{"platform_id": "bot-main", "group_id": "990100001"}],
+                "reminder_times": ["10:00", "12:00", "21:00"],
+                "claim_before_minutes": 10,
+                "monthly_summary_time": "12:00",
+                "month_end_reset_time": "23:59",
+                "activity_link_check_times": ["12:00", "18:00"],
+                "activity_url": "https://act.supercore.qq.com/supercore/act/a/index.html",
+                "act_id": 31015,
+                "activity_flow_map": {"quota": 521971, "team_info": 522109},
+                "card_theme": "light",
+                "web_theme": "auto",
+                "private_login_enabled": True,
+                "group_login_enabled": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (v0101_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "month": "2026-11",
+                "teams": {},
+                "days": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    upgraded_101, _ = make_store(v0101_dir)
+    snap_101 = upgraded_101.settings_snapshot()
+    assert snap_101["bindings"] == [{"platform_id": "bot-main", "group_id": "990100001"}]
+    assert snap_101["claim_time_source"] == "derive"
+    assert snap_101["auto_team_rewards"] is True
+    assert upgraded_101.snapshot()["claims"] == {}
+    assert upgraded_101.snapshot()["notices"] == {}
 
-    reloaded, _ = make_store(tmp_path)
-    assert reloaded.is_silent("aiocqhttp", "2") is True
-    assert reloaded.is_silent("aiocqhttp", "1") is False
+    # 2) v0.11.0 设置（bindings 含 mode: silent 与 silent_notify）
+    v0110_dir = tmp_path / "v0110"
+    v0110_dir.mkdir()
+    (v0110_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "bindings": [
+                    {
+                        "platform_id": "aiocqhttp",
+                        "group_id": "1",
+                        "mode": "silent",
+                        "silent_notify": {
+                            "enabled": True,
+                            "kinds": ["failed", "not_logged_in"],
+                        },
+                    },
+                    {
+                        "platform_id": "aiocqhttp",
+                        "group_id": "2",
+                        "mode": "reminder",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    upgraded_110, _ = make_store(v0110_dir)
+    assert upgraded_110.settings_snapshot()["bindings"] == [
+        {"platform_id": "aiocqhttp", "group_id": "1"},
+        {"platform_id": "aiocqhttp", "group_id": "2"},
+    ]
+    persisted_110 = json.loads((v0110_dir / "settings.json").read_text(encoding="utf-8"))
+    assert persisted_110["bindings"] == [
+        {"platform_id": "aiocqhttp", "group_id": "1"},
+        {"platform_id": "aiocqhttp", "group_id": "2"},
+    ]
 
 
-def test_silent_notify_settings_are_validated_and_normalized(tmp_path):
-    store, _ = make_store(tmp_path)
-    saved = store.update_settings({
-        "bindings": [{
-            "platform_id": "aiocqhttp",
-            "group_id": "1",
-            "mode": "silent",
-            "silent_notify": {"enabled": True, "kinds": ["failed", "not_logged_in"]},
-        }]
-    })
-    assert saved["bindings"][0]["mode"] == "silent"
-    # 类别按固定顺序归一化，未知类别直接报错而不是被悄悄丢弃。
-    assert saved["bindings"][0]["silent_notify"] == {
-        "enabled": True,
-        "kinds": ["not_logged_in", "failed"],
-    }
-    for bad in (
-        {"mode": "other"},
-        {"silent_notify": "on"},
-        {"silent_notify": {"enabled": "yes"}},
-        {"silent_notify": {"enabled": True, "kinds": ["bogus"]}},
+def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollover(
+    tmp_path,
+):
+    """个人设置按平台 + QQ 存放在 users.json，跨月清空小队数据时保留。"""
+    store, clock = make_store(tmp_path, "2026-11-30 23:50")
+    assert store.failure_notify_enabled("bot-a", "1001") is False
+    assert store.user_settings("bot-a", "1001") == {"failure_notify": False}
+
+    saved = store.set_failure_notify("bot-a", "1001", True)
+    assert saved == {"failure_notify": True}
+    assert store.failure_notify_enabled("bot-a", "1001") is True
+    # 不同平台实例或不同 QQ 互不串读。
+    assert store.failure_notify_enabled("bot-b", "1001") is False
+    assert store.failure_notify_enabled("bot-a", "1002") is False
+
+    for bad_args in (
+        ("", "1001", True),
+        ("bot-a", "abc", True),
+        ("bot-a", "1001", "yes"),  # type: ignore[arg-type]
     ):
         with pytest.raises(SettingsError):
-            store.update_settings({"bindings": [{**saved["bindings"][0], **bad}]})
+            store.set_failure_notify(*bad_args)
 
+    # 写入当月小队与按所有者台账，推进到次月触发 _roll_month。
+    create(store)
+    store.begin_owner_claim("1001", "09:50", day="2026-11-30")
+    store.mark_notice_sent("1001", "failed", day="2026-11-30")
+    clock.value = datetime(2026, 12, 1, 0, 5, tzinfo=TZ)
+
+    assert store.teams() == []
+    assert store.owner_claim("1001", "09:50", day="2026-11-30") is None
+    assert store.notice_sent("1001", "failed", day="2026-11-30") is False
+    # 个人设置保存在独立的 users.json，跨月完全保留。
+    assert store.failure_notify_enabled("bot-a", "1001") is True
+    reloaded = Store(tmp_path, clock=clock)
+    assert reloaded.failure_notify_enabled("bot-a", "1001") is True
 def test_delete_team_removes_day_records(tmp_path):
     store, _ = make_store(tmp_path)
     team = create(store)
@@ -403,16 +475,7 @@ def test_bindings_default_deduplication_and_persistence(tmp_path):
     saved = store.update_settings({
         "bindings": [first, second, dict(first), {"platform_id": " adapter-a ", "group_id": " 123 "}]
     })
-    # 老配置没有 mode：归一化后补默认 reminder，其余字段不变。
-    assert saved["bindings"] == [
-        {
-            "platform_id": item["platform_id"],
-            "group_id": item["group_id"],
-            "mode": "reminder",
-            "silent_notify": {"enabled": False, "kinds": []},
-        }
-        for item in (first, second)
-    ]
+    assert saved["bindings"] == [first, second]
     assert store.is_bound("adapter-a", "123")
     assert store.is_bound("adapter-b", "123")
     assert not store.is_bound("adapter-c", "123")

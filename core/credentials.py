@@ -401,11 +401,18 @@ class CredentialStore:
                     if "initiator_qq" not in record:
                         record["initiator_qq"] = owner
                         migrated = True
-                    # 静默模式需要知道凭证属于哪个群；旧凭证没有来源，留空后
-                    # 由调用方按群成员名单回退判定，不影响提醒模式。
+                    # 群聊扫码记录来源群；私聊或旧凭证留空，按已绑定群成员名单核对。
                     for field in ("origin_platform_id", "origin_group_id"):
                         if field not in record:
                             record[field] = None
+                            migrated = True
+                    if not record.get("origin_platform_id") or not record.get("origin_group_id"):
+                        if (
+                            record.get("origin_platform_id") is not None
+                            or record.get("origin_group_id") is not None
+                        ):
+                            record["origin_platform_id"] = None
+                            record["origin_group_id"] = None
                             migrated = True
                 self._records = records
                 if migrated:
@@ -463,6 +470,10 @@ class CredentialStore:
                 or len(record[field]) > 128
             ):
                 raise CredentialError("identity")
+        if (record.get("origin_platform_id") is None) != (
+            record.get("origin_group_id") is None
+        ):
+            raise CredentialError("identity")
         if "revision" in record and (
             not isinstance(record["revision"], str)
             or re.fullmatch(r"[0-9a-f]{32}", record["revision"]) is None
@@ -499,6 +510,8 @@ class CredentialStore:
             record["team_name"],
             record["nickname"],
             record["avatar"],
+            record.get("origin_platform_id"),
+            record.get("origin_group_id"),
             *record["role"].values(),
         ):
             if value is not None and any(
@@ -547,6 +560,12 @@ class CredentialStore:
         role = role if role is not None else previous.get("role", {})
         nickname = nickname if nickname is not None else previous.get("nickname", "")
         avatar = avatar if avatar is not None else previous.get("avatar", "")
+        clean_origin_platform = (
+            origin_platform_id if origin_platform_id and origin_group_id else None
+        )
+        clean_origin_group = (
+            origin_group_id if origin_platform_id and origin_group_id else None
+        )
         record = {
             "owner_qq": owner_qq,
             "initiator_qq": owner_qq if initiator_qq is None else initiator_qq,
@@ -558,8 +577,8 @@ class CredentialStore:
             "role": _role(role),
             "nickname": nickname,
             "avatar": avatar,
-            "origin_platform_id": origin_platform_id,
-            "origin_group_id": origin_group_id,
+            "origin_platform_id": clean_origin_platform,
+            "origin_group_id": clean_origin_group,
             "last_used_at": datetime.now(timezone.utc).isoformat(),
             "invalid": False,
             "revision": uuid.uuid4().hex,
@@ -678,52 +697,12 @@ class CredentialStore:
         matches.sort(key=lambda item: item.get("last_used_at", ""))
         return matches[-1]
 
-    def owners_for_group(self, platform_id: str, group_id: str) -> list[str]:
-        """返回该群可用的凭证所有者（含代为发起的账号）。
-
-        凭证里记录了登录来源群时以来源为准；旧凭证没有来源字段，退化为
-        「发起人就是群成员」的判定，由调用方传入群成员名单后再过滤。
-        """
-        owners: list[str] = []
-        for owner, record in self._records.items():
-            if not record.get("verified") or record.get("invalid"):
-                continue
-            if (
-                record.get("origin_platform_id") == platform_id
-                and record.get("origin_group_id") == group_id
-            ):
-                owners.append(str(owner))
-        return sorted(owners)
-
     def origin_of(self, owner_qq: str) -> tuple[str | None, str | None]:
         record = self._records.get(owner_qq) or {}
         return (
             record.get("origin_platform_id"),
             record.get("origin_group_id"),
         )
-
-    def set_origin(
-        self, owner_qq: str, platform_id: str | None, group_id: str | None
-    ) -> bool:
-        """管理页手动指定凭证归属群；不改动令牌与角色。"""
-        current = self._records.get(owner_qq)
-        if not current:
-            return False
-        if (
-            current.get("origin_platform_id") == platform_id
-            and current.get("origin_group_id") == group_id
-        ):
-            return True
-        updated = {
-            **copy.deepcopy(current),
-            "origin_platform_id": platform_id,
-            "origin_group_id": group_id,
-        }
-        self._validate_record(owner_qq, updated)
-        records = dict(self._records)
-        records[owner_qq] = updated
-        self._persist(records)
-        return True
 
     def mark_invalid(
         self, owner_qq: str, *, expected_headers: dict | None = None

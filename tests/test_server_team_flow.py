@@ -466,20 +466,37 @@ def test_auto_team_rewards_skips_gift_before_day_eight(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_auto_team_rewards_skips_silent_groups(tmp_path, monkeypatch):
-    """静默群没有小队维度，奖励领取也不该对它发起请求。"""
+def test_auto_team_rewards_skips_unbound_groups_and_personal_owners(tmp_path, monkeypatch):
+    """解绑群的小队与按个人路径领取的所有者都不触发小队奖励或消费签到。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
 
     async def scenario():
         team = await create(plugin)
+        # 解绑小队所在的群 123456，绑定另一个空群 991（OWNER 的登录来源群设为 991）。
         plugin.store.update_settings(
-            {"bindings": [{"platform_id": "aiocqhttp", "group_id": "991", "mode": "silent"}]}
+            {"bindings": [{"platform_id": "aiocqhttp", "group_id": "991"}]}
+        )
+        existing = plugin.credentials.get(OWNER)
+        plugin.credentials.save(
+            OWNER,
+            existing["headers"],
+            verified=True,
+            consent_at=existing["consent_at"],
+            team_id=existing["team_id"],
+            team_name=existing["team_name"],
+            role=existing["role"],
+            nickname=existing["nickname"],
+            avatar=existing["avatar"],
+            origin_platform_id="aiocqhttp",
+            origin_group_id="991",
         )
         calls = len(http.calls)
         await plugin._run_claims()
-        # 静默群照常按所有者领每日签到积分，但绝不碰小队奖励流程。
+        await plugin._run_paid_checkin()
+        # 个人路径只领每日签到积分 522114，绝不碰小队奖励或消费签到 522115。
         new_flows = [flow for flow, _ in http.calls[calls:]]
-        assert not {522113, 522116, 522117, 522118, 522119, 522120} & set(new_flows)
+        assert 522114 in new_flows
+        assert not {522113, 522115, 522116, 522117, 522118, 522119, 522120} & set(new_flows)
         assert "reward_slots" not in plugin.store.day_record(team["team_id"])
 
     asyncio.run(scenario())

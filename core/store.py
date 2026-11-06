@@ -57,18 +57,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 CARD_THEMES = ("light", "dark")
 WEB_THEMES = ("auto", "light", "dark")
 
-# 群级模式：reminder 沿用小队提醒，silent 只做登录与静默领取。
-GROUP_MODES = ("reminder", "silent")
-DEFAULT_GROUP_MODE = "reminder"
-# 静默群可选的自动领取范围。目前只有每日签到积分通过验收，#13 完成后
-# 再放开档位礼包与小队成行礼；未实现的任务在设置校验阶段就会被拒绝。
-SILENT_TASK_IDS = ("daily_checkin",)
-# 失败提醒的类别；成功与已领永不提醒。
-SILENT_NOTIFY_KINDS = (
+USERS_SCHEMA_VERSION = 1
+# 个人自动领取的非凭证失效类失败（默认不 @，本人开启后同一天同一种最多 @ 一次；
+# invalid_credential 默认即 @ 一次，不受个人开关控制）。
+PERSONAL_FAILURE_KINDS = (
     "not_logged_in",
-    "invalid_credential",
     "unconfirmed",
     "failed",
+    "no_role",
+    "ineligible",
 )
 
 MAX_TEAM_MEMBERS = 5
@@ -128,11 +125,50 @@ def _empty_state(month: str) -> dict[str, Any]:
         "teams": {},
         "days": {},
         # 按凭证所有者的领取台账：claims[day][owner][slot] = {...}
-        # 与 team 级 claim_slots 并存，用于跨模式统一去重。
+        # 小队与个人两条路径共用，切换路径时同一时刻不重复请求 522114。
         "claims": {},
-        # 静默群失败提醒去重：notices[day][owner][kind] = at
+        # 个人自动领取失败提醒去重：notices[day][owner][kind] = at
         "notices": {},
     }
+
+
+def _empty_users() -> dict[str, Any]:
+    return {"schema_version": USERS_SCHEMA_VERSION, "users": {}}
+
+
+def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """归一化跨月保留的个人设置：users[platform_id][qq] = {failure_notify, ...}。"""
+    normalized = _empty_users()
+    if not isinstance(raw, dict) or not isinstance(raw.get("users"), dict):
+        return normalized
+    for platform_id, platform_users in raw["users"].items():
+        if (
+            not isinstance(platform_id, str)
+            or not platform_id.strip()
+            or not isinstance(platform_users, dict)
+        ):
+            continue
+        clean_platform = platform_id.strip()
+        bucket: dict[str, dict[str, Any]] = {}
+        for qq, entry in platform_users.items():
+            clean_qq = str(qq).strip()
+            if (
+                not clean_qq.isascii()
+                or not clean_qq.isdecimal()
+                or not isinstance(entry, dict)
+            ):
+                continue
+            kept: dict[str, Any] = {
+                "failure_notify": bool(entry.get("failure_notify", False))
+            }
+            # 保留未来同文件扩展的未知合法字段（如 #34 提醒时段与工作日免打扰）。
+            for extra_key, extra_val in entry.items():
+                if extra_key != "failure_notify":
+                    kept[extra_key] = copy.deepcopy(extra_val)
+            bucket[clean_qq] = kept
+        if bucket:
+            normalized["users"][clean_platform] = bucket
+    return normalized
 
 
 def _clean_activity_url(url: str) -> str:
@@ -177,22 +213,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         platform_id, group_id = platform_id.strip(), group_id.strip()
         if not group_id.isascii() or not group_id.isdecimal():
             raise SettingsError("group_id 必须是数字字符串")
-        # 老配置没有 mode：默认 reminder，升级后行为完全不变。
-        mode = binding.get("mode", DEFAULT_GROUP_MODE)
-        if mode not in GROUP_MODES:
-            raise SettingsError("群模式只能是 reminder 或 silent")
-        notify = binding.get("silent_notify") or {}
-        if not isinstance(notify, dict):
-            raise SettingsError("静默失败提醒必须是对象")
-        enabled = notify.get("enabled", False)
-        if type(enabled) is not bool:
-            raise SettingsError("静默失败提醒开关必须是布尔值")
-        kinds = notify.get("kinds", [])
-        if not isinstance(kinds, list) or any(
-            not isinstance(kind, str) or kind not in SILENT_NOTIFY_KINDS
-            for kind in kinds
-        ):
-            raise SettingsError("静默失败提醒类别无效")
+        # 旧版 v0.11.0 曾写入群级 mode / silent_notify，按 #14 修订在加载与保存时直接丢弃。
         pair = (platform_id, group_id)
         if pair not in seen:
             seen.add(pair)
@@ -200,11 +221,6 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
                 {
                     "platform_id": platform_id,
                     "group_id": group_id,
-                    "mode": mode,
-                    "silent_notify": {
-                        "enabled": enabled,
-                        "kinds": [kind for kind in SILENT_NOTIFY_KINDS if kind in kinds],
-                    },
                 }
             )
     if len(normalized) > MAX_BINDINGS:
@@ -361,8 +377,16 @@ class Store:
         self._lock = threading.RLock()
         self.settings_path = self.data_dir / "settings.json"
         self.state_path = self.data_dir / "state.json"
+        self.users_path = self.data_dir / "users.json"
 
-        loaded_settings = dict(_read_json(self.settings_path) or {})
+        raw_settings_disk = _read_json(self.settings_path)
+        loaded_settings = dict(raw_settings_disk or {})
+        had_legacy_binding_keys = isinstance(
+            loaded_settings.get("bindings"), list
+        ) and any(
+            isinstance(item, dict) and ("mode" in item or "silent_notify" in item)
+            for item in loaded_settings["bindings"]
+        )
         # 旧版曾把推算结果写成 claim_times 持久化。derive 模式下它是派生值，
         # 读进来只会让推算结果覆盖用户改动，所以继续丢弃；切到 custom 后
         # 这个键才是用户真实设置，必须保留。
@@ -384,6 +408,9 @@ class Store:
             logger.warning("[超核签到] 丢弃不合规的旧提醒时刻设置")
             loaded_settings.pop("reminder_times", None)
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
+        if had_legacy_binding_keys and self.settings_path.exists():
+            self._save_settings()
+        self.users = _normalize_users(_read_json(self.users_path))
         self.state = _read_json(self.state_path) or _empty_state(self._month())
         changed = "groups" in self.state
         self.state.pop("groups", None)
@@ -445,6 +472,8 @@ class Store:
     def _save_settings(self) -> None:
         _write_json(self.settings_path, self.settings)
 
+    def _save_users(self) -> None:
+        _write_json(self.users_path, self.users)
     def _roll_month(self) -> None:
         month = self._month()
         if (
@@ -551,58 +580,55 @@ class Store:
             self._save_settings()
             return True
 
-    def group_mode(self, platform_id: str, group_id: str) -> str:
-        """返回群模式；未绑定的群按 reminder 处理，调用方仍需自行判绑定。"""
-        with self._locked():
-            for binding in self.settings["bindings"]:
-                if (
-                    binding["platform_id"] == platform_id
-                    and binding["group_id"] == group_id
-                ):
-                    return binding.get("mode", DEFAULT_GROUP_MODE)
-        return DEFAULT_GROUP_MODE
+    # ---- 个人设置（按平台 + QQ 保存，跨月保留） ----
 
-    def is_silent(self, platform_id: str, group_id: str) -> bool:
-        return self.group_mode(platform_id, group_id) == "silent"
+    def user_settings(self, platform_id: str, qq: str) -> dict[str, Any]:
+        """读取指定平台实例与 QQ 的个人设置；不存在时返回默认值。"""
+        clean_platform = str(platform_id or "").strip()
+        clean_qq = str(qq or "").strip()
+        with self._lock:
+            stored = (
+                self.users.get("users", {})
+                .get(clean_platform, {})
+                .get(clean_qq)
+            )
+            if not isinstance(stored, dict):
+                return {"failure_notify": False}
+            return {
+                "failure_notify": bool(stored.get("failure_notify", False)),
+                **{
+                    key: copy.deepcopy(value)
+                    for key, value in stored.items()
+                    if key != "failure_notify"
+                },
+            }
 
-    def binding_of(self, platform_id: str, group_id: str) -> dict[str, Any] | None:
-        with self._locked():
-            for binding in self.settings["bindings"]:
-                if (
-                    binding["platform_id"] == platform_id
-                    and binding["group_id"] == group_id
-                ):
-                    return copy.deepcopy(binding)
-        return None
+    def failure_notify_enabled(self, platform_id: str, qq: str) -> bool:
+        return bool(self.user_settings(platform_id, qq).get("failure_notify", False))
 
-    def silent_bindings(self) -> list[dict[str, Any]]:
-        with self._locked():
-            return [
-                copy.deepcopy(binding)
-                for binding in self.settings["bindings"]
-                if binding.get("mode", DEFAULT_GROUP_MODE) == "silent"
-            ]
-
-    def set_group_mode(self, platform_id: str, group_id: str, mode: str) -> bool:
-        """切换群模式；群未绑定时返回 False。"""
-        if mode not in GROUP_MODES:
-            raise SettingsError("群模式只能是 reminder 或 silent")
-        with self._locked():
-            bindings = copy.deepcopy(self.settings["bindings"])
-            hit = False
-            for binding in bindings:
-                if (
-                    binding["platform_id"] == platform_id
-                    and binding["group_id"] == group_id
-                ):
-                    binding["mode"] = mode
-                    hit = True
-            if not hit:
-                return False
-            self.settings = validate_settings({"bindings": bindings}, self.settings)
-            self._save_settings()
-            return True
-
+    def set_failure_notify(
+        self, platform_id: str, qq: str, enabled: bool
+    ) -> dict[str, Any]:
+        """写入个人自动领取失败提醒开关，保存在每月重置的 state 之外。"""
+        if not isinstance(platform_id, str) or not platform_id.strip():
+            raise SettingsError("platform_id 必须是非空字符串")
+        clean_qq = str(qq or "").strip()
+        if not clean_qq.isascii() or not clean_qq.isdecimal():
+            raise SettingsError("QQ 号必须是数字字符串")
+        if type(enabled) is not bool:
+            raise SettingsError("失败提醒开关必须是布尔值")
+        clean_platform = platform_id.strip()
+        with self._lock:
+            updated = copy.deepcopy(self.users)
+            entry = (
+                updated.setdefault("users", {})
+                .setdefault(clean_platform, {})
+                .setdefault(clean_qq, {})
+            )
+            entry["failure_notify"] = enabled
+            _write_json(self.users_path, updated)
+            self.users = updated
+            return copy.deepcopy(entry)
     # ---- 小队 ----
 
     def teams(self, umo: str | None = None) -> list[dict[str, Any]]:
@@ -1354,7 +1380,7 @@ class Store:
                 slots.append(slot)
             self._save_state()
 
-    # ---- 按凭证所有者的领取台账（跨提醒 / 静默模式统一去重） ----
+    # ---- 按凭证所有者的领取台账（小队与个人路径统一去重） ----
 
     def owner_claim(self, owner_qq: str, slot: str, day: str | None = None) -> dict | None:
         """返回该所有者当天该时刻的领取记录，没有则为 None。"""

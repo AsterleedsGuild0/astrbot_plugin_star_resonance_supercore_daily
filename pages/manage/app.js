@@ -1084,7 +1084,7 @@ function renderBindingTable() {
     return;
   }
   container.innerHTML = `<table class="bindings">
-    <thead><tr><th scope="col">群</th><th scope="col">Bot</th><th scope="col">模式</th><th scope="col" class="cell-num">小队</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
+    <thead><tr><th scope="col">群</th><th scope="col">Bot</th><th scope="col" class="cell-num">小队</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
     <tbody>${rows.map((row) => {
       const ids = `data-platform="${esc(row.platform_id)}" data-gid="${esc(row.group_id)}"`;
       const confirming = state.confirming === `unbind:${row.platform_id}/${row.group_id}`;
@@ -1093,47 +1093,14 @@ function renderBindingTable() {
             <button class="btn btn-danger" type="button" data-action="confirm-unbind" ${ids}>解除绑定</button>
             <button class="btn btn-quiet" type="button" data-action="cancel-delete">取消</button></div>`
         : `<button class="btn btn-danger-quiet" type="button" data-action="unbind" ${ids}>解除绑定</button>`;
-      const mode = row.mode === "silent" ? "silent" : "reminder";
-      const modeCell = `<select class="mode-select" data-action="set-mode" ${ids} aria-label="群模式">
-          <option value="reminder"${mode === "reminder" ? " selected" : ""}>提醒模式</option>
-          <option value="silent"${mode === "silent" ? " selected" : ""}>静默模式</option>
-        </select>`;
       return `<tr>
         <td><span class="cell-group">${avatar(groupAvatar(row.group_id), row.group_name || row.group_id, "avatar-square")}
           <span><span class="cell-title">${row.group_name ? esc(row.group_name) : `<span class="num">${esc(row.group_id)}</span>`}</span>${row.group_name ? `<span class="cell-sub num">${esc(row.group_id)}</span>` : ""}</span></span></td>
         <td>${esc(row.platform_id)}</td>
-        <td>${modeCell}</td>
         <td class="cell-num num">${row.team_count}</td>
         <td class="cell-action">${action}</td>
       </tr>`;
     }).join("")}</tbody></table>`;
-  // 表格是整段重绘的，每次都要重新包装下拉，否则会退回原生外观。
-  container.querySelectorAll?.("select.mode-select").forEach(enhanceSelect);
-}
-
-/** 切换某个群的提醒 / 静默模式；其余绑定字段原样回传。 */
-async function setGroupMode(platformId, groupId, mode) {
-  const bindings = state.overview.bindings.map((row) => ({
-    platform_id: row.platform_id,
-    group_id: row.group_id,
-    mode: row.mode || "reminder",
-    silent_notify: row.silent_notify || { enabled: false, kinds: [] },
-  }));
-  const target = bindings.find(
-    (row) => row.platform_id === platformId && row.group_id === groupId,
-  );
-  if (!target) return;
-  target.mode = mode;
-  try {
-    await bridge.apiPost("panel/bindings", { bindings });
-    await loadOverview();
-    renderAll();
-    showToast(mode === "silent" ? "已切换为静默模式：只自动领取，不提醒" : "已切换为提醒模式");
-  } catch (error) {
-    showToast(error.message || "切换失败", "bad");
-    await loadOverview().catch(() => {});
-    renderAll();
-  }
 }
 
 async function saveBindings(bindings, message) {
@@ -1150,12 +1117,9 @@ async function saveBindings(bindings, message) {
 }
 
 function currentBindings() {
-  // 保留每个群的模式与失败提醒设置，避免保存绑定时被重置成默认值。
-  return state.overview.bindings.map(({ platform_id, group_id, mode, silent_notify }) => ({
+  return state.overview.bindings.map(({ platform_id, group_id }) => ({
     platform_id,
     group_id,
-    mode: mode || "reminder",
-    silent_notify: silent_notify || { enabled: false, kinds: [] },
   }));
 }
 
@@ -1185,26 +1149,43 @@ function credentialTime(value) {
   return `${parts.date} ${parts.time}`;
 }
 
-/** 凭证归属群：静默模式据此决定由哪个群负责领取与失败提醒。 */
-function originSelect(row) {
-  const owner = String(row.owner_qq || "");
-  const current = row.origin_platform_id && row.origin_group_id
-    ? `${row.origin_platform_id}/${row.origin_group_id}`
-    : "";
-  const options = ['<option value="">未指定（按群成员回退）</option>'];
-  for (const binding of state.overview?.bindings || []) {
-    const value = `${binding.platform_id}/${binding.group_id}`;
-    const label = binding.group_name || binding.group_id;
-    const tag = binding.mode === "silent" ? "（静默）" : "";
-    options.push(
-      `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}${tag}</option>`,
-    );
+function claimModeCell(row) {
+  const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : "inactive");
+  if (mode === "team") {
+    return '<span class="status">按小队领取</span>';
   }
-  return `<select class="cell-select" data-credential-origin="${esc(owner)}" aria-label="归属群">${options.join("")}</select>`;
+  if (mode === "personal") {
+    const group = row.delivery_group_name || row.delivery_group_id || "";
+    const sub = group ? `<span class="cell-sub">投递群：${esc(group)}</span>` : "";
+    return `<span class="status status-personal">按个人领取</span>${sub}`;
+  }
+  return '<span class="status status-warn">未满足前提</span>';
 }
 
-function claimStatusText(owner) {
-  const entry = (state.overview?.silent_claims || {})[owner];
+function failureNotifyCell(row) {
+  const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : "inactive");
+  if (mode === "team") {
+    return '<span class="cell-sub">随小队提醒</span>';
+  }
+  if (row.failure_notify === true) {
+    return '<span class="status status-ok">已开启</span>';
+  }
+  return '<span class="cell-sub">未开启（仅失效提醒）</span>';
+}
+
+function claimEntryFor(rowOrOwner) {
+  if (rowOrOwner && typeof rowOrOwner === "object" && rowOrOwner.today_claim) {
+    return rowOrOwner.today_claim;
+  }
+  const owner = typeof rowOrOwner === "object"
+    ? String(rowOrOwner?.owner_qq || "")
+    : String(rowOrOwner || "");
+  const ledger = state.overview?.owner_claims || state.overview?.silent_claims || {};
+  return ledger[owner];
+}
+
+function claimStatusText(rowOrOwner) {
+  const entry = claimEntryFor(rowOrOwner);
   if (!entry) return "今日未尝试";
   const map = {
     pending: "领取中",
@@ -1222,10 +1203,10 @@ function claimStatusText(owner) {
   return map[entry.status] || "未知";
 }
 
-function claimStatusClass(owner) {
-  const entry = (state.overview?.silent_claims || {})[owner];
+function claimStatusClass(rowOrOwner) {
+  const entry = claimEntryFor(rowOrOwner);
   if (!entry) return "";
-  if (entry.status === "claimed" || entry.status === "already") return "status status-good";
+  if (entry.status === "claimed" || entry.status === "already") return "status status-ok";
   if (entry.status === "invalid_credential" || entry.status === "failed") return "status status-bad";
   return "";
 }
@@ -1254,7 +1235,7 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">归属群</th><th scope="col">今日领取</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">失败提醒</th><th scope="col">今日领取</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq || "");
           const initiator = String(row.initiator_qq || owner);
@@ -1263,11 +1244,12 @@ function renderCredentials() {
           const initiatorName = String(row.initiator_label || "").trim() || initiator;
           const initiatorAvatar = String(row.initiator_avatar || "").trim() || qqAvatar(initiator);
           const confirming = credentials.confirming === owner;
-          return `<tr>
+          return `<tr data-owner-row="${esc(owner)}" data-claim-mode="${esc(row.claim_mode || "")}">
             <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
             <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
-            <td>${originSelect(row)}</td>
-            <td><span class="${claimStatusClass(owner)}">${esc(claimStatusText(owner))}</span></td>
+            <td class="credential-mode">${claimModeCell(row)}</td>
+            <td class="credential-notify">${failureNotifyCell(row)}</td>
+            <td><span class="${claimStatusClass(row)}">${esc(claimStatusText(row))}</span></td>
             <td>${row.verified === true ? "已核对" : "未核对"}</td>
             <td class="num">${esc(credentialTime(row.last_used_at))}</td>
             <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
@@ -1280,8 +1262,6 @@ function renderCredentials() {
         }).join("")}</tbody>
       </table></div></section>`;
   }).join("");
-  // 与绑定表同理：整段重绘后重新包装，保持项目统一的下拉外观。
-  list.querySelectorAll?.("select[data-credential-origin]").forEach(enhanceSelect);
 }
 
 async function loadCredentials() {
@@ -1387,28 +1367,6 @@ $("credential-form").addEventListener("keydown", (event) => {
   }
 });
 $("credentials-refresh").addEventListener("click", loadCredentials);
-$("credentials-list").addEventListener("change", async (event) => {
-  const select = event.target.closest?.("[data-credential-origin]");
-  if (!select) return;
-  const owner = select.dataset.credentialOrigin;
-  const [platformId, groupId] = select.value ? select.value.split("/") : ["", ""];
-  select.disabled = true;
-  try {
-    await bridge.apiPost("panel/credentials/origin", {
-      owner_qq: owner,
-      platform_id: platformId,
-      group_id: groupId,
-    });
-    showToast(select.value ? "归属群已更新" : "已清除归属群，按群成员回退判定");
-    await loadCredentials();
-    await loadOverview();
-  } catch (error) {
-    showToast(error.message || "归属群保存失败", "bad");
-    await loadCredentials().catch(() => {});
-  } finally {
-    select.disabled = false;
-  }
-});
 $("credentials-list").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-credential-action]");
   if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
@@ -1883,7 +1841,6 @@ function fillSchedule() {
   // 先定来源再渲染，列表才知道该显示推算结果还是独立时刻。
   applyClaimTimeSource(source);
   renderClaimTimes();
-  fillSilentNotify();
   $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
   $("month-end-reset-time").value = settings.month_end_reset_time || "23:59";
   for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
@@ -1937,29 +1894,9 @@ function applyClaimTimeSource(source) {
   const note = $("claim-times-note");
   if (note) {
     note.textContent = custom
-      ? "留空表示不自动领取；必须晚于 00:10。静默群没有提醒时刻，靠这份列表驱动。"
+      ? "留空表示不自动领取；必须晚于 00:10。独立于提醒时刻运行，小队与个人自动领取共用这份列表。"
       : "跟随提醒时刻推算；改上面的分钟数后点「保存」生效。";
   }
-}
-
-function silentKindBoxes() {
-  return [...document.querySelectorAll("input[data-silent-kind]")];
-}
-
-function fillSilentNotify() {
-  // 静默设置按群保存，这里展示第一个静默群的配置；没有静默群时用默认值。
-  const silent = (state.overview.bindings || []).filter((row) => row.mode === "silent");
-  const first = silent[0];
-  const notify = first?.silent_notify || { enabled: false, kinds: [] };
-  setSwitch("silent-fail-notify", notify.enabled);
-  const chosen = new Set(notify.kinds || []);
-  for (const box of silentKindBoxes()) {
-    box.checked = chosen.has(box.dataset.silentKind);
-    box.disabled = !notify.enabled;
-  }
-  // 没有静默群时整块置灰，配合卡片上的红字说明为什么改了没反应。
-  const kinds = $("silent-notify-kinds");
-  if (kinds) kinds.classList.toggle("is-disabled", !silent.length);
 }
 
 /** 提前分钟数只有点右侧“保存”才提交，其余定时设置改动即保存。 */
@@ -1977,7 +1914,7 @@ function updateClaimPreview() {
 }
 
 function renderFlowMap(flowMap, actId) {
-  // 未设置活动地址时映射为空，只显示占位符；编号一律来自解析结果。
+  // 未设置活动地址或单个可选流程未解析到时，对应格子显示占位符。
   const cleared = !flowMap || Object.keys(flowMap).length === 0;
   const values = cleared ? {} : flowMap;
   const cell = (label, value) =>
@@ -2026,11 +1963,11 @@ async function patchSettings(patch, { toast = "", scheme = false } = {}) {
     if (toast) showToast(toast);
     return true;
   } catch (error) {
-    $("settings-error").textContent = error.message || "保存失败";
-    showToast(error.message || "保存失败", "bad");
     // 与定时页一致：失败时回到服务端的真实值，开关和下拉不停在未生效的状态。
     await loadOverview().catch(() => {});
     renderAll();
+    $("settings-error").textContent = error.message || "保存失败";
+    showToast(error.message || "保存失败", "bad");
     return false;
   }
 }
@@ -2044,11 +1981,11 @@ async function patchSchedule(key, value) {
     showToast("定时已更新，后台任务已重新安排");
     return true;
   } catch (error) {
-    $("schedule-error").textContent = error.message || "保存失败";
-    showToast(error.message || "保存失败", "bad");
     // 失败时回滚到服务端的真实值，避免界面显示未生效的设置。
     await loadOverview().catch(() => {});
     renderAll();
+    $("schedule-error").textContent = error.message || "保存失败";
+    showToast(error.message || "保存失败", "bad");
     return false;
   }
 }
@@ -2417,12 +2354,6 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-document.addEventListener("change", (event) => {
-  const select = event.target.closest?.('select[data-action="set-mode"]');
-  if (!select) return;
-  setGroupMode(select.dataset.platform, select.dataset.gid, select.value);
-});
-
 document.addEventListener("keydown", (event) => {
   const bot = event.target.closest?.("[data-bot]");
   if (bot && (event.key === "Enter" || event.key === " ")) {
@@ -2452,13 +2383,9 @@ $("picker-reset").addEventListener("click", () => {
 
 $("picker-save").addEventListener("click", () => {
   const others = currentBindings().filter((item) => item.platform_id !== state.selectedBot);
-  // 新勾选的群沿用同平台已有群的模式，避免每次绑定都要重设一遍。
-  const template = others[0]?.mode || "reminder";
   const mine = [...state.draft].map((groupId) => ({
     platform_id: state.selectedBot,
     group_id: groupId,
-    mode: template,
-    silent_notify: { enabled: false, kinds: [] },
   }));
   saveBindings([...others, ...mine], "绑定已保存");
 });
@@ -2467,9 +2394,7 @@ $("claim-time-source").addEventListener("change", async (event) => {
   const source = event.target.value;
   applyClaimTimeSource(source);
   updateClaimPreview();
-  const ok = await patchSchedule("claim_time_source", source);
-  if (!ok) return;
-  // 首次切到 custom 时给一份与当前推算结果一致的初始列表，避免突然停领。
+  // 首次切到 custom 时一并带出当前推算时刻作为初始列表，单次请求原子保存。
   if (source === "custom" && !(state.overview.settings.claim_times || []).length) {
     const seed = state.times.map((time) => {
       const offset = Number($("claim-before-minutes")?.value || 0);
@@ -2481,9 +2406,14 @@ $("claim-time-source").addEventListener("change", async (event) => {
     if (unique.length) {
       state.claimTimes = unique;
       renderClaimTimes();
-      await patchSchedule("claim_times", unique);
+      await patchSettings(
+        { claim_time_source: source, claim_times: unique },
+        { toast: "定时已更新，后台任务已重新安排" },
+      );
+      return;
     }
   }
+  await patchSchedule("claim_time_source", source);
 });
 
 $("claim-time-add").addEventListener("click", () => {
@@ -2507,44 +2437,6 @@ $("claim-time-add").addEventListener("click", () => {
   updateClaimPreview();
   patchSchedule("claim_times", state.claimTimes);
 });
-
-$("silent-fail-notify").addEventListener("click", async () => {
-  const enabled = !switchState("silent-fail-notify");
-  await saveSilentNotify({ enabled });
-});
-
-for (const box of silentKindBoxes()) {
-  box.addEventListener("change", async () => {
-    const kinds = silentKindBoxes()
-      .filter((item) => item.checked)
-      .map((item) => item.dataset.silentKind);
-    await saveSilentNotify({ kinds });
-  });
-}
-
-/** 把静默失败提醒设置写回所有静默群；没有静默群时提示先切模式。 */
-async function saveSilentNotify(patch) {
-  const silent = (state.overview.bindings || []).filter((row) => row.mode === "silent");
-  if (!silent.length) {
-    showToast("请先在「绑定」页把群切换为静默模式", "bad");
-    return;
-  }
-  const bindings = currentBindings().map((row) => {
-    if (row.mode !== "silent") return row;
-    const current = row.silent_notify || { enabled: false, kinds: [] };
-    return { ...row, silent_notify: { ...current, ...patch } };
-  });
-  try {
-    await bridge.apiPost("panel/bindings", { bindings });
-    await loadOverview();
-    renderAll();
-    showToast("静默提醒设置已保存");
-  } catch (error) {
-    showToast(error.message || "保存失败", "bad");
-    await loadOverview().catch(() => {});
-    renderAll();
-  }
-}
 
 $("time-add").addEventListener("click", () => {
   const value = $("time-input").value;

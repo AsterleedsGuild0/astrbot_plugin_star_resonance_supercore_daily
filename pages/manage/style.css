@@ -1043,7 +1043,9 @@ h1 {
   stroke: none;
 }
 
-.status-ok { color: var(--signed); }
+.status-ok,
+.status-good { color: var(--signed); }
+.status-personal { color: var(--accent); font-weight: 600; }
 .status-warn { color: var(--warn); }
 .status-bad { color: var(--bad); }
 
@@ -3476,54 +3478,6 @@ h1 {
   font-size: 12px;
 }
 
-/* 卡片内的前置条件提醒：改之前必须先在别处做一步，否则设置无效。 */
-.section-warn {
-  margin: 10px 0 0;
-  padding: 8px 11px;
-  border-radius: var(--radius);
-  background: var(--bad-soft);
-  color: var(--bad);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-/* 多选项改用复选框列表：原生 multiple select 需要按住修饰键，移动端不可用。 */
-.check-list {
-  display: grid;
-  gap: 2px;
-  margin-top: 2px;
-}
-
-.check-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 5px 0;
-  color: var(--ink-2);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.check-item input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.check-item input:disabled,
-.check-item input:disabled + span {
-  cursor: default;
-  opacity: 0.55;
-}
-
-/* 没有静默群时整块不可用，红字已经说明原因。 */
-.field.is-disabled {
-  opacity: 0.6;
-}
 
 .supercore-only {
   align-self: flex-start;
@@ -3749,28 +3703,6 @@ h1 {
 .inline-field > .btn {
   height: 36px;
   flex: none;
-}
-
-/* 绑定页底部的静默模式设置：沿用设置页的 settings + field-group 卡片结构，
-   只把最后一块的下边框去掉，避免和卡片圆角叠出一条线。 */
-.silent-card {
-  margin-top: 16px;
-}
-
-.silent-card > .field-group:last-child {
-  border-bottom: 0;
-}
-
-.silent-card .switch-list {
-  margin-top: 4px;
-}
-
-.silent-card .field {
-  margin-top: 16px;
-}
-
-.silent-card .check-list {
-  margin-top: 6px;
 }
 
 /* 自动签到卡：两种领取时刻来源共用同一块时刻区域，只切换里面的输入行，

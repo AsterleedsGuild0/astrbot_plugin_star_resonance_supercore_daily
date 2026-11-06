@@ -92,45 +92,8 @@
           </div>
 
           <h2 class="section-title section-title-gap">已绑定的群</h2>
-          <p class="section-note">未绑定的群里插件完全静默；绑定后直接生效命令与提醒。Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。每个群可单独选择提醒模式或静默模式。</p>
+          <p class="section-note">未绑定的群里插件完全静默；绑定后直接生效命令与提醒。Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。</p>
           <div id="binding-table"></div>
-
-          <h2 class="section-title section-title-gap">静默模式</h2>
-          <p class="section-note">静默群不建队、不提醒、不发卡片，只按「定时」页的领取时刻用本人凭证自动领取。上表把群切到静默模式后，本页设置才会生效。</p>
-          <div class="settings silent-card">
-            <fieldset class="field-group settings-block">
-              <legend>失败提醒</legend>
-              <div class="switch-list">
-                <button class="switch" type="button" id="silent-fail-notify" role="switch" aria-checked="false">
-                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">失败时提醒本人</span>
-                  <span class="switch-note">默认关闭，即完全静默；开启后同一天同一种失败只 @ 一次，成功与已领仍不发消息</span>
-                </button>
-              </div>
-              <div class="field" id="silent-notify-kinds">
-                <span>提醒哪些失败</span>
-                <div class="check-list">
-                  <label class="check-item"><input type="checkbox" data-silent-kind="not_logged_in" /><span>今天尚未登录游戏</span></label>
-                  <label class="check-item"><input type="checkbox" data-silent-kind="invalid_credential" /><span>活动凭证已失效</span></label>
-                  <label class="check-item"><input type="checkbox" data-silent-kind="unconfirmed" /><span>领取结果未确认</span></label>
-                  <label class="check-item"><input type="checkbox" data-silent-kind="failed" /><span>活动服务器领取失败</span></label>
-                </div>
-                <small>仅在开关打开时生效。</small>
-              </div>
-            </fieldset>
-
-            <fieldset class="field-group settings-block">
-              <legend>自动领取范围</legend>
-              <div class="switch-list">
-                <button class="switch" type="button" id="auto-team-rewards" role="switch" aria-checked="false">
-                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">小队成行礼与积分档位奖励</span>
-                  <span class="switch-note">在每个领取时刻随每日签到一起领取。成行礼每月 8 日后开放才领；档位礼包只领小队积分已达成的档位</span>
-                </button>
-              </div>
-              <small class="field-note">关闭时只领每日签到积分。开启后会用各队员本人凭证真正提交领取请求。</small>
-            </fieldset>
-          </div>
         </section>
 
         <section class="panel" id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" hidden>
@@ -149,7 +112,7 @@
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
-                <p class="section-note">在每个领取时刻自动尝试领取每日签到积分。提醒模式与静默模式共用这份时刻表。</p>
+                <p class="section-note">在每个领取时刻自动尝试领取每日签到积分（已登记小队同时尝试消费签到积分与小队奖励；未登记小队的凭证所有者按个人路径只领每日签到积分）。</p>
                 <div class="field-row claim-source">
                   <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
                     <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
@@ -265,6 +228,18 @@
             </fieldset>
 
             <fieldset class="field-group settings-block">
+              <legend>自动领取范围</legend>
+              <div class="switch-list">
+                <button class="switch" type="button" id="auto-team-rewards" role="switch" aria-checked="true">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">小队成行礼与积分档位奖励</span>
+                  <span class="switch-note">在每个领取时刻随小队每日签到一起领取。成行礼每月 8 日后开放才领；档位礼包只领小队积分已达成的档位（个人自动领取不涉及此项）</span>
+                </button>
+              </div>
+              <small class="field-note">关闭时只领每日签到积分。开启后会用已登记小队各队员本人凭证真正提交领取请求。</small>
+            </fieldset>
+
+            <fieldset class="field-group settings-block">
               <legend>UI 样式</legend>
               <div class="field-row">
                 <label class="field"><span>群卡片配色</span><select id="card-theme"><option value="light">晴空（浅色）</option><option value="dark">黑曜（深色）</option></select><small>提醒和“超核 状态”卡片的配色。</small></label>
@@ -281,7 +256,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到积分、消费签到积分与超核专属的每日登录礼、累登礼、每日消费礼、累充礼；管理员也可在面板代为完成每日分享后领取每日分享礼。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到积分、消费签到积分与超核专属的每日登录礼、累登礼、每日消费礼、累充礼；管理员也可在面板代为完成每日分享后领取每日分享礼。所属游戏小队未在已绑定群登记时，按个人路径仅自动领取每日签到积分。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>
