@@ -1640,6 +1640,28 @@ def test_panel_team_point_tiers_only_sends_reached_tiers(harness):
     asyncio.run(run())
 
 
+def test_panel_abort_still_reports_skipped_conditional_task(harness):
+    """凭证缺失导致中止时，被跳过的附加任务也要有结果，不能只回报一半。"""
+    async def run():
+        team = await harness.create()
+        # 摘掉 OWNER 的凭证，让 _panel_record 返回 None 走 abort 路径。
+        harness.credentials.delete(OWNER)
+        harness.client.calls.clear()
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "team_gift"],
+            sleep=SleepRecorder(),
+        )
+        by_task = {row["task"]: row["status"] for row in results}
+        # 每日签到因为没凭证而 no_credential；成行礼在 8 日前本就不可领。
+        assert by_task["daily_checkin"] == "no_credential"
+        assert by_task["team_gift"] == "ineligible"
+        assert harness.client.calls == []
+
+    asyncio.run(run())
+
+
 def test_panel_mixed_tasks_reports_skipped_alongside_claimed(harness):
     """混合勾选时，能领的照领，不可领的附加任务也要如实回报。"""
     async def run():
