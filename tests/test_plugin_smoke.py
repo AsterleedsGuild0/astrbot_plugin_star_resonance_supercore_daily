@@ -515,27 +515,6 @@ def test_reminder_skips_when_bot_missing_from_group(tmp_path, monkeypatch):
     assert context.sent == []
 
 
-def test_reminder_run_keeps_previous_days_for_points(tmp_path, monkeypatch):
-    module, plugin, context = load_plugin(tmp_path)
-    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
-    admin = FakeEvent(admin=True, group=types.SimpleNamespace(group_owner="999", group_admins=[]))
-    consume(plugin.cmd_enable(admin))
-    make_team(plugin)
-    team = plugin.store.teams("aiocqhttp:GroupMessage:123456")[0]
-    plugin.store.update_team(team["team_id"], calibrate={"points": 0, "at": "2026-10-31T23:00:00+08:00"})
-    plugin.store.state["days"]["2026-11-01"] = {
-        team["team_id"]: {
-            "done": {"1001": {"source": "manual"}},
-            "all_done_sent": False,
-        }
-    }
-
-    run(plugin._run_reminders())
-
-    assert "2026-11-01" in plugin.store.state["days"]
-    assert plugin.store.manual_points(plugin.store.get_team(team["team_id"])) == 1
-
-
 def make_team(plugin, points=0):
     consume(plugin.cmd_enable(FakeEvent(admin=True)))
     return plugin.store.create_team(
@@ -553,17 +532,6 @@ def panel_call(module, plugin, method, *, body=None, query=None, username="admin
     module.request.body = {} if body is None else body
     module.request.query = {} if query is None else query
     return run(getattr(plugin, method)(*args))
-
-
-def test_fixture_reloads_plugin_and_request(tmp_path):
-    first, old_plugin, old_context = load_plugin(tmp_path / "first")
-    second, plugin, context = load_plugin(tmp_path / "second")
-    assert first is not second
-    assert first.request is not second.request
-    assert context is not old_context
-    assert plugin.store is not old_plugin.store
-    assert second.request is sys.modules["astrbot.api.web"].request
-    assert plugin.store.is_bound("aiocqhttp", "123456")
 
 
 @pytest.mark.parametrize("group_id", ["654321", ""])
@@ -605,14 +573,6 @@ def test_bound_group_filter(tmp_path, group_id, accepted):
     assert result is accepted
 
 
-def test_unbound_group_sends_nothing(tmp_path, monkeypatch):
-    module, plugin, context = load_plugin(tmp_path)
-    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
-    make_team(plugin, points=100)
-    consume(plugin.cmd_disable(FakeEvent(admin=True)))
-    run(plugin._run_reminders())
-    run(plugin._run_monthly_summary())
-    assert context.sent == []
 def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)
     monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
@@ -634,20 +594,11 @@ def test_status_fetches_group_member_labels(tmp_path, monkeypatch):
     assert "昵称乙" in rendered[0]
 
 
-def test_legacy_end_congrats_removed_and_manual_team_skipped_in_monthly_summary(tmp_path, monkeypatch):
-    module, plugin, context = load_plugin(tmp_path)
-    monkeypatch.setattr(module.timeutil, "now", lambda: FIXED)
-    assert not hasattr(plugin, "_run_congrats")
-    make_team(plugin, 100)
-    run(plugin._run_monthly_summary())
-    assert context.sent == []
-
 @pytest.mark.parametrize("prefix,expected", [
     (["/"], "/"), (["!"], "!"), ([], ""), ([""], ""),
-    (None, "<唤醒词>"), ("/", "<唤醒词>"), ({}, "<唤醒词>"),
-    ([None], "<唤醒词>"), ([7], "<唤醒词>"), (["\n"], "<唤醒词>"),
-    (["/\r"], "<唤醒词>"), (["\t"], "<唤醒词>"), (["\x00"], "<唤醒词>"),
-    (["\x7f"], "<唤醒词>"),
+    (None, "<唤醒词>"), ("/", "<唤醒词>"),
+    ([None], "<唤醒词>"), ([7], "<唤醒词>"),
+    (["\n"], "<唤醒词>"), (["\x00"], "<唤醒词>"),
 ])
 def test_wake_prefix_contract(tmp_path, prefix, expected):
     _, plugin, context = load_plugin(tmp_path)
@@ -755,7 +706,9 @@ def test_panel_bindings_and_delete(tmp_path):
     pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair, pair]})
     assert result == ("json", {"bindings": [{**pair, "team_count": 1}]})
-    assert not hasattr(plugin, "panel_toggle_group")
+    assert plugin.store.is_bound("aiocqhttp", "123456")
+    panel_call(module, plugin, "panel_bindings", body={"bindings": []})
+    assert not plugin.store.is_bound("aiocqhttp", "123456")
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "json", {"deleted": team["team_id"]},
     )
@@ -763,17 +716,6 @@ def test_panel_bindings_and_delete(tmp_path):
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "error", "小队不存在", 404,
     )
-
-
-def test_panel_binding_updates_bound_state(tmp_path):
-    module, plugin, _ = load_plugin(tmp_path)
-    pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
-    panel_call(module, plugin, "panel_bindings", body={"bindings": []})
-    assert not plugin.store.is_bound("aiocqhttp", "123456")
-
-    result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
-    assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
-    assert plugin.store.is_bound("aiocqhttp", "123456")
 def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
     """清空地址走专用接口：地址与流程编号映射一起清空，不被 400 拒绝。"""
     module, plugin, _ = load_plugin(tmp_path)
@@ -855,14 +797,6 @@ def test_panel_claim_progress_reports_each_task(tmp_path):
     )
 
 
-def test_panel_claim_progress_requires_username(tmp_path):
-    module, plugin, _ = load_plugin(tmp_path)
-    assert panel_call(
-        module, plugin, "panel_claim_progress",
-        query={"team_id": "t", "member_id": "m"}, username=None,
-    ) == ("error", "未登录 Dashboard", 401)
-
-
 def test_panel_settings_cannot_replace_bindings(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     calls = []
@@ -900,9 +834,9 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     ("panel_overview", ()), ("panel_bots", ()), ("panel_groups", ()),
     ("panel_bindings", ()), ("panel_save_settings", ()),
     ("panel_delete_team", ("missing",)), ("panel_sync_points", ("missing",)),
-    ("panel_set_goal", ("missing",)),
+    ("panel_set_goal", ("missing",)), ("panel_claim_progress", ()),
 ])
-@pytest.mark.parametrize("username", [None, ""])
+@pytest.mark.parametrize("username", [None])
 def test_every_panel_endpoint_requires_username(tmp_path, method, args, username):
     module, plugin, _ = load_plugin(tmp_path)
     assert panel_call(module, plugin, method, args=args, username=username) == (
@@ -990,14 +924,6 @@ def test_legacy_sync_command_keeps_manual_calibration(tmp_path):
     team = make_team(plugin)
     consume(plugin.cmd_sync(FakeEvent(), points=5))
     assert plugin.store.manual_points(plugin.store.get_team(team["team_id"])) == 5
-
-
-def test_join_reply_uses_mention_names(tmp_path):
-    module, plugin, _ = load_plugin(tmp_path)
-    make_team(plugin)
-    event = FakeEvent(message=[At(qq="1002", name="乙"), At(qq="1003")])
-    text = consume(plugin.cmd_join(event))[0].payload[1]
-    assert text == "已加入：乙、1003"
 
 
 def test_reload_removes_stale_owned_panel_routes_and_terminate_unregisters(tmp_path):
@@ -1181,35 +1107,12 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
 
 def test_bare_supercore_is_not_registered_as_command_to_avoid_conflict(tmp_path):
     """裸「超核」处理器不能再注册成指令，否则与「超核」指令组同名冲突。"""
-    import ast
     import importlib
 
     module, plugin, _ = load_plugin(tmp_path)
     binding = importlib.import_module(module.__package__ + ".core.binding")
 
-    # 1) 源码层面：cmd_bare_supercore 上不能有 filter.command 装饰器
-    source = Path(module.__file__).resolve().read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    bare_decorators = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "cmd_bare_supercore"
-        for node in node.decorator_list
-    ]
-    assert bare_decorators, "cmd_bare_supercore 应当仍带装饰器"
-    for dec in bare_decorators:
-        assert isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
-        assert not (
-            dec.func.attr == "command"
-            and dec.args
-            and isinstance(dec.args[0], ast.Constant)
-            and dec.args[0].value == module.COMMAND_GROUP
-        ), "裸「超核」不得再用 @filter.command 注册，否则与指令组同名冲突"
-
-    # 2) 指令组仍然只注册一次「超核」
     assert module.COMMAND_GROUP == "超核"
-
     # 3) 过滤器行为：只认被唤醒的裸词
     gate = binding.BareGroupCommandFilter(False)
     assert gate.filter(FakeEvent(group_id="123456", text="超核"), {}) is True

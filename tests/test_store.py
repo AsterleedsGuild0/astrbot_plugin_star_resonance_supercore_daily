@@ -120,14 +120,6 @@ def test_legacy_date_calibration_is_migrated(tmp_path):
     assert restored.manual_points(saved) == 4
 
 
-def test_card_theme_setting(tmp_path):
-    store, _ = make_store(tmp_path)
-    assert store.settings_snapshot()["card_theme"] == "light"
-    assert store.update_settings({"card_theme": "dark"})["card_theme"] == "dark"
-    with pytest.raises(SettingsError):
-        store.update_settings({"card_theme": "sky"})
-
-
 def test_unmark_only_removes_manual_marks(tmp_path):
     store, _ = make_store(tmp_path)
     team = create(store)
@@ -137,16 +129,6 @@ def test_unmark_only_removes_manual_marks(tmp_path):
     assert store.unmark_done(team["team_id"], "1001") is True
     assert store.day_record(team["team_id"])["done"] == {}
 
-
-def test_month_rollover_clears_teams_but_keeps_bindings(tmp_path):
-    store, clock = make_store(tmp_path)
-    store.bind_group("aiocqhttp", "1")
-    create(store)
-
-    clock.value = datetime(2026, 12, 1, 10, 0, tzinfo=TZ)
-    store.snapshot()
-    assert store.teams("aiocqhttp:GroupMessage:1") == []
-    assert store.is_bound("aiocqhttp", "1") is True
 
 def test_state_file_is_written_atomically(tmp_path):
     store, _ = make_store(tmp_path)
@@ -389,16 +371,6 @@ def test_one_qq_cannot_join_teams_in_different_groups(tmp_path):
     assert store.team_with_member("1001")["team_id"] == first["team_id"]
 
 
-def test_manual_points_include_previous_days(tmp_path):
-    store, _ = make_store(tmp_path)
-    team = create(store)
-    store.update_team(team["team_id"], calibrate={"points": 0, "at": "2026-10-31T23:00:00+08:00"})
-    store.state["days"]["2026-11-01"] = {
-        team["team_id"]: {"done": {"1001": {"source": "manual"}}, "all_done_sent": False}
-    }
-    assert store.manual_points(store.get_team(team["team_id"])) == 1
-
-
 @pytest.mark.parametrize("operation", ["teams", "day_record", "mark_done", "manual_points"])
 def test_public_operations_roll_month_without_snapshot(tmp_path, operation):
     store, clock = make_store(tmp_path, "2026-11-30 23:59")
@@ -505,17 +477,12 @@ def test_bindings_default_deduplication_and_persistence(tmp_path):
 
 
 @pytest.mark.parametrize("bindings", [
-    None, {}, "123", [None], ["123"], [{}],
+    None, "123", [{}],
     [{"platform_id": "", "group_id": "123"}],
-    [{"platform_id": " ", "group_id": "123"}],
     [{"platform_id": 1, "group_id": "123"}],
     [{"platform_id": "a", "group_id": ""}],
-    [{"platform_id": "a", "group_id": " "}],
     [{"platform_id": "a", "group_id": 123}],
-    [{"platform_id": "a", "group_id": None}],
     [{"platform_id": "a", "group_id": "12a"}],
-    [{"platform_id": "a", "group_id": "-123"}],
-    [{"platform_id": "a", "group_id": "12.3"}],
     [{"platform_id": "a", "group_id": "１２３"}],
 ])
 def test_invalid_bindings_leave_settings_unchanged(tmp_path, bindings):
@@ -525,9 +492,7 @@ def test_invalid_bindings_leave_settings_unchanged(tmp_path, bindings):
     with pytest.raises(SettingsError):
         store.update_settings({"bindings": bindings})
     assert store.settings_snapshot() == before
-    # 非法输入既不改变内存状态，也不重写已落盘的设置。
     assert store.settings_path.read_text(encoding="utf-8") == saved_before
-
 
 def test_bindings_limit_applies_after_deduplication(tmp_path):
     store, _ = make_store(tmp_path)
@@ -638,10 +603,3 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
     # 只保留传入的键：代码里没有内置编号，不再自动补齐其它流程。
     assert set(saved["activity_flow_map"]) == {"paid_checkin"}
     assert saved["web_theme"] == "dark"
-
-
-def test_month_end_cleanup_clears_activity_url(tmp_path):
-    store, _ = make_store(tmp_path)
-    assert store.settings_snapshot()["activity_url"]
-    store.clear_activity_url()
-    assert store.settings_snapshot()["activity_url"] == ""

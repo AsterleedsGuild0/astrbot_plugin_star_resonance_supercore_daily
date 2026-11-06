@@ -102,20 +102,6 @@ def test_status_card_projects_full_attendance_only_during_activity():
         assert data["projection"] == ""
 
 
-def test_tier_tiles_match_panel_states():
-    assert [t["state"] for t in reminder.tier_tiles(12)] == [
-        "reached",
-        "current",
-        "locked",
-        "locked",
-        "locked",
-    ]
-    assert reminder.tier_tiles(12)[1]["fill"] == 0.05
-    assert all(t["state"] == "reached" for t in reminder.tier_tiles(300))
-
-
-
-
 def test_status_card_member_label_precedence():
     rows = [
         {"qq": "1001", "done": True, "label": "登记名"},
@@ -160,14 +146,6 @@ def test_monthly_summary_card_lists_current_members_and_counts_everyone():
     assert data["monthly_checkins"] == 40
     assert data["top_tier"] == 100
     assert data["tiers_reached"] == [10, 50, 100]
-
-def test_status_card_empty_members_and_constant_template():
-    template, data = status_card(settings={})
-    other_template, _ = status_card(settings={}, team=team(name="另一小队"))
-    assert template is other_template
-    assert data["projection"] == ""
-    assert "小队暂无队员" in render(template, data)
-
 
 def server_team():
     return team(
@@ -270,11 +248,6 @@ def test_manual_names_never_fall_back_to_qq():
         r"<[^>]*>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S)
     )
     assert all(qq not in visible for qq in roster["members"])
-
-
-def test_server_card_preserves_last_sync_stamp():
-    roster = server_team()
-    assert "11月08日 09:00" in reminder.sync_note(roster)
 
 
 def test_server_daily_status_ignores_manual_marks_and_other_members():

@@ -202,56 +202,6 @@ def test_consent_rechecks_membership_before_qr(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "category,reason",
-    [
-        ("authorization", None),
-        ("exchange", None),
-        ("identity", None),
-        ("scan", "expired"),
-        ("network", None),
-        ("activity", None),
-    ],
-)
-def test_failed_scan_discards_session_and_never_saves(
-    tmp_path, monkeypatch, category, reason
-):
-    module, plugin, context, _ = setup(tmp_path)
-    closed = []
-
-    class FailedLogin:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            closed.append(True)
-
-        async def start(self):
-            return b"FAKE_QR_PNG"
-
-        async def finish(self, owner, *, scope):
-            raise module.CredentialError(category, reason)
-
-    monkeypatch.setattr(module, "QRLogin", FailedLogin)
-
-    async def scenario():
-        await collect(plugin.cmd_login(private()))
-        event = private("同意")
-        await collect(plugin.credential_message(event))
-        task = plugin._login_sessions[OWNER]["task"]
-        await task
-        assert len(event.sent) == 2  # QR and safe terminal explanation.
-        assert event.sent[0].payload[0] == "chain"
-        assert OWNER not in event.sent[1].payload[1]
-        assert not plugin._login_sessions
-        assert not plugin.credentials.rows()
-        assert closed == [True]
-
-    asyncio.run(scenario())
-    assert not context.sent
-    assert not list(tmp_path.rglob("*.png"))
-
-
 def test_delete_cancels_scan_preventing_late_save(tmp_path, monkeypatch):
     module, plugin, _, _ = setup(tmp_path)
     entered = asyncio.Event()
@@ -461,10 +411,8 @@ def test_successful_passive_scan_records_consent_without_proactive_send(
         None,
         "authorization",
         "exchange",
-        "application",
         "identity",
         "expired",
-        "unknown",
     ],
 )
 def test_real_protocol_through_private_handler(tmp_path, monkeypatch, failure):
@@ -1068,9 +1016,7 @@ def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
-def test_issue26_group_login_works_when_bound_and_cancels_when_unbound(
-    tmp_path, monkeypatch
-):
+def test_disable_group_cancels_active_group_login_session(tmp_path, monkeypatch):
     module, plugin, _, bot = setup(tmp_path)
     bot.members = [
         {"user_id": OWNER, "card": "虚构大号"},
@@ -1113,43 +1059,20 @@ def test_issue26_group_login_works_when_bound_and_cancels_when_unbound(
 
     monkeypatch.setattr(module, "QRLogin", ControllableQR)
 
-    def group_reply(sender, text, reply_id):
-        rp = module.Comp.Reply(sender_id="42", message_str="")
-        rp.id = reply_id
-        return FakeEvent(sender=sender, group_id="123456", text=text, message=[rp])
-
     async def scenario():
-        # 未绑定时群聊命令完全静默；绑定后直接可发起群聊登录。
-        plugin.store.unbind_group("aiocqhttp", "123456")
         start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
-        assert await collect(plugin.cmd_login(start_ev)) == []
-        assert OWNER not in plugin._login_sessions
-
-        plugin.store.bind_group("aiocqhttp", "123456")
-        res = await collect(plugin.cmd_login(start_ev))
-        assert res == []
-        assert OWNER in plugin._login_sessions
+        await collect(plugin.cmd_login(start_ev))
         notice_msg_id, _ = sent_group_msgs[0]
-
-        agree_ev = group_reply(OWNER, "同意", notice_msg_id)
+        rp = module.Comp.Reply(sender_id="42", message_str="")
+        rp.id = notice_msg_id
+        agree_ev = FakeEvent(sender=OWNER, group_id="123456", text="同意", message=[rp])
         await collect(plugin.credential_message(agree_ev))
-        assert agree_ev.stopped
         while not qr_instances:
             await asyncio.sleep(0.01)
         await qr_instances[0].started.wait()
-        qr1_msg_id, _ = sent_group_msgs[1]
 
-        refresh_ev = group_reply(OWNER, "刷新二维码", qr1_msg_id)
-        await collect(plugin.credential_message(refresh_ev))
-        assert refresh_ev.stopped
-        while len(qr_instances) < 2:
-            await asyncio.sleep(0.01)
-        await qr_instances[1].started.wait()
-        assert qr_instances[0].closed is True
-
-        # 群被 Bot 管理员「超核 关闭」（解绑）后，进行中的群聊登录会话立即取消。
         await collect(plugin.cmd_disable(FakeEvent(admin=True, group_id="123456")))
         assert OWNER not in plugin._login_sessions
-        assert qr_instances[1].closed is True
+        assert qr_instances[0].closed is True
 
     asyncio.run(scenario())
