@@ -1445,12 +1445,16 @@ class ActivityService:
                 ]
             record = self._panel_record(team, mate.get("uid") or "")
             if record is None:
-                return self._panel_abort(member_id, plan, "no_credential", at)
+                return self._panel_abort(
+                    member_id, plan, "no_credential", at, skipped=skipped
+                )
             try:
                 record, quota = await self._panel_prepare(record, team_id)
             except CredentialError as error:
                 if error.category in {"network", "activity"}:
-                    return self._panel_abort(member_id, plan, "failed", at)
+                    return self._panel_abort(
+                        member_id, plan, "failed", at, skipped=skipped
+                    )
                 raise ActivityError("storage") from None
             except ActivityError as error:
                 if error.code == "storage":
@@ -1462,7 +1466,9 @@ class ActivityService:
                     if error.code == "invalid_credential"
                     else "failed"
                 )
-                return self._panel_abort(member_id, plan, status, at)
+                return self._panel_abort(
+                    member_id, plan, status, at, skipped=skipped
+                )
             results: list[dict[str, object]] = []
             wrote = False
             current_task_waited = False
@@ -1744,13 +1750,23 @@ class ActivityService:
         plan: list[tuple[str, list[int]]],
         status: str,
         at: datetime,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[dict[str, object]]:
         """Report one fixed status for every selected task without any request.
 
         Nothing was sent, so no claim observation is written: the member's stored
         state must keep whatever the last real read produced.
+
+        `skipped` 是本来就没进计划的附加任务（未开放 / 未达档），它们同样要有
+        结果，否则混合勾选时用户只看到一半反馈。
         """
-        return [self._panel_result(member_id, task, status, at) for task, _ in plan]
+        rows = [self._panel_result(member_id, task, status, at) for task, _ in plan]
+        rows.extend(
+            self._panel_result(member_id, task, "ineligible", at)
+            for task in (skipped or [])
+        )
+        return rows
 
     def _panel_persist(
         self,
