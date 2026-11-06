@@ -229,7 +229,7 @@ def test_failed_scan_discards_session_and_never_saves(
         async def start(self):
             return b"FAKE_QR_PNG"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             raise module.CredentialError(category, reason)
 
     monkeypatch.setattr(module, "QRLogin", FailedLogin)
@@ -267,7 +267,7 @@ def test_delete_cancels_scan_preventing_late_save(tmp_path, monkeypatch):
         async def start(self):
             return b"FAKE_QR_PNG"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             entered.set()
             await asyncio.Event().wait()
 
@@ -426,7 +426,7 @@ def test_successful_passive_scan_records_consent_without_proactive_send(
         async def start(self):
             return b"FAKE_QR_PNG"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             return dict(HEADERS), {
                 "verified": True,
                 "team_id": 123,
@@ -661,7 +661,7 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
             self.started.set()
             return f"FAKE_QR_PNG_{self.idx}".encode()
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             await self.gate.wait()
             return {
                 "T-OPENID": "FAKE_OPENID",
@@ -807,7 +807,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
             async def start(self):
                 return b"FAKE_QR_BYTES"
 
-            async def finish(self, owner):
+            async def finish(self, owner, *, scope):
                 if isinstance(metadata_or_exc, Exception):
                     raise metadata_or_exc
                 return {
@@ -1027,7 +1027,7 @@ def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypat
             self.started.set()
             return b"FAKE_PRIVATE_QR"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             await self.gate.wait()
             return {}, {}
 
@@ -1107,7 +1107,7 @@ def test_issue26_group_login_works_when_bound_and_cancels_when_unbound(
             self.started.set()
             return b"FAKE_QR_PNG"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             await self.gate.wait()
             return {}, {}
 

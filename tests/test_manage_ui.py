@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -818,10 +819,50 @@ def test_settings_page_saves_and_parses_with_clear_confirmation():
     assert 'activity_url: "", activity_flow_map: {}' in source
     assert "is-cleared" in source and ".flow-map-item.is-cleared" in style
 
-    # 4) 保存并解析把地址与内置流程编号一起写回。
-    assert "activity_flow_map: BUILTIN_FLOW_MAP" in source
+    # 4) 保存并解析走后端实时解析，页面不保留任何内置编号。
+    assert 'bridge.apiPost("panel/parse-activity"' in source
+    assert "apply: true" in source
+    assert "BUILTIN_FLOW_MAP" not in source
+    assert "BUILTIN_ACTIVITY_URL" not in source
     assert '$("activity-clear").addEventListener("click"' in source
     assert "openConfirm({" in source
+
+    # 5) 解析成功后必须重新拉取并整页渲染，流程编号映射才会立即刷新。
+    #    loadOverview 只更新 state，不重绘；漏掉 renderAll 时界面会停在旧值。
+    parse_block = source.split('$("activity-parse").addEventListener', 1)[1]
+    parse_block = parse_block.split('$("activity-url").addEventListener', 1)[0]
+    assert "await loadOverview();" in parse_block
+    assert "renderAll();" in parse_block
+    assert parse_block.index("await loadOverview();") < parse_block.index("renderAll();")
+    # 旧文案表示解析逻辑尚未接入，出现即说明退回占位实现。
+    assert "解析逻辑预留中" not in parse_block
+    assert "内置流程编号" not in parse_block
+
+
+def test_page_assets_carry_cache_tag_from_packaging():
+    """页面资源引用不带指纹时，换版后浏览器会继续用旧 app.js。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    # 源文件保持干净路径，指纹由打包脚本注入，避免手工维护版本号。
+    assert 'href="./style.css"' in html
+    assert 'src="./app.js"' in html
+
+    sys.path.insert(0, str(root / "scripts"))
+    try:
+        import package_plugin
+    finally:
+        sys.path.pop(0)
+
+    tag = package_plugin._resource_cache_tag()
+    assert len(tag) == 12 and tag.isalnum()
+    patched = package_plugin._patched_file_content(
+        "pages/manage/index.html", "v0.0.0", tag
+    )
+    assert patched is not None
+    assert f'href="./style.css?{tag}"' in patched
+    assert f'src="./app.js?{tag}"' in patched
+    # 其它文件不受影响。
+    assert package_plugin._patched_file_content("main.py", "v0.0.0", tag) is None
 
 
 def test_scan_login_modes_use_switches_on_separate_rows():

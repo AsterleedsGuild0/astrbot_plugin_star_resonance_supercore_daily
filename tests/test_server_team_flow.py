@@ -600,7 +600,7 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
         async def start(self):
             return b"fictional-qr-bytes"
 
-        async def finish(self, owner):
+        async def finish(self, owner, *, scope):
             return {
                 "T-OPENID": "fictional-openid-" + owner,
                 "T-ACCESS-TOKEN": "fictional-token-" + owner,

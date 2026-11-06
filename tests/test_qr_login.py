@@ -262,6 +262,29 @@ class Session:
         self.closed = True
 
 
+# 登录流程需要本期请求作用域（Referer / team_info 编号）。生产环境由
+# 设置解析得到，这里给一份固定值，单元测试不依赖活动页。
+def scope():
+    return {
+        "act_id": 31015,
+        "via_source": "C31015",
+        "referer": (
+            "https://act.supercore.qq.com/supercore/act/"
+            "ab0922188bc984de4a956f78c6bcd7ce4/"
+        ),
+        "origin": "https://act.supercore.qq.com",
+        "allowed": {
+            "team_info": 522109,
+            "team_points": 522121,
+            "quota": 521971,
+            "daily_checkin": 522114,
+        },
+        "allowed_ids": frozenset({522109, 522121, 521971, 522114}),
+        "team_ids": frozenset({522109, 522121}),
+        "exempt_ids": frozenset({522114}),
+    }
+
+
 def run(scenario, monkeypatch):
     scenario.install(monkeypatch)
 
@@ -269,7 +292,7 @@ def run(scenario, monkeypatch):
         async with qr.QRLogin() as login:
             scenario.qr_instance = login
             assert await login.start() == PNG
-            return await login.finish(FAKE_QQ)
+            return await login.finish(FAKE_QQ, scope=scope())
 
     return asyncio.run(main())
 
@@ -965,7 +988,7 @@ def test_cancellation_discards_login_material(monkeypatch):
         login = qr.QRLogin()
         await login.start()
         with pytest.raises(asyncio.CancelledError):
-            await login.finish(FAKE_QQ)
+            await login.finish(FAKE_QQ, scope=scope())
         assert login._closed
         assert login._config == {}
         assert login._state == ""

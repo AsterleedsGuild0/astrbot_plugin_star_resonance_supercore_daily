@@ -28,6 +28,57 @@ HEADERS = {
     "T-ACCOUNT-TYPE": "qc",
 }
 CONSENT_AT = "2026-11-03T00:00:00+00:00"
+
+
+# 请求作用域在生产环境由设置解析得到，这里给一份固定值：
+# 团队级流程不带角色，每日签到积分不带 via_source。
+def scope(flows=None):
+    allowed = dict(FLOWS if flows is None else flows)
+    return {
+        "act_id": 31015,
+        "via_source": "C31015",
+        "referer": (
+            "https://act.supercore.qq.com/supercore/act/"
+            "ab0922188bc984de4a956f78c6bcd7ce4/"
+        ),
+        "origin": "https://act.supercore.qq.com",
+        "allowed": allowed,
+        "allowed_ids": frozenset(allowed.values()),
+        "team_ids": frozenset(
+            allowed[key] for key in ("team_info", "team_points") if key in allowed
+        ),
+        "exempt_ids": frozenset(
+            allowed[key] for key in ("daily_checkin",) if key in allowed
+        ),
+    }
+
+
+FLOWS = {
+    "quota": 521971,
+    "team_info": 522109,
+    "team_points": 522121,
+    "daily_checkin": 522114,
+    "paid_checkin": 522115,
+    "share_daily_task": 521989,
+    "claim_daily_task": 521972,
+    "daily_login_reward": 521975,
+    "login_streak_7": 521976,
+    "login_streak_15": 521979,
+    "login_streak_28": 521980,
+    "daily_spend_reward": 521973,
+    "team_gift": 522113,
+    "team_points_10": 522116,
+    "team_points_50": 522117,
+    "team_points_100": 522118,
+    "team_points_200": 522119,
+    "team_points_300": 522120,
+    "spend_198": 521990,
+    "spend_328": 521991,
+    "spend_648": 521974,
+    "spend_1280": 521981,
+    "spend_1980": 521982,
+    "spend_3280": 521983,
+}
 ROLE = {
     "partition_name": "RmljdGlvbmFsQXJlYQ==",
     "partition_id": 1001,
@@ -125,7 +176,9 @@ class Client:
 def verify(payload, *, headers=None, owner=OWNER, scanned=None, status=200):
     client = Client(payload, status)
     result = asyncio.run(
-        verify_owner(headers or HEADERS, owner, scanned_qq=scanned, client=client)
+        verify_owner(
+            headers or HEADERS, owner, scanned_qq=scanned, client=client, scope=scope()
+        )
     )
     return result, client
 
@@ -431,7 +484,9 @@ def test_management_wx_only_unchecked_and_qr_rejects():
 def test_scanned_owner_mismatch_fails_before_request():
     client = Client(team_payload())
     with pytest.raises(CredentialError) as error:
-        asyncio.run(verify_owner(HEADERS, OWNER, scanned_qq=OTHER, client=client))
+        asyncio.run(
+            verify_owner(HEADERS, OWNER, scanned_qq=OTHER, client=client, scope=scope())
+        )
     assert error.value.category == "identity"
     assert error.value.reason == "mismatch"
     assert client.calls == []
@@ -615,10 +670,12 @@ def test_legacy_record_without_role_migrates_and_refreshes_same_token(tmp_path):
 def test_shared_activity_request_rejects_any_mutating_flow_before_http():
     from core.credentials import request_activity
 
+    # 白名单来自本期解析结果；不在名单里的编号一律在发请求前拒绝。
+    read_only = scope({"quota": 521971, "team_info": 522109})
     for flow in (522113, 522115, 522116, 522106, 522108, 522112, 521972):
         client = Client({})
         with pytest.raises(CredentialError):
-            asyncio.run(request_activity(HEADERS, flow, client=client))
+            asyncio.run(request_activity(HEADERS, flow, client=client, scope=read_only))
         assert client.calls == []
 
 
@@ -655,7 +712,7 @@ def test_personal_requests_use_full_role_and_profile(flow):
 
     client = Client({"ret": 0, "data": {"ret": 0}})
     asyncio.run(request_activity(
-        HEADERS, flow, client=client, role=ROLE,
+        HEADERS, flow, client=client, role=ROLE, scope=scope(),
         nickname="虚构昵称", avatar="https://example.invalid/avatar.jpg",
     ))
     body = client.calls[0][1]["json"]
@@ -677,7 +734,7 @@ def test_team_requests_keep_empty_role_and_attach():
 
     for flow in (522109, 522121):
         client = Client({"ret": 0, "data": {"ret": 0}})
-        asyncio.run(request_activity(HEADERS, flow, client=client))
+        asyncio.run(request_activity(HEADERS, flow, client=client, scope=scope()))
         body = client.calls[0][1]["json"]
         data = json.loads(body["data"])
         assert body["role"] == {}
@@ -691,6 +748,6 @@ def test_personal_flow_without_role_fails_before_http():
     for flow in (521971, 522114):
         client = Client({})
         with pytest.raises(CredentialError) as error:
-            asyncio.run(request_activity(HEADERS, flow, client=client))
+            asyncio.run(request_activity(HEADERS, flow, client=client, scope=scope()))
         assert error.value.reason == "missing_role"
         assert client.calls == []

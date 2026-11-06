@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pytest
 
+from conftest import apply_test_activity
 from core.activity import ActivityError, ActivityService
 from core.claims import claim_outcome
 from core.credentials import CredentialError, CredentialStore
@@ -179,6 +180,8 @@ class Harness:
     def __init__(self, path, day=3):
         self.clock = Clock(day)
         self.store = Store(path, clock=self.clock)
+        # 生产默认是「未配置」：这里显式写入一期编号，用例才有多数请求逻辑可测。
+        apply_test_activity(self.store)
         self.credentials = CredentialStore(path)
         self.client = Client()
         self.service = ActivityService(
@@ -1801,7 +1804,8 @@ def test_panel_tasks_record_claim_results_for_the_member(harness):
     ],
 )
 def test_claim_outcome_classifies_real_sample_shapes(flow_id, payload, expected):
-    assert claim_outcome(payload, flow_id=flow_id) == expected
+    # 日报到编号由本期解析给出，这里按同一期的编号传入。
+    assert claim_outcome(payload, flow_id=flow_id, daily_flow_id=522114) == expected
 
 
 def test_reward_flows_use_claim_outcome_without_echoing_server_msg(harness):

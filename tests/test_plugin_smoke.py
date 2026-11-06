@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from conftest import TEST_FLOW_MAP, apply_test_activity
+
 TZ = ZoneInfo("Asia/Shanghai")
 FIXED = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
 
@@ -316,6 +318,8 @@ def load_plugin(tmp_path: Path):
     binding_module = import_module(f"{plugin_root.name}.core.binding")
     plugin.store = store_module.Store(tmp_path / "data", clock=lambda: FIXED)
     plugin.store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]})
+    # 生产默认是「未配置」：这里显式写入一期编号，指令与登录流程才有多数请求可测。
+    apply_test_activity(plugin.store)
     binding_module.store = plugin.store
     plugin.activity = module.ActivityService(
         plugin.store, plugin.credentials, clock=lambda: FIXED
@@ -1196,7 +1200,7 @@ def test_bare_supercore_is_not_registered_as_command_to_avoid_conflict(tmp_path)
     ) is False
 
 
-def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path):
+def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path, monkeypatch):
     module, plugin, _ = load_plugin(tmp_path)
     make_team(plugin)
     url = "https://act.supercore.qq.com/supercore/act/newcycle/index.html"
@@ -1212,19 +1216,49 @@ def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path):
     admin_group = FakeEvent(sender="1001", admin=False, group=group, text=f"超核 设置链接 {url}")
     assert "需要 Bot 管理员" in consume(plugin.cmd_set_activity_url(admin_group, url))[0].payload[1]
 
-    # 3) Bot 管理员可设置，且立即生效
-    bot_admin = FakeEvent(sender="1001", admin=True, text=f"超核 设置链接 {url}")
-    result = consume(plugin.cmd_set_activity_url(bot_admin, url))[0].payload[1]
-    assert url in result
-    assert plugin.store.settings_snapshot()["activity_url"] == url
+    # 3) 解析失败时不写入：活动地址与编号都保持原样，并给出原因。
+    async def failing_parse(target):
+        raise module.ActivityParseError("静态资源返回 HTTP 404")
 
-    # 4) 空参数给出用法提示，不写入
+    monkeypatch.setattr(module, "parse_activity_page", failing_parse)
+    bot_admin = FakeEvent(sender="1001", admin=True, text=f"超核 设置链接 {url}")
+    failed = consume(plugin.cmd_set_activity_url(bot_admin, url))[0].payload[1]
+    assert "解析失败" in failed and "HTTP 404" in failed
+    assert plugin.store.settings_snapshot()["activity_url"] == before
+
+    # 4) 解析成功才写入，且回复里带 actId 与流程条数。
+    async def ok_parse(target):
+        return {
+            "activity_url": target,
+            "act_id": 31015,
+            "activity_name": "虚构活动",
+            "uo_id": "",
+            "page_id": "P",
+            "via_source": "C31015",
+            "api_host": "",
+            "route": "/amp2.WPESrv/WPEIndex",
+            "route_verified": True,
+            "activity_start": "2026-11-01 00:00",
+            "activity_end": "2026-11-30 23:59",
+            "flows": dict(TEST_FLOW_MAP),
+            "tier_amounts": [198, 328, 648, 1280, 1980, 3280],
+        }
+
+    monkeypatch.setattr(module, "parse_activity_page", ok_parse)
+    result = consume(plugin.cmd_set_activity_url(bot_admin, url))[0].payload[1]
+    assert url in result and "31015" in result
+    saved = plugin.store.settings_snapshot()
+    assert saved["activity_url"] == url
+    assert saved["act_id"] == 31015
+    assert saved["activity_flow_map"]["quota"] == TEST_FLOW_MAP["quota"]
+
+    # 5) 空参数给出用法提示，不写入
     plugin.store.clear_activity_url()
     usage = consume(plugin.cmd_set_activity_url(FakeEvent(admin=True), ""))[0].payload[1]
     assert "用法" in usage
     assert plugin.store.settings_snapshot()["activity_url"] == ""
 
-    # 5) 非法 URL 返回明确错误且不写入
+    # 6) 非法 URL 在解析前就被拒，不写入
     for bad in (
         "https://act.supercore.qq.com/index.html?team_inv_code=abc",
         "https://act.supercore.qq.com/index.html#frag",
@@ -1237,7 +1271,7 @@ def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path):
         assert plugin.store.settings_snapshot()["activity_url"] == ""
 
 
-def test_set_activity_url_command_works_in_private_and_unbound_group(tmp_path):
+def test_set_activity_url_command_works_in_private_and_unbound_group(tmp_path, monkeypatch):
     import importlib
 
     module, plugin, _ = load_plugin(tmp_path)
@@ -1259,6 +1293,24 @@ def test_set_activity_url_command_works_in_private_and_unbound_group(tmp_path):
     assert plugin.store.settings_snapshot()["activity_url"] == ""
 
     # 私聊：Bot 管理员可设置
+    async def ok_parse(target):
+        return {
+            "activity_url": target,
+            "act_id": 31015,
+            "activity_name": "虚构活动",
+            "uo_id": "",
+            "page_id": "P",
+            "via_source": "C31015",
+            "api_host": "",
+            "route": "/amp2.WPESrv/WPEIndex",
+            "route_verified": True,
+            "activity_start": "2026-11-01 00:00",
+            "activity_end": "2026-11-30 23:59",
+            "flows": dict(TEST_FLOW_MAP),
+            "tier_amounts": [198, 328, 648, 1280, 1980, 3280],
+        }
+
+    monkeypatch.setattr(module, "parse_activity_page", ok_parse)
     admin_priv = FakeEvent(group_id="", admin=True, text=f"超核 设置链接 {url}")
     admin_priv.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
     consume(plugin.cmd_set_activity_url(admin_priv, url))

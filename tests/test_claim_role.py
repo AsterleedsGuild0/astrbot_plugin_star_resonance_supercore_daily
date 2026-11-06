@@ -6,14 +6,14 @@ import copy
 import pytest
 
 from core.credentials import CredentialError, resolve_claim_role
-from test_credentials import HEADERS, ROLE, Client
+from test_credentials import HEADERS, ROLE, Client, scope
 
 
 def test_resolve_claim_role_uses_canonical_app_id_without_mutating_team_role():
     candidate = {**ROLE, "game_app_id": "1488"}
     before = copy.deepcopy(candidate)
     client = Client({"ret": 0, "roles": [ROLE]})
-    result = asyncio.run(resolve_claim_role(HEADERS, candidate, client=client))
+    result = asyncio.run(resolve_claim_role(HEADERS, candidate, client=client, scope=scope()))
     assert result == ROLE
     assert candidate == before
     url, request = client.calls[0]
@@ -30,7 +30,7 @@ def test_resolve_claim_role_uses_canonical_app_id_without_mutating_team_role():
 def test_resolve_claim_role_never_switches_identity(changes):
     client = Client({"ret": 0, "roles": [{**ROLE, **changes}]})
     with pytest.raises(CredentialError) as error:
-        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=client))
+        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=client, scope=scope()))
     assert error.value.reason == "missing_role"
 
 
@@ -43,16 +43,16 @@ def test_resolve_claim_role_never_switches_identity(changes):
 ])
 def test_resolve_claim_role_rejects_missing_ambiguous_and_failed_reads(payload):
     with pytest.raises(CredentialError):
-        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client(payload)))
+        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client(payload), scope=scope()))
 
 
 def test_resolve_claim_role_reports_expired_credentials():
     with pytest.raises(CredentialError) as error:
-        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client({"ret": 7001})))
+        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client({"ret": 7001}), scope=scope()))
     assert error.value.reason == "invalid_credential"
 
 
 def test_resolve_claim_role_reports_http_failure_without_remote_text():
     with pytest.raises(CredentialError) as error:
-        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client({}, status=503)))
+        asyncio.run(resolve_claim_role(HEADERS, ROLE, client=Client({}, status=503), scope=scope()))
     assert error.value.category == "network"

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from conftest import apply_test_activity
 from core.store import MAX_BINDINGS, MAX_TEAM_MEMBERS, SettingsError, Store, TeamError
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -20,7 +21,10 @@ class Clock:
 
 def make_store(tmp_path: Path, text: str = "2026-11-02 10:00") -> tuple[Store, Clock]:
     clock = Clock(text)
-    return Store(tmp_path, clock=clock), clock
+    store = Store(tmp_path, clock=clock)
+    # 生产默认是「未配置」：这里显式写入一期编号，用例才有多数请求逻辑可测。
+    apply_test_activity(store)
+    return store, clock
 
 
 def create(store: Store) -> dict:
@@ -159,8 +163,10 @@ def test_settings_validation(tmp_path):
         store.update_settings({"reminder_times": ["10:00", "99:99"]})
     with pytest.raises(SettingsError):
         store.update_settings({"activity_start": "2026-11-30 00:00", "activity_end": "2026-11-01 00:00"})
+    # 0 表示未配置（新装或清空地址后的状态），是合法值；负数仍然非法。
+    assert store.update_settings({"act_id": 0})["act_id"] == 0
     with pytest.raises(SettingsError):
-        store.update_settings({"act_id": 0})
+        store.update_settings({"act_id": -1})
 
     before = store.settings_snapshot()
     assert "claim_times" not in before
@@ -354,10 +360,12 @@ def test_bindings_default_deduplication_and_persistence(tmp_path):
 def test_invalid_bindings_leave_settings_unchanged(tmp_path, bindings):
     store, _ = make_store(tmp_path)
     before = store.settings_snapshot()
+    saved_before = store.settings_path.read_text(encoding="utf-8")
     with pytest.raises(SettingsError):
         store.update_settings({"bindings": bindings})
     assert store.settings_snapshot() == before
-    assert not store.settings_path.exists()
+    # 非法输入既不改变内存状态，也不重写已落盘的设置。
+    assert store.settings_path.read_text(encoding="utf-8") == saved_before
 
 
 def test_bindings_limit_applies_after_deduplication(tmp_path):
@@ -463,7 +471,8 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
     assert saved["monthly_summary_time"] == "09:05"
     assert saved["daily_task_time"] == "18:30"
     assert saved["activity_flow_map"]["paid_checkin"] == 522115
-    assert saved["activity_flow_map"]["share_daily_task"] == 521989
+    # 只保留传入的键：代码里没有内置编号，不再自动补齐其它流程。
+    assert set(saved["activity_flow_map"]) == {"paid_checkin"}
     assert saved["web_theme"] == "dark"
 
 

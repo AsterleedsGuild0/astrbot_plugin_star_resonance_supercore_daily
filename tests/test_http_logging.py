@@ -7,7 +7,12 @@ import logging
 import aiohttp
 
 from core import avatars, qr_login as qr
-from core.credentials import CredentialStore, request_activity, resolve_claim_role
+from core.credentials import (
+    CredentialStore,
+    activity_scope,
+    request_activity,
+    resolve_claim_role,
+)
 from core.http_logging import log_request, log_response, request_url, sanitize
 from core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from tests.test_activity import (
@@ -130,6 +135,17 @@ def test_issue29_review_receipt_samples_redact_all_secrets_and_keep_non_sensitiv
     synth_code = "SYNTH_AUTH_CODE_777"
 
     store = CredentialStore(tmp_path)
+    # 请求作用域在生产由设置解析得到；这里用测试期编号构造一份。
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    from core.store import Store
+    from conftest import apply_test_activity
+
+    _FIXED_NOW = _dt(2026, 11, 2, 10, 0, tzinfo=_ZoneInfo("Asia/Shanghai"))
+    scope_store = Store(tmp_path / "scope-data", clock=lambda: _FIXED_NOW)
+    apply_test_activity(scope_store)
+    scope = activity_scope(scope_store.settings_snapshot())
     store.save(
         "100001",
         {
@@ -217,13 +233,18 @@ def test_issue29_review_receipt_samples_redact_all_secrets_and_keep_non_sensitiv
         client = MockActivityClient()
         record = store.usable("100001")
         assert record is not None
-        asyncio.run(request_activity(record["headers"], 522109, client=client))
+        asyncio.run(
+            request_activity(
+                record["headers"], 522109, client=client, scope=scope
+            )
+        )
         asyncio.run(
             request_activity(
                 record["headers"],
                 522114,
                 client=client,
                 role=record["role"],
+                scope=scope,
                 nickname="测试队员",
                 avatar="https://thirdqq.qlogo.cn/g?b=oidb&k=SYNTH_K_TOKEN&s=100",
             )
@@ -281,7 +302,7 @@ def test_issue29_review_receipt_samples_redact_all_secrets_and_keep_non_sensitiv
         async def run_qr():
             async with qr.QRLogin() as login:
                 await login.start()
-                return await login.finish("100001")
+                return await login.finish("100001", scope=scope)
 
         asyncio.run(run_qr())
 
