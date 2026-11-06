@@ -664,8 +664,10 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert kind == "json"
     assert set(data) == {
         "version", "now", "activity", "schedule", "settings", "bindings", "teams",
-        "claim_tasks",
+        "silent_claims", "claim_tasks",
     }
+    # 静默群当天还没有领取记录时返回空映射，前端据此显示“今日未尝试”。
+    assert data["silent_claims"] == {}
     # 面板任务清单与定时任务共用同一份映射；默认只勾每日签到。
     assert [task["id"] for task in data["claim_tasks"]][0] == "daily_checkin"
     assert [task["id"] for task in data["claim_tasks"] if task["default"]] == ["daily_checkin"]
@@ -687,7 +689,8 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
         "platform_id": "aiocqhttp", "group_id": "123456", "team_count": 1,
-        "group_name": "测试群",
+        "group_name": "测试群", "mode": "reminder",
+        "silent_notify": {"enabled": False, "kinds": []},
     }]
     row = data["teams"][0]
     assert row["group_name"] == "测试群"
@@ -748,7 +751,13 @@ def test_panel_bindings_and_delete(tmp_path):
     team = make_team(plugin)
     pair = {"platform_id": "aiocqhttp", "group_id": "123456"}
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair, pair]})
-    assert result == ("json", {"bindings": [{**pair, "team_count": 1}]})
+    assert result == (
+        "json",
+        {"bindings": [{
+            **pair, "team_count": 1, "mode": "reminder",
+            "silent_notify": {"enabled": False, "kinds": []},
+        }]},
+    )
     assert not hasattr(plugin, "panel_toggle_group")
     assert panel_call(module, plugin, "panel_delete_team", args=(team["team_id"],)) == (
         "json", {"deleted": team["team_id"]},
@@ -766,7 +775,13 @@ def test_panel_binding_updates_bound_state(tmp_path):
     assert not plugin.store.is_bound("aiocqhttp", "123456")
 
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
-    assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
+    assert result == (
+        "json",
+        {"bindings": [{
+            **pair, "team_count": 0, "mode": "reminder",
+            "silent_notify": {"enabled": False, "kinds": []},
+        }]},
+    )
     assert plugin.store.is_bound("aiocqhttp", "123456")
 def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
     """清空地址走专用接口：地址与流程编号映射一起清空，不被 400 拒绝。"""
@@ -881,7 +896,9 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     })
     assert result[0] == "json"
     assert plugin.store.settings_snapshot()["reminder_times"] == ["12:30"]
-    assert "claim_times" not in plugin.store.settings_snapshot()
+    # derive 模式下不接受自定义领取时刻，仍按提醒时刻推算。
+    assert plugin.store.settings_snapshot()["claim_times"] == []
+    assert plugin.store.settings_snapshot()["claim_time_source"] == "derive"
     assert plugin._claim_times() == ["12:20"]
     assert plugin.store.is_bound("aiocqhttp", "123456")
     assert calls == [("reminder, daily_claim, congrats", "stop"),

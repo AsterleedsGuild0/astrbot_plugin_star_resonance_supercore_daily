@@ -14,13 +14,114 @@ import pytest
     reason="Node.js is needed to exercise the shipped static UI",
 )
 def test_reminder_time_controls_derive_claim_without_separate_claim_inputs():
+    """默认按提醒时刻推算领取时刻；自定义列表只在切到 custom 时出现。"""
     html = (Path(__file__).resolve().parents[1] / "pages/manage/index.html").read_text(encoding="utf-8")
     source = (Path(__file__).resolve().parents[1] / "pages/manage/app.js").read_text(encoding="utf-8")
-    for element in ("claim-time-list", "claim-time-input", "claim-time-add"):
-        assert f'id="{element}"' not in html
-    assert "claim_times" not in source
+    style = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 领取时刻来源是下拉，默认 derive；两种来源共用同一块时刻区域。
+    assert 'id="claim-time-source"' in html
+    assert '<option value="derive">' in html and '<option value="custom">' in html
+    assert 'id="claim-time-list"' in html
+    assert 'id="claim-custom-block"' not in html
+    # 新增行与来源下拉并排，不单独占一行，切换来源时卡片高度不变。
+    assert 'id="claim-custom-add"' in html
+    assert 'id="claim-time-input"' in html and 'id="claim-time-add"' in html
+
+    # 2) 前端只允许晚于 00:10 的自定义时刻，且写入的是 claim_times。
     assert 'value <= "00:10"' in source
+    assert 'patchSchedule("claim_times"' in source
     assert 'id="time-list"' in html and 'patchSchedule("reminder_times", state.times)' in source
+
+    # 3) derive 时提前分钟数照旧生效，两条来源互斥。
+    assert 'id="claim-before-minutes"' in html
+    assert 'claim_time_source' in source
+
+    # 4) 来源下拉与输入行同属 .claim-source，两列等宽并排铺满卡片宽度，
+    #    中间间距正好落在卡片中线上。下拉沿用项目统一的 custom-select。
+    row = html.split('class="field-row claim-source"', 1)[1].split("</fieldset>", 1)[0]
+    assert 'id="claim-time-source"' in row and 'id="claim-before-minutes"' in row
+    assert 'id="claim-custom-add"' in row and 'id="claim-time-add"' in row
+    assert 'enhanceSelect($("claim-time-source"))' in source
+    # 两列等宽；输入框在列内吃掉剩余宽度，按钮贴列右侧。
+    claim_source = style.split(".claim-source {", 1)[1].split("}", 1)[0]
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in claim_source
+    inline_field = style.split(".inline-field > .field {", 1)[1].split("}", 1)[0]
+    assert "flex: 1" in inline_field and "min-width: 0" in inline_field
+    # 极窄屏退回单列，避免输入框被挤到不可用。
+    narrow = style.split(".claim-source {", 2)[2].split("}", 1)[0]
+    assert "minmax(0, 1fr)" in narrow
+    # 数字输入框必须铺满列内剩余宽度，不能再被固定像素宽度卡住。
+    assert "width: 160px" not in style
+    assert ".schedule-card .inline-field input[type=\"number\"]" in style
+
+    # 5) 两种来源渲染到同一个列表，卡片高度因此完全一致。
+    assert 'class="claim-times"' in html
+    assert 'function claimPreviewTimes()' in source
+    assert 'function renderClaimTimes()' in source
+    assert 'renderClaimTimes();' in source.split("function updateClaimPreview()", 1)[1].split("}", 1)[0]
+
+
+def test_new_selects_use_project_custom_select():
+    """新增的群模式与凭证归属群下拉必须走 enhanceSelect，不能留原生外观。"""
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+    style = (root / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 两张表都是整段重绘，重绘后要重新包装下拉。
+    assert 'container.querySelectorAll?.("select.mode-select").forEach(enhanceSelect)' in source
+    assert 'list.querySelectorAll?.("select[data-credential-origin]").forEach(enhanceSelect)' in source
+    # 2) 表格内的 custom-select 有收窄宽度，避免撑开列。
+    assert ".bindings .custom-select" in style
+    assert "min-width: 132px" in style
+
+
+def test_dropdowns_are_not_clipped_by_card():
+    """带下拉浮层的卡片不能裁切，否则展开列表被卡片圆角截断。"""
+    style = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    schedule = style.split(".schedule-card {", 1)[1].split("}", 1)[0]
+    assert "overflow: visible" in schedule
+
+    # 绑定表里的群模式下拉同样会向下展开。
+    visible_group = style.split("/* 绑定表内的群模式下拉", 1)[1].split("}", 1)[0]
+    assert ".bindings" in visible_group and "overflow: visible" in visible_group
+
+
+def test_silent_settings_live_on_bindings_page():
+    """静默设置跟着绑定的群走，放在绑定页已绑定群表格下方，用复选框而不是 multiple select。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+    style = (root / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 整块设置属于绑定页，并且排在已绑定群表格之后。
+    bindings = html.split('id="panel-bindings"', 1)[1].split("</section>", 1)[0]
+    assert 'id="binding-table"' in bindings
+    assert 'id="silent-fail-notify"' in bindings
+    assert bindings.index('id="binding-table"') < bindings.index('id="silent-fail-notify"')
+    # 定时页不再有静默设置的控件。
+    schedule = html.split('id="panel-schedule"', 1)[1].split("</section>", 1)[0]
+    assert 'id="silent-fail-notify"' not in schedule
+    assert "data-silent-kind" not in schedule
+
+    card = bindings.split("静默模式", 1)[1]
+    # 2) 不再有原生多选下拉，改用复选框列表。
+    assert "<select" not in card and "multiple" not in card
+    for kind in ("not_logged_in", "invalid_credential", "unconfirmed", "failed"):
+        assert f'data-silent-kind="{kind}"' in card
+    assert 'class="check-list"' in card and 'class="check-item"' in card
+
+    # 3) 说明文字提醒要先把群切到静默模式，并复用设置页的卡片样式。
+    assert "切到静默模式" in bindings
+    assert 'class="settings silent-card"' in bindings
+    assert "<fieldset class=\"settings" not in bindings
+    assert ".silent-card" in style
+
+    # 4) 勾选状态按 data-silent-kind 读写，没有静默群时整块置灰。
+    assert 'document.querySelectorAll("input[data-silent-kind]")' in source
+    assert 'box.dataset.silentKind' in source
+    assert 'kinds.classList.toggle("is-disabled"' in source
 
 def test_server_member_and_mapping_rendering():
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
@@ -935,9 +1036,12 @@ def test_schedule_page_exposes_month_end_reset_and_link_check_times():
     assert 'id="link-check-list"' in html and 'class="time-list"' in html
     assert 'id="link-check-add"' in html and 'class="time-add"' in html
     assert 'class="schedule-index">04</span>活动地址巡检' in html
-    # 新卡片占用 04，后续卡片顺延，不能有重号
+    # 静默设置已移到绑定页，定时页只剩 9 张卡片，序号必须连续且不含 04b
     assert 'class="schedule-index">05</span>每日任务分享领取' in html
     assert 'class="schedule-index">09</span>消费累充礼' in html
+    indexes = re.findall(r'class="schedule-index">([^<]+)</span>', html)
+    assert indexes == [f"{n:02d}" for n in range(1, 10)]
+    assert "04b" not in html
 
     # 4) 两个新时间都注册了同一个时间选择器，而不是浏览器原生控件
     assert 'createTimePicker($("link-check-input")' in source
@@ -972,11 +1076,11 @@ def test_schedule_and_settings_pages_save_realtime():
     # 2) 提前尝试分钟数保留独立保存按钮，且紧跟在输入框右侧。
     assert 'id="claim-before-save"' in html
     assert 'class="inline-field"' in html
-    inline = html.split('class="inline-field"', 1)[1].split("</div>", 1)[0]
+    inline = html.split('id="claim-before-row"', 1)[1].split("</div>", 1)[0]
     assert 'id="claim-before-minutes"' in inline
     assert 'id="claim-before-save"' in inline
     assert inline.index('id="claim-before-minutes"') < inline.index('id="claim-before-save"')
-    assert "本项需点“保存”生效" in html
+    assert "点「保存」生效" in html
     # 保存按钮之外不再提示“其余设置立即生效”，避免同一卡片出现两套说明。
     assert "其余定时设置" not in html
 
@@ -1110,7 +1214,9 @@ def test_scan_login_modes_use_switches_on_separate_rows():
     assert 'class="switch-list"' in html
     assert 'id="private-login-enabled" role="switch"' in html
     assert 'id="group-login-enabled" role="switch"' in html
-    assert 'id="private-login-enabled"' in html and 'type="checkbox"' not in html.split('class="switch-list"', 1)[1].split("</fieldset>", 1)[0]
+    login_block = html.split("扫码登录模式", 1)[1].split("</fieldset>", 1)[0]
+    assert 'id="private-login-enabled"' in login_block
+    assert 'type="checkbox"' not in login_block
     assert ".switch-list" in style and "grid" in style
     assert "私聊扫码" in html and "群聊扫码" in html
 

@@ -169,7 +169,9 @@ def test_settings_validation(tmp_path):
         store.update_settings({"act_id": -1})
 
     before = store.settings_snapshot()
-    assert "claim_times" not in before
+    # derive 模式下 claim_times 是派生值，默认为空；custom 模式才由用户填写。
+    assert before["claim_time_source"] == "derive"
+    assert before["claim_times"] == []
     for bad_time in ("00:00", "00:10"):
         with pytest.raises(SettingsError):
             store.update_settings({"reminder_times": [bad_time]})
@@ -182,7 +184,8 @@ def test_settings_validation(tmp_path):
          "activity_url": "https://example.com/a"}
     )
     assert saved["reminder_times"] == ["00:11", "09:30", "21:15"]
-    assert "claim_times" not in saved
+    # derive 模式不认自定义领取时刻，仍按提醒时刻推算。
+    assert saved["claim_time_source"] == "derive"
     assert store.settings_snapshot()["activity_url"] == "https://example.com/a"
 
     store.settings_path.write_text(
@@ -194,7 +197,78 @@ def test_settings_validation(tmp_path):
     )
     reloaded, _ = make_store(tmp_path)
     assert reloaded.settings_snapshot()["reminder_times"] == ["10:00"]
-    assert "claim_times" not in reloaded.settings_snapshot()
+    # derive 模式下旧版残留的 claim_times 仍被丢弃，不会污染推算结果。
+    assert reloaded.settings_snapshot()["claim_times"] == []
+
+
+def test_custom_claim_times_are_independent_and_survive_reload(tmp_path):
+    store, _ = make_store(tmp_path)
+    saved = store.update_settings(
+        {"claim_time_source": "custom", "claim_times": ["20:50", "09:50"]}
+    )
+    assert saved["claim_time_source"] == "custom"
+    assert saved["claim_times"] == ["09:50", "20:50"]
+    reloaded, _ = make_store(tmp_path)
+    assert reloaded.settings_snapshot()["claim_time_source"] == "custom"
+    assert reloaded.settings_snapshot()["claim_times"] == ["09:50", "20:50"]
+
+    for bad in (["00:10"], ["00:00"], ["25:00"], ["12:60"]):
+        with pytest.raises(SettingsError):
+            store.update_settings({"claim_time_source": "custom", "claim_times": bad})
+    # 与提醒时刻同规则：重复项被拒绝，而不是悄悄去重。
+    with pytest.raises(SettingsError):
+        store.update_settings({"claim_times": ["09:50", "09:50"]})
+    with pytest.raises(SettingsError):
+        store.update_settings({"claim_time_source": "other"})
+    # 留空表示关闭自动领取，是合法值。
+    assert store.update_settings({"claim_times": []})["claim_times"] == []
+
+
+def test_group_mode_switch_and_defaults(tmp_path):
+    store, _ = make_store(tmp_path)
+    store.bind_group("aiocqhttp", "1")
+    store.bind_group("aiocqhttp", "2")
+    # 老配置默认 reminder，行为不变。
+    assert store.group_mode("aiocqhttp", "1") == "reminder"
+    assert store.is_silent("aiocqhttp", "1") is False
+    assert store.set_group_mode("aiocqhttp", "2", "silent") is True
+    assert store.is_silent("aiocqhttp", "2") is True
+    assert [item["group_id"] for item in store.silent_bindings()] == ["2"]
+    # 未绑定的群不能设模式，也不会被当成静默群。
+    assert store.set_group_mode("aiocqhttp", "9", "silent") is False
+    assert store.is_silent("aiocqhttp", "9") is False
+    with pytest.raises(SettingsError):
+        store.set_group_mode("aiocqhttp", "2", "other")
+
+    reloaded, _ = make_store(tmp_path)
+    assert reloaded.is_silent("aiocqhttp", "2") is True
+    assert reloaded.is_silent("aiocqhttp", "1") is False
+
+
+def test_silent_notify_settings_are_validated_and_normalized(tmp_path):
+    store, _ = make_store(tmp_path)
+    saved = store.update_settings({
+        "bindings": [{
+            "platform_id": "aiocqhttp",
+            "group_id": "1",
+            "mode": "silent",
+            "silent_notify": {"enabled": True, "kinds": ["failed", "not_logged_in"]},
+        }]
+    })
+    assert saved["bindings"][0]["mode"] == "silent"
+    # 类别按固定顺序归一化，未知类别直接报错而不是被悄悄丢弃。
+    assert saved["bindings"][0]["silent_notify"] == {
+        "enabled": True,
+        "kinds": ["not_logged_in", "failed"],
+    }
+    for bad in (
+        {"mode": "other"},
+        {"silent_notify": "on"},
+        {"silent_notify": {"enabled": "yes"}},
+        {"silent_notify": {"enabled": True, "kinds": ["bogus"]}},
+    ):
+        with pytest.raises(SettingsError):
+            store.update_settings({"bindings": [{**saved["bindings"][0], **bad}]})
 
 def test_delete_team_removes_day_records(tmp_path):
     store, _ = make_store(tmp_path)
@@ -329,7 +403,16 @@ def test_bindings_default_deduplication_and_persistence(tmp_path):
     saved = store.update_settings({
         "bindings": [first, second, dict(first), {"platform_id": " adapter-a ", "group_id": " 123 "}]
     })
-    assert saved["bindings"] == [first, second]
+    # 老配置没有 mode：归一化后补默认 reminder，其余字段不变。
+    assert saved["bindings"] == [
+        {
+            "platform_id": item["platform_id"],
+            "group_id": item["group_id"],
+            "mode": "reminder",
+            "silent_notify": {"enabled": False, "kinds": []},
+        }
+        for item in (first, second)
+    ]
     assert store.is_bound("adapter-a", "123")
     assert store.is_bound("adapter-b", "123")
     assert not store.is_bound("adapter-c", "123")
@@ -371,10 +454,13 @@ def test_invalid_bindings_leave_settings_unchanged(tmp_path, bindings):
 def test_bindings_limit_applies_after_deduplication(tmp_path):
     store, _ = make_store(tmp_path)
     bindings = [{"platform_id": "a", "group_id": str(index)} for index in range(MAX_BINDINGS)]
-    assert store.update_settings({"bindings": bindings + bindings})["bindings"] == bindings
+    saved = store.update_settings({"bindings": bindings + bindings})["bindings"]
+    assert [(item["platform_id"], item["group_id"]) for item in saved] == [
+        ("a", str(index)) for index in range(MAX_BINDINGS)
+    ]
     with pytest.raises(SettingsError):
         store.update_settings({"bindings": bindings + [{"platform_id": "b", "group_id": "1"}]})
-    assert store.settings_snapshot()["bindings"] == bindings
+    assert store.settings_snapshot()["bindings"] == saved
 
 
 def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
