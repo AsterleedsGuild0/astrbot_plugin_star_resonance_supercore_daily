@@ -678,3 +678,45 @@ assert(/class="collapse-toggle"/.test(context.orphanHTML));
         encoding="utf-8",
         errors="replace",
     )
+
+
+def test_schedule_page_exposes_month_end_reset_and_link_check_times():
+    """定时页面需要暴露月末失效解散时间与链接巡检时刻两个新设置。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+
+    # 1) 输入控件存在
+    assert 'id="month-end-reset-time"' in html
+    assert 'id="link-check-list"' in html
+    assert 'id="link-check-input"' in html
+    assert 'id="link-check-add"' in html
+
+    # 2) 文案标明默认值
+    assert "默认 12:00 与 23:59" in html
+    assert "12:00" in html and "18:00" in html
+    assert "必须晚于总结时刻" in html
+
+    # 3) 月末两个时间左右并排，复用通用 .field-row；巡检复用签到提醒的 .time-list
+    assert 'class="field-row"' in html
+    assert 'id="link-check-list"' in html and 'class="time-list"' in html
+    assert 'id="link-check-add"' in html and 'class="time-add"' in html
+    assert 'class="schedule-index">04</span>活动地址巡检' in html
+    # 新卡片占用 04，后续卡片顺延，不能有重号
+    assert 'class="schedule-index">05</span>每日任务分享领取' in html
+    assert 'class="schedule-index">09</span>消费累充礼' in html
+
+    # 4) 两个新时间都注册了同一个时间选择器，而不是浏览器原生控件
+    assert 'createTimePicker($("link-check-input")' in source
+    assert '["month-end-reset-time", "月末失效与解散时间"]' in source
+
+    # 5) app.js 读取与提交两个新字段
+    assert "month_end_reset_time" in source
+    assert "activity_link_check_times" in source
+    assert 'settings.month_end_reset_time || "23:59"' in source
+    assert "linkChecks" in source
+    assert "renderLinkChecks" in source
+
+    # 6) 巡检时刻可增删，且与提醒时刻互不影响
+    assert "state.linkChecks.filter" in source
+    assert "state.linkChecks = [...state.linkChecks, value].sort()" in source

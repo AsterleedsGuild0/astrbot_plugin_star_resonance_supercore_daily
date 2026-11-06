@@ -975,8 +975,9 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     group_names = {item["name"] for grp in group_groups for item in grp["commands"]}
     private_names = {item["name"] for grp in private_groups for item in grp["commands"]}
     assert group_names | private_names == set(ast_subcommands)
-    assert private_names == {"登录", "删除凭证", "帮助"}
+    assert private_names == {"登录", "删除凭证", "设置链接", "帮助"}
     assert "删除凭证" not in group_names
+    assert "设置链接" in group_names
     assert "签到" in group_names and "签到" not in private_names
 
 
@@ -1025,7 +1026,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
         assert priv_ev.stopped is True
     _, priv_data, _ = rendered_calls[-1]
     priv_items = [item["name"] for grp in priv_data["groups"] for item in grp["commands"]]
-    assert priv_items == ["登录", "删除凭证", "帮助"]
+    assert priv_items == ["登录", "删除凭证", "设置链接", "帮助"]
 
     # 3. Private chat (outsider not in bound group): silent
     for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
@@ -1115,6 +1116,196 @@ def test_bare_supercore_is_not_registered_as_command_to_avoid_conflict(tmp_path)
     assert binding.BoundGroupFilter(False).filter(
         FakeEvent(group_id="123456", text="超核"), {}
     ) is False
+
+
+def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    make_team(plugin)
+    url = "https://act.supercore.qq.com/supercore/act/newcycle/index.html"
+
+    # 1) 普通成员被拒，且不写设置
+    before = plugin.store.settings_snapshot()["activity_url"]
+    member = FakeEvent(sender="1001", admin=False, text=f"超核 设置链接 {url}")
+    assert "需要 Bot 管理员" in consume(plugin.cmd_set_activity_url(member, url))[0].payload[1]
+    assert plugin.store.settings_snapshot()["activity_url"] == before
+
+    # 2) 群管也不行
+    group = types.SimpleNamespace(group_owner="1001", group_admins=["1001"])
+    admin_group = FakeEvent(sender="1001", admin=False, group=group, text=f"超核 设置链接 {url}")
+    assert "需要 Bot 管理员" in consume(plugin.cmd_set_activity_url(admin_group, url))[0].payload[1]
+
+    # 3) Bot 管理员可设置，且立即生效
+    bot_admin = FakeEvent(sender="1001", admin=True, text=f"超核 设置链接 {url}")
+    result = consume(plugin.cmd_set_activity_url(bot_admin, url))[0].payload[1]
+    assert url in result
+    assert plugin.store.settings_snapshot()["activity_url"] == url
+
+    # 4) 空参数给出用法提示，不写入
+    plugin.store.clear_activity_url()
+    usage = consume(plugin.cmd_set_activity_url(FakeEvent(admin=True), ""))[0].payload[1]
+    assert "用法" in usage
+    assert plugin.store.settings_snapshot()["activity_url"] == ""
+
+    # 5) 非法 URL 返回明确错误且不写入
+    for bad in (
+        "https://act.supercore.qq.com/index.html?team_inv_code=abc",
+        "https://act.supercore.qq.com/index.html#frag",
+        "act.supercore.qq.com/index.html",
+        "ftp://act.supercore.qq.com/index.html",
+    ):
+        ev = FakeEvent(admin=True, text=f"超核 设置链接 {bad}")
+        reply = consume(plugin.cmd_set_activity_url(ev, bad))[0].payload[1]
+        assert "http" in reply or "查询参数" in reply or "片段" in reply
+        assert plugin.store.settings_snapshot()["activity_url"] == ""
+
+
+def test_set_activity_url_command_works_in_private_and_unbound_group(tmp_path):
+    import importlib
+
+    module, plugin, _ = load_plugin(tmp_path)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+    url = "https://act.supercore.qq.com/supercore/act/x/index.html"
+
+    # 门禁：私聊放行带参数的设置链接
+    gate = binding.BoundGroupFilter(False)
+    priv = FakeEvent(group_id="", sender="1001", text=f"超核 设置链接 {url}")
+    priv.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
+    assert gate.filter(priv, {}) is True
+    assert gate.filter(FakeEvent(group_id="", text="超核 设置链接"), {}) is True
+    assert gate.filter(FakeEvent(group_id="", text="超核 设置链接xx"), {}) is False
+
+    # 未绑定群：静默，不写设置
+    plugin.store.clear_activity_url()
+    unbound = FakeEvent(group_id="654321", admin=True, text=f"超核 设置链接 {url}")
+    assert consume(plugin.cmd_set_activity_url(unbound, url)) == []
+    assert plugin.store.settings_snapshot()["activity_url"] == ""
+
+    # 私聊：Bot 管理员可设置
+    admin_priv = FakeEvent(group_id="", admin=True, text=f"超核 设置链接 {url}")
+    admin_priv.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
+    consume(plugin.cmd_set_activity_url(admin_priv, url))
+    assert plugin.store.settings_snapshot()["activity_url"] == url
+
+
+def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    settings = plugin.store.settings_snapshot()
+    assert settings["month_end_reset_time"] == "23:59"
+
+    # 可改为其他时刻，并影响调度计算
+    plugin.store.update_settings({"month_end_reset_time": "20:30"})
+    assert plugin.store.settings_snapshot()["month_end_reset_time"] == "20:30"
+    fire = plugin._next_month_end_reset(
+        datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
+    )
+    assert fire is not None and (fire.hour, fire.minute) == (20, 30)
+    assert fire.day == 30  # 11 月最后一天
+
+    # 留空表示不重置
+    plugin.store.update_settings({"month_end_reset_time": ""})
+    assert plugin._next_month_end_reset(datetime(2026, 11, 2, 10, 0, tzinfo=TZ)) is None
+
+    # 月末总结必须早于重置
+    for summary, reset in (("23:59", "23:59"), ("23:00", "12:00")):
+        with pytest.raises(module.SettingsError):
+            plugin.store.update_settings(
+                {"monthly_summary_time": summary, "month_end_reset_time": reset}
+            )
+
+
+def test_activity_link_check_times_default_and_validation(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    assert plugin.store.settings_snapshot()["activity_link_check_times"] == ["12:00", "18:00"]
+    assert plugin._link_check_times() == ["12:00", "18:00"]
+
+    plugin.store.update_settings({"activity_link_check_times": ["09:00", "21:30"]})
+    assert plugin._link_check_times() == ["09:00", "21:30"]
+
+    # 留空则不巡检
+    plugin.store.update_settings({"activity_link_check_times": []})
+    assert plugin._link_check_times() == []
+
+    # 单位数小时会被规范化，而不是报错
+    plugin.store.update_settings({"activity_link_check_times": ["9:00"]})
+    assert plugin._link_check_times() == ["09:00"]
+
+    for bad in (["12:00", "12:00"], ["noon"], ["24:00"], "12:00"):
+        with pytest.raises(module.SettingsError):
+            plugin.store.update_settings({"activity_link_check_times": bad})
+
+
+def test_activity_link_check_notifies_admins_only_when_url_missing(tmp_path):
+    module, plugin, context = load_plugin(tmp_path)
+    context.config["admins_id"] = ["1001", "1002"]
+
+    sent: list[tuple[str, object]] = []
+
+    async def capture_send(umo, chain):
+        sent.append((umo, chain))
+
+    context.send_message = capture_send
+
+    # 1) 链接已设置 -> 静默
+    assert plugin.store.settings_snapshot()["activity_url"]
+    run(plugin._run_activity_link_check())
+    assert sent == []
+
+    # 2) 链接为空 -> 私聊每个管理员
+    plugin.store.clear_activity_url()
+    run(plugin._run_activity_link_check())
+    targets = [umo for umo, _ in sent]
+    assert targets == [
+        "aiocqhttp:FriendMessage:1001",
+        "aiocqhttp:FriendMessage:1002",
+    ]
+
+    # 3) 没有管理员时不发消息，也不抛异常
+    sent.clear()
+    context.config["admins_id"] = []
+    run(plugin._run_activity_link_check())
+    assert sent == []
+
+
+def test_activity_link_check_ignores_activity_active_gate(tmp_path):
+    """巡检任务本身用于处理链接缺失，不能被 _activity_active 拦掉。"""
+    module, plugin, context = load_plugin(tmp_path)
+    context.config["admins_id"] = ["1001"]
+    sent: list[str] = []
+
+    async def capture_send(umo, chain):
+        sent.append(umo)
+
+    context.send_message = capture_send
+    plugin.store.clear_activity_url()
+    # 活动周期之外也必须触发
+    plugin.store.update_settings(
+        {"activity_start": "2026-01-01 00:00", "activity_end": "2026-01-31 23:59"}
+    )
+    assert not plugin._activity_active(
+        datetime(2026, 11, 2, 10, 0, tzinfo=TZ), plugin._activity_settings()
+    )
+    run(plugin._run_activity_link_check())
+    assert sent == ["aiocqhttp:FriendMessage:1001"]
+
+
+def test_activity_link_missing_card_renders_and_falls_back(tmp_path):
+    from jinja2.sandbox import SandboxedEnvironment
+
+    module, plugin, context = load_plugin(tmp_path)
+    settings = plugin.store.settings_snapshot()
+    template, data = module.reminder.compose_link_missing_card(
+        settings=settings,
+        command_hint="超核 设置链接 <活动页 URL>",
+        reset_time=settings["month_end_reset_time"],
+    )
+    html = SandboxedEnvironment().from_string(template).render(**data)
+    assert "本期活动地址为空" in html
+    assert "超核 设置链接" in html
+    assert "23:59" in html
+
+    # 渲染失败时降级为纯文本，仍包含关键信息
+    assert "23:59" in plugin._link_missing_text(settings)
+    assert "设置链接" in plugin._link_missing_text(settings)
 
 
 def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
