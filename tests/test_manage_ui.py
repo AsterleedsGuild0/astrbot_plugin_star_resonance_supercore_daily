@@ -1,5 +1,6 @@
 """Exercise shipped renderer functions with fictional data, without a browser."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -837,6 +838,20 @@ def test_settings_page_saves_and_parses_with_clear_confirmation():
     # 旧文案表示解析逻辑尚未接入，出现即说明退回占位实现。
     assert "解析逻辑预留中" not in parse_block
     assert "内置流程编号" not in parse_block
+    # 静态占位文案同样不能留旧说法（首次进入页面就会看到）。
+    assert "解析逻辑预留中" not in html
+    assert "内置流程编号映射" not in html
+
+    # 6) 「清空地址」常态就有框体，且与「保存并解析」等宽对齐。
+    url_row_style = style.split(".url-row {", 1)[1].split(".flow-map {", 1)[0]
+    assert "min-width: 96px" in url_row_style
+    assert ".url-row > .btn-danger-quiet" in url_row_style
+    # 布局规则不能写配色：.url-row > .btn 特异性高于 .btn-primary，
+    # 一旦写 background/border 会把「保存并解析」压成白底。
+    layout_rule = url_row_style.split(".url-row > .btn {", 1)[1].split("}", 1)[0]
+    layout_rule = re.sub(r"/\*.*?\*/", "", layout_rule, flags=re.S)
+    assert "background" not in layout_rule
+    assert "border" not in layout_rule
 
 
 def test_page_assets_carry_cache_tag_from_packaging():
@@ -891,6 +906,11 @@ def test_scan_login_modes_use_switches_on_separate_rows():
     assert 'getAttribute("aria-checked") === "true"' in source
     assert '$("private-login-enabled").checked' not in source
     assert '$("group-login-enabled").checked' not in source
+
+    # 4) 只有点开关本体才切换，点文字不触发。
+    assert "pointer-events: none" in style
+    assert 'event.target.closest(".switch-track")' in source
+    assert 'fromKeyboard = event.detail === 0' in source
 
 
 def test_logs_layout_stays_readable_on_mobile():
