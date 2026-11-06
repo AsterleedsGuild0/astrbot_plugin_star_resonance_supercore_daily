@@ -704,6 +704,19 @@ def format_comparison(results: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _has_problem(result: dict[str, Any]) -> bool:
+    """决定退出码：锚点落空、编号重复、档位校验未通过都算失败。
+
+    档位校验必须计入，否则 spend_* 静默指向错误档位时脚本仍返回 0，
+    这项校验就形同虚设。
+    """
+    return bool(
+        result["missing"]
+        or result["duplicate_flow_ids"]
+        or not result["tier_amounts_verified"]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="只读解析超核活动页，输出 actId、pageId 与各语义 flowId。",
@@ -749,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(results, ensure_ascii=False, indent=2))
         else:
             print(format_comparison(results))
-        return 1 if any(item["missing"] for item in results) else 0
+        return 1 if any(_has_problem(item) for item in results) else 0
 
     result = results[0]
     if args.patch:
@@ -758,7 +771,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(format_report(result))
-    return 1 if result["missing"] else 0
+    return 1 if _has_problem(result) else 0
 
 
 if __name__ == "__main__":
