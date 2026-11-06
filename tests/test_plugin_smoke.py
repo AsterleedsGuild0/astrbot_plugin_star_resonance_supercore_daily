@@ -783,25 +783,24 @@ def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
     # 其余设置不受影响。
     assert saved["reminder_times"] == before["reminder_times"]
 
-    # 重新设置地址后映射需要显式解析写回，不会悄悄回填内置编号。
-    assert panel_call(module, plugin, "panel_save_settings", body={
-        "activity_url": "https://act.supercore.qq.com/supercore/act/next/index.html",
-    })[0] == "json"
-    assert plugin.store.settings_snapshot()["activity_flow_map"] == {}
 
 def test_panel_save_settings_rejects_flow_map_writes(tmp_path):
     """流程编号只能由解析写入，设置接口必须拒绝，避免塞进任意 flowId。"""
     module, plugin, _ = load_plugin(tmp_path)
-    before = plugin.store.settings_snapshot()["activity_flow_map"]
+    before = plugin.store.settings_snapshot()
 
-    status, message, code = panel_call(module, plugin, "panel_save_settings", body={
-        "activity_flow_map": {"quota": 99999},
-    })
-    assert status == "error"
-    assert code == 400
-    assert "解析" in message
+    for body in (
+        {"activity_flow_map": {"quota": 99999}},
+        {"act_id": 30512},
+        {"activity_url": "https://act.supercore.qq.com/supercore/act/next/index.html"},
+        {"flow_quota": 99999},
+        {"activity_start": "2026-12-01 00:00"},
+    ):
+        status, message, code = panel_call(module, plugin, "panel_save_settings", body=body)
+        assert (status, code) == ("error", 400)
+        assert "解析" in message
     # 拒绝时设置保持原样，不会写进半套配置。
-    assert plugin.store.settings_snapshot()["activity_flow_map"] == before
+    assert plugin.store.settings_snapshot() == before
 
 
 def test_panel_save_settings_is_single_field_realtime(tmp_path):

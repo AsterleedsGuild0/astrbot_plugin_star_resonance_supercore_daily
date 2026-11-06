@@ -56,6 +56,17 @@ COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
 HANDLER_PRIORITY = 100_000
+# 本期活动作用域的键全部由 parse-activity 写入、clear-activity 清空，设置接口不能单独改。
+PARSED_ACTIVITY_KEYS = frozenset({
+    "activity_url",
+    "act_id",
+    "activity_flow_map",
+    "flow_team_info",
+    "flow_team_points",
+    "flow_quota",
+    "activity_start",
+    "activity_end",
+})
 
 SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -2907,11 +2918,13 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
         payload = {key: value for key, value in payload.items() if key != "bindings"}
-        # 流程编号只能由活动页解析写入，设置接口不允许改：
-        # 否则任何人都能塞进任意 flowId 并让插件真的发出去。
-        if "activity_flow_map" in payload:
+        # 本期活动作用域只能由活动页解析写入（清空走 clear-activity）：地址决定
+        # Referer/Origin，actId 决定 via_source，编号决定白名单。设置接口改其中
+        # 任何一项都会造成「新地址 + 旧编号」或塞进任意 flowId。
+        parsed_keys = sorted(PARSED_ACTIVITY_KEYS & payload.keys())
+        if parsed_keys:
             return error_response(
-                "流程编号由活动页解析写入，请使用「保存并解析」更新", status_code=400
+                "活动地址与流程编号由活动页解析写入，请使用「保存并解析」更新", status_code=400
             )
         try:
             settings = self.store.update_settings(payload)
