@@ -48,6 +48,21 @@ class BoundGroupFilter(filter.CustomFilter):
         return False
 
 
+class BareGroupCommandFilter(filter.CustomFilter):
+    """只匹配「超核」这一个裸词，且要求事件已被唤醒。
+
+    裸 `超核` 曾经用 `@filter.command("超核")` 注册，与 `@filter.command_group("超核")`
+    的有效指令名完全相同，会被 AstrBot 的指令管理判定为「超核指令组 / 超核」冲突。
+    改用自定义过滤器后该处理器不再进入指令表，冲突随之消失。
+    """
+
+    def filter(self, event, cfg) -> bool:
+        if not event.is_at_or_wake_command:
+            return False
+        text = " ".join((event.get_message_str() or "").strip().split())
+        return text == "超核"
+
+
 class CredentialMessageFilter(filter.CustomFilter):
     def filter(self, event, cfg) -> bool:
         text = (event.get_message_str() or "").strip()

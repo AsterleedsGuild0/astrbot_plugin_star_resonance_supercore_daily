@@ -17,7 +17,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import avatars, binding, cards, permissions, reminder, rewards, timeutil
 from .core.activity import ActivityError, ActivityService
-from .core.binding import BoundGroupFilter, CredentialMessageFilter
+from .core.binding import (
+    BareGroupCommandFilter,
+    BoundGroupFilter,
+    CredentialMessageFilter,
+)
 from .core.claims import (
     CLAIM_MESSAGES,
     DEFAULT_PANEL_TASKS,
@@ -33,7 +37,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.12"
+PLUGIN_VERSION = "v0.9.13"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -1781,12 +1785,10 @@ class SupercoreCheckin(Star):
         if result is not None:
             yield result
 
-    @filter.command(COMMAND_GROUP, priority=HANDLER_PRIORITY)
+    @filter.custom_filter(BareGroupCommandFilter, False)
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=HANDLER_PRIORITY)
     async def cmd_bare_supercore(self, event: AstrMessageEvent):
         """只发送「超核」不带子命令时，回复当前会话的帮助卡片。"""
-        text = " ".join((event.get_message_str() or "").strip().split())
-        if text != COMMAND_GROUP:
-            return
         result = await self._reply_help(event, command_label="帮助")
         if result is not None:
             yield result
