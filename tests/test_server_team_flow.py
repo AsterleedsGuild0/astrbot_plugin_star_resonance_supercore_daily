@@ -341,6 +341,78 @@ def test_auto_team_rewards_switch_off_keeps_daily_claim_only(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
+def test_auto_claimed_receipt_is_sent_once_then_stays_quiet(tmp_path, monkeypatch):
+    """代领成功后，提醒里回执「已代为领取」，同一档位同一人当天只回执一次。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_claims()
+        # 插件确实代领成功：成行礼与 10 分档都写进当天台账。
+        auto_claimed = plugin.store.day_record(team["team_id"])["auto_claimed"]
+        assert auto_claimed["gift"] == [OWNER]
+        assert auto_claimed["10"] == [OWNER]
+
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        text = texts(module, context.sent[-1][1])
+        assert "成行礼已代为领取。" in text
+        assert "10 分档礼包已代为领取。" in text
+        # 代领回执不该再出现「请前往活动页领取」的催促。
+        assert "请前往活动页领取" not in text
+        assert mentions(module, context.sent[-1][1]) == [OWNER, OWNER]
+
+        # 同一档位同一人当天已回执过：后续时刻不再重复。
+        assert plugin.store.day_record(team["team_id"])["auto_claimed_sent"] == {
+            "gift": [OWNER], "10": [OWNER]
+        }
+        later = datetime(2026, 11, 9, 16, 50, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: later)
+        plugin.store._clock = lambda: later
+        plugin.activity.clock = lambda: later
+        await plugin._run_reminders()
+        assert context.sent == context.sent[:1]
+
+    asyncio.run(scenario())
+
+
+def test_auto_claimed_receipt_is_not_recorded_for_unconfirmed_or_already(
+    tmp_path, monkeypatch
+):
+    """只有 claimed 才写代领台账；unconfirmed / already 不得声称已代为领取。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+    # 写请求返回成功，但复查 remain 仍待领 → unconfirmed。
+    http.flow_responses = {
+        522113: {"ret": 0, "msg": "恭喜您获得了礼包"},
+    }
+
+    async def scenario():
+        team = await create(plugin)
+        original_post = http.post
+
+        def never_flip(url, **kwargs):
+            flow = int(kwargs["json"].get("flow_id", -1))
+            response = original_post(url, **kwargs)
+            if flow in {522113, 522116}:
+                # 写成功也不让 holdList 归零，模拟复查仍未生效。
+                http.reward_written.discard(flow)
+            return response
+
+        http.post = never_flip
+        await plugin._run_claims()
+        assert "auto_claimed" not in plugin.store.day_record(team["team_id"])
+        await plugin._run_reminders()
+        if context.sent:
+            text = texts(module, context.sent[-1][1])
+            assert "已代为领取" not in text
+
+    asyncio.run(scenario())
+
+
 def test_auto_team_rewards_claims_all_reached_tiers_once_per_slot(tmp_path, monkeypatch):
     """9 日、小队 13 分：领成行礼与 10 分档，50 分以上不发；同一天不重复领。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
