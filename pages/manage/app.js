@@ -1897,14 +1897,20 @@ async function runConfirm() {
 }
 
 async function clearActivityUrl() {
-  const done = await patchSettings(
-    { activity_url: "", activity_flow_map: {} },
-    { toast: "活动地址与流程编号映射已清空" },
-  );
-  if (done) {
+  // 流程编号只能由解析写入，清空走专用接口而不是设置接口。
+  try {
+    await bridge.apiPost("panel/clear-activity", {});
+    await loadOverview();
+    renderAll();
     $("activity-url").value = "";
     delete $("activity-url").dataset.dirty;
     $("activity-parse-status").textContent = "地址已清空；请由 Bot 管理员在管理页重新设置本期地址。";
+    showToast("活动地址与流程编号映射已清空");
+    return true;
+  } catch (error) {
+    $("settings-error").textContent = error.message || "清空失败";
+    showToast(error.message || "清空失败", "bad");
+    return false;
   }
 }
 

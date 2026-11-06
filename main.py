@@ -339,6 +339,7 @@ class SupercoreCheckin(Star):
             ("bindings", self.panel_bindings, "POST"),
             ("settings", self.panel_save_settings, "POST"),
             ("parse-activity", self.panel_parse_activity, "POST"),
+            ("clear-activity", self.panel_clear_activity, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
@@ -1392,6 +1393,12 @@ class SupercoreCheckin(Star):
             parsed["activity_end"], parsed["route"],
             "" if parsed["route_verified"] else "（未验证）",
         )
+        skipped = parsed.get("skipped_flows") or []
+        if skipped:
+            # 附加流程缺失不影响签到，但要留痕，便于判断是页面改版还是配置变动。
+            logger.warning(
+                "[超核签到] 附加流程未解析到，已跳过：%s", "、".join(skipped)
+            )
         return parsed, ""
 
     @_register_supercore_subcommand(supercore, "删除小队", priority=HANDLER_PRIORITY)
@@ -2880,6 +2887,12 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
         payload = {key: value for key, value in payload.items() if key != "bindings"}
+        # 流程编号只能由活动页解析写入，设置接口不允许改：
+        # 否则任何人都能塞进任意 flowId 并让插件真的发出去。
+        if "activity_flow_map" in payload:
+            return error_response(
+                "流程编号由活动页解析写入，请使用「保存并解析」更新", status_code=400
+            )
         try:
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
@@ -2887,6 +2900,18 @@ class SupercoreCheckin(Star):
         await self._scheduler.restart()
         settings.pop("bindings", None)
         return json_response({"settings": settings})
+
+    async def panel_clear_activity(self):
+        """清空活动地址与本期流程编号，回到「未配置」状态。
+
+        编号只能由解析写入，所以清空也必须走这里，不能从设置接口改。
+        """
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        self.store.clear_activity_url()
+        await self._scheduler.restart()
+        return json_response({"cleared": True})
 
     async def panel_parse_activity(self):
         """解析活动页。apply=false 只预览，apply=true 才写入设置。"""

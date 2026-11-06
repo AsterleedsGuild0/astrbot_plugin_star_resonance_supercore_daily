@@ -93,6 +93,18 @@ SEMANTIC_FLOWS: tuple[dict[str, Any], ...] = (
 
 FLOW_KEYS: tuple[str, ...] = tuple(item["key"] for item in SEMANTIC_FLOWS)
 
+# 附加流程：解析不到时只跳过对应展示，不影响整期解析成功。
+# 新增「可选」语义键时把名字加进这里即可，老页面缺锚点也不会解析失败。
+# 未列出的流程视为必需项，缺失即判定本期协议已变并整体报错。
+OPTIONAL_FLOW_KEYS: frozenset[str] = frozenset({
+    "team_gift",
+    "team_points_10",
+    "team_points_50",
+    "team_points_100",
+    "team_points_200",
+    "team_points_300",
+})
+
 # 与 plugins 页面里的「活动时间」文本框同格式。
 _PERIOD = re.compile(
     r"活动时间[:：]\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2}):(\d{2})"
@@ -363,9 +375,19 @@ def build_result(
         raise ActivityParseError("活动配置页面结构异常")
 
     flows = parse_flows(page)
-    missing = [key for key, value in flows.items() if value is None]
+    # 必需流程缺失说明本期协议变了，整体报错；附加流程缺失只跳过。
+    missing = [
+        key
+        for key, value in flows.items()
+        if value is None and key not in OPTIONAL_FLOW_KEYS
+    ]
     if missing:
         raise ActivityParseError(f"以下流程未解析到：{', '.join(missing)}")
+    skipped = sorted(
+        key
+        for key, value in flows.items()
+        if value is None and key in OPTIONAL_FLOW_KEYS
+    )
 
     act_id = int(config["activity_id"])
     html_act_id, html_act_name = parse_html_act_id(index_html)
@@ -393,7 +415,11 @@ def build_result(
         "route_verified": route_verified(vendors_js),
         "activity_start": start,
         "activity_end": end,
-        "flows": {key: int(value) for key, value in flows.items()},
+        # 只保留解析到的编号；附加项缺失时不出现在映射里，由调用方跳过。
+        "flows": {
+            key: int(value) for key, value in flows.items() if value is not None
+        },
+        "skipped_flows": skipped,
         "tier_amounts": amounts,
     }
 

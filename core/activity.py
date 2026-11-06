@@ -259,13 +259,18 @@ def _personal_quota_state(
     revision: str | None,
     *,
     daily_flow: int,
-    gift_flow: int,
+    gift_flow: int | None,
     reward_flows: dict[str, int],
 ) -> tuple[dict, int | None, bool]:
     """holdList 的 key 是接口自己的编号，换期后必须传入本期编号。
 
     daily_flow 是每日签到积分，gift_flow 是成行礼，reward_flows 是积分档位
     礼包：全部从本期解析结果取，这里不保留任何默认编号。
+
+    gift_flow 与 reward_flows 属于附加信息：本期解析结果里没有对应编号时
+    传 None 或留空即可，成行礼与档位礼包保持 unknown，不影响每日签到这条
+    主路径。这样解析器以后新增语义键、或旧版本映射缺少新键时，签到本身
+    不会因为一个可选的编号缺失而整体失败。
     """
     holds = business.get("holdList")
     if not isinstance(holds, dict):
@@ -290,7 +295,7 @@ def _personal_quota_state(
             "unknown" if remaining is None else "done" if remaining == 0 else "pending"
         ),
     }
-    gift = holds.get(str(gift_flow))
+    gift = holds.get(str(gift_flow)) if gift_flow else None
     if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
         try:
             state["status"] = "claimed" if _integer(gift["remain"]) == 0 else "pending"
@@ -348,6 +353,15 @@ class ActivityService:
         if not value:
             raise ActivityError("not_configured")
         return int(value)
+
+    def optional_flow(self, key: str) -> int | None:
+        """取附加项的编号，缺失时返回 None 而不是抛错。
+
+        成行礼、积分档位礼包这类「有就一起查、没有就跳过」的编号用它取，
+        避免旧映射缺少新键时把每日签到这条主路径一起拖垮。
+        """
+        value = self.scope()["allowed"].get(key)
+        return int(value) if value else None
 
     def reward_flows(self) -> dict[str, int]:
         """本期积分档位礼包编号；缺失的键直接不出现，由调用方跳过。"""
@@ -791,7 +805,7 @@ class ActivityService:
                             at,
                             revision,
                             daily_flow=self.flow("daily_checkin"),
-                            gift_flow=self.flow("team_gift"),
+                            gift_flow=self.optional_flow("team_gift"),
                             reward_flows=self.reward_flows(),
                         )
                         self._used(record)
@@ -993,7 +1007,7 @@ class ActivityService:
                                 at,
                                 record["revision"],
                                 daily_flow=self.flow("daily_checkin"),
-                                gift_flow=self.flow("team_gift"),
+                                gift_flow=self.optional_flow("team_gift"),
                                 reward_flows=self.reward_flows(),
                             )
                             if remaining is None:
@@ -1039,7 +1053,7 @@ class ActivityService:
                                         at,
                                         record["revision"],
                                         daily_flow=self.flow("daily_checkin"),
-                                        gift_flow=self.flow("team_gift"),
+                                        gift_flow=self.optional_flow("team_gift"),
                                         reward_flows=self.reward_flows(),
                                     )
                                     if state["checkin"] != "done":
@@ -1439,7 +1453,7 @@ class ActivityService:
                 at,
                 record["revision"],
                 daily_flow=self.flow("daily_checkin"),
-                gift_flow=self.flow("team_gift"),
+                gift_flow=self.optional_flow("team_gift"),
                 reward_flows=self.reward_flows(),
             )[0]
         else:
