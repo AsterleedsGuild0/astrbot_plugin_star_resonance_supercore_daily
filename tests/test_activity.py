@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from conftest import apply_test_activity
-from core.activity import ActivityError, ActivityService
+from core.activity import ActivityError, ActivityService, reward_targets
 from core.claims import claim_outcome
 from core.credentials import CredentialError, CredentialStore
 from core.store import Store, TeamError
@@ -1960,5 +1960,227 @@ def test_panel_tasks_continue_and_persist_when_middle_task_raises_credential_err
                 team["team_id"], target_qq=OWNER, tasks=["daily_checkin"]
             )
         assert err.value.code == "storage"
+
+
+# ------------------------------------- 小队成行礼与积分档位奖励自动领取
+
+
+def test_reward_targets_include_gift_only_from_day_eight():
+    """成行礼 8 日开放；档位只取小队积分已达成的那些。"""
+    tiers = {10: 522116, 50: 522117, 100: 522118}
+    assert reward_targets(points=0, day=7, gift_flow=522113, tier_flows=tiers) == []
+    assert reward_targets(points=0, day=8, gift_flow=522113, tier_flows=tiers) == [
+        ("gift", 0, 522113)
+    ]
+    # 成行礼排在最前，档位从低到高；未达成的 50/100 不下发。
+    assert reward_targets(points=12, day=9, gift_flow=522113, tier_flows=tiers) == [
+        ("gift", 0, 522113),
+        ("tier", 10, 522116),
+    ]
+    # 未解析到成行礼编号时只领档位，不影响档位这条路径。
+    assert reward_targets(points=120, day=9, gift_flow=None, tier_flows=tiers) == [
+        ("tier", 10, 522116),
+        ("tier", 50, 522117),
+        ("tier", 100, 522118),
+    ]
+    # 积分不够任何档位、也没有成行礼可领时什么都不发。
+    assert reward_targets(points=3, day=9, gift_flow=None, tier_flows=tiers) == []
+
+
+def test_claim_team_rewards_claims_gift_and_reached_tiers_then_confirms(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        sleeps = SleepRecorder()
+        harness.client.responses.extend([
+            # 403 (OWNER) 的 522109 + 521971
+            info(),
+            quota(rewards={
+                "522113": {"remain": 1},
+                "522114": {"remain": 1},
+                "522116": {"remain": 1},
+                "522117": {"remain": 1},
+            }),
+            # 成行礼 → 10 分档：两次写请求
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            # 复查 521971：两个 remain 都归零
+            quota(rewards={
+                "522113": {"remain": 0},
+                "522114": {"remain": 1},
+                "522116": {"remain": 0},
+                "522117": {"remain": 1},
+            }),
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ), sleep=sleeps
+        )
+        # 只有 OWNER 有凭证；其余三人 no_credential。
+        by_member = {row["member_id"]: row for row in results}
+        assert by_member["403"]["status"] == "claimed"
+        assert by_member["403"]["rewards"] == {"gift": "claimed", "10": "claimed"}
+        for member_id in ("401", "402", "404"):
+            assert by_member[member_id]["status"] == "no_credential"
+            assert by_member[member_id]["rewards"] == {}
+        # 两次写请求之间有一次间隔，读请求不额外等待。
+        assert sleeps.waits == [1.0]
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        # 小队总积分 18 分：只下发成行礼与 10 分档，50/100/200/300 一个都不发。
+        assert flows == [522109, 521971, 522113, 522116, 521971]
+        # 写请求都带上了本人角色，且不改动每日签到积分。
+        for _, request in harness.client.calls:
+            assert request["json"]["flow_id"] != 522114
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_skips_write_when_everything_already_claimed(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522113": {"remain": 0},
+                "522116": {"remain": 0},
+            }),
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        assert owner_row["status"] == "already"
+        assert owner_row["rewards"] == {"gift": "already", "10": "already"}
+        # 没有写请求，也没有为了复查多读一次 521971。
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows == [522109, 521971]
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_reports_unconfirmed_when_remain_does_not_flip(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 0}}),
+            # 服务端返回成功，但复查时成行礼仍待领
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 0}}),
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        assert owner_row["rewards"] == {"gift": "unconfirmed", "10": "already"}
+        assert owner_row["status"] == "unconfirmed"
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_before_day_eight_sends_no_gift_request(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 1}}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 0}}),
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"],
+            at=datetime(2026, 11, 7, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        # 7 日成行礼不开放：只出现档位结果，成行礼连状态都不记。
+        assert owner_row["rewards"] == {"10": "claimed"}
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 522113 not in flows
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_reports_ineligible_without_writing(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={
+                "522113": {"remain": 1, "giftQualified": 0},
+                "522116": {"remain": 1},
+            }),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={
+                "522113": {"remain": 1, "giftQualified": 0},
+                "522116": {"remain": 0},
+            }),
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        assert owner_row["rewards"] == {"gift": "ineligible", "10": "claimed"}
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        # giftQualified 为假时不发成行礼写请求。
+        assert flows.count(522113) == 0
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_invalidates_credential_and_stops_member(harness):
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 1}}),
+            {"ret": 7001, "data": {}},
+        ])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        assert owner_row["status"] == "invalid_credential"
+        assert harness.credentials.usable(OWNER) is None
+        assert harness.store.get_team(team["team_id"])["pending_invalid_owners"] == [OWNER]
+        # 凭证失效后不再发后续档位请求。
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows.count(522116) == 0
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_reports_no_credential_when_role_verification_is_unusable(harness):
+    """角色校正阶段发现凭证不可用时，该队员记 no_credential 而不是 failed。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 522109 能读，但本人资格流程报 7001 → 凭证失效路径。
+        harness.client.responses.extend([info(), {"ret": 7001, "data": {}}])
+        results = await harness.service.claim_team_rewards(
+            team["team_id"], at=datetime(2026, 11, 9, 10, 0, tzinfo=TZ),
+            sleep=SleepRecorder(),
+        )
+        owner_row = next(row for row in results if row["member_id"] == "403")
+        assert owner_row["status"] == "invalid_credential"
+
+    asyncio.run(run())
+
+
+def test_claim_team_rewards_returns_empty_for_manual_team(harness):
+    async def run():
+        # 手动小队没有 server_team_id，任何请求都不该发出。
+        team = harness.manual(owner="990111999")
+        harness.client.calls.clear()
+        assert await harness.service.claim_team_rewards(team["team_id"]) == []
+        assert harness.client.calls == []
 
     asyncio.run(run())

@@ -67,6 +67,7 @@ class ActivityHTTP:
             522109, 522121, 521971, 522114, 522115, 521975,
             521976, 521979, 521980, 521973,
             521990, 521991, 521974, 521981, 521982, 521983,
+            522113, 522116, 522117, 522118, 522119, 522120,
         }
         owner = kwargs["headers"]["T-OPENID"].removeprefix("fictional-openid-")
         self.calls.append((flow, owner))
@@ -144,8 +145,7 @@ class ActivityHTTP:
                         for reward, remain in self.reward_remains.items()
                     },
                 },
-            }
-            # Panel reward writes flip that flow's quota to 0 so the post-check confirms.
+            }            # Panel reward writes flip that flow's quota to 0 so the post-check confirms.
             for reward in self.reward_written:
                 business["holdList"][str(reward)] = {"remain": 0}
             if owner not in self.daily_unknown:
@@ -280,10 +280,18 @@ def test_daily_claim_scheduler_is_silent_deduplicates_per_slot_and_syncs_points(
         assert plugin._claim_times() == ["09:50", "16:50", "20:50"]
         team = await create(plugin)
         await plugin._run_claims()
-        assert [flow for flow, _ in http.calls[2:]] == [522109, 521971, 522114, 521971, 522109, 522121]
+        # 每日签到积分之后，同一时刻还会尝试小队奖励。小队只有 3 分，未达任何档位，
+        # 所以只出现成行礼 522113；写入后复查 521971 一次，再刷新小队积分。
+        assert [flow for flow, _ in http.calls[2:]] == [
+            522109, 521971, 522114, 521971,
+            522109, 522121,
+            522109, 521971, 522113, 521971,
+            522109, 522121,
+        ]
         assert plugin.store.get_team(team["team_id"])["gift_states"]["11"]["checkin"] == "done"
         assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
         assert plugin.store.day_record(team["team_id"])["claim_slots"] == ["09:50"]
+        assert plugin.store.day_record(team["team_id"])["reward_slots"] == ["09:50"]
         assert context.sent == []
         http.scores = "4"
         calls = len(http.calls)
@@ -297,15 +305,110 @@ def test_daily_claim_scheduler_is_silent_deduplicates_per_slot_and_syncs_points(
         plugin.store._clock = lambda: later
         plugin.activity.clock = lambda: later
         await plugin._run_claims()
-        assert [flow for flow, _ in http.calls[calls:]] == [522109, 521971]
+        # 签到复查只剩 522109+521971；奖励已在上一时刻领过，本时刻只读不写。
+        assert [flow for flow, _ in http.calls[calls:]] == [
+            522109, 521971, 522109, 521971
+        ]
         assert plugin.store.points(plugin.store.get_team(team["team_id"])) == 3
         assert plugin.store.day_record(team["team_id"])["claim_slots"] == ["09:50", "16:50"]
+        assert plugin.store.day_record(team["team_id"])["reward_slots"] == ["09:50", "16:50"]
         assert context.sent == []
         calls = len(http.calls)
         plugin.store.update_settings({"reminder_times": []})
         assert plugin._claim_times() == []
         assert module.timeutil.next_fire(now, plugin._claim_times()) is None
         assert len(http.calls) == calls
+
+    asyncio.run(scenario())
+
+
+def test_auto_team_rewards_switch_off_keeps_daily_claim_only(tmp_path, monkeypatch):
+    """关闭开关时，即使积分已达档位也不发出任何奖励写请求。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    plugin.store.update_settings({"auto_team_rewards": False})
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_claims()
+        flows = [flow for flow, _ in http.calls]
+        assert 522113 not in flows
+        assert not {522116, 522117, 522118, 522119, 522120} & set(flows)
+        # 签到仍然照常执行，开关只影响奖励。
+        assert 522114 in flows
+        assert "reward_slots" not in plugin.store.day_record(team["team_id"])
+        assert context.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_auto_team_rewards_claims_all_reached_tiers_once_per_slot(tmp_path, monkeypatch):
+    """9 日、小队 13 分：领成行礼与 10 分档，50 分以上不发；同一天不重复领。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_claims()
+        flows = [flow for flow, _ in http.calls]
+        assert 522113 in flows
+        assert 522116 in flows
+        # 未达成的档位不下发，避免拿注定失败的条件去换 40006。
+        assert not {522117, 522118, 522119, 522120} & set(flows)
+        assert plugin.store.day_record(team["team_id"])["reward_slots"] == ["09:50"]
+        assert context.sent == []
+
+        # 同一时刻重跑：签到与奖励都不再发请求。
+        calls = len(http.calls)
+        await plugin._run_claims()
+        assert len(http.calls) == calls
+
+        # 下一个时刻：已经领过，只读不写。
+        later = datetime(2026, 11, 9, 16, 50, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: later)
+        plugin.store._clock = lambda: later
+        plugin.activity.clock = lambda: later
+        calls = len(http.calls)
+        await plugin._run_claims()
+        reward_flows = [flow for flow, _ in http.calls[calls:]]
+        assert 522113 not in reward_flows and 522116 not in reward_flows
+        assert plugin.store.day_record(team["team_id"])["reward_slots"] == ["09:50", "16:50"]
+
+    asyncio.run(scenario())
+
+
+def test_auto_team_rewards_skips_gift_before_day_eight(tmp_path, monkeypatch):
+    """7 日：成行礼未开放，只领已达成的档位。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=7)
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        await create(plugin)
+        await plugin._run_claims()
+        flows = [flow for flow, _ in http.calls]
+        assert 522113 not in flows
+        assert 522116 in flows
+        assert context.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_auto_team_rewards_skips_silent_groups(tmp_path, monkeypatch):
+    """静默群没有小队维度，奖励领取也不该对它发起请求。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        plugin.store.update_settings(
+            {"bindings": [{"platform_id": "aiocqhttp", "group_id": "991", "mode": "silent"}]}
+        )
+        calls = len(http.calls)
+        await plugin._run_claims()
+        # 静默群照常按所有者领每日签到积分，但绝不碰小队奖励流程。
+        new_flows = [flow for flow, _ in http.calls[calls:]]
+        assert not {522113, 522116, 522117, 522118, 522119, 522120} & set(new_flows)
+        assert "reward_slots" not in plugin.store.day_record(team["team_id"])
 
     asyncio.run(scenario())
 

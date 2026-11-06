@@ -1234,6 +1234,30 @@ def test_scan_login_modes_use_switches_on_separate_rows():
     assert 'fromKeyboard = event.detail === 0' in source
 
 
+def test_auto_team_rewards_switch_replaces_the_disabled_placeholder():
+    """自动领取范围：可用的开关取代原来禁用的占位复选框。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+
+    # 1) 占位复选框已移除，替换成真正的 switch。
+    assert "依赖 #13" not in html
+    assert "尚未开放" not in html
+    assert 'id="auto-team-rewards" role="switch"' in html
+    block = html.split("自动领取范围", 1)[1].split("</fieldset>", 1)[0]
+    assert 'type="checkbox"' not in block
+    assert "小队成行礼" in block and "档位" in block
+    # 2) 开关状态读写都走 aria-checked，并映射到 auto_team_rewards。
+    assert 'setSwitch("auto-team-rewards"' in source
+    assert '"auto-team-rewards", "auto_team_rewards"' in source or (
+        'switchState("auto-team-rewards")' in source
+        and "auto_team_rewards: next" in source
+    )
+    # 3) 说明文字交代了 8 日开放与只领已达成档位这两条边界。
+    assert "8 日" in block
+    assert "已达成的档位" in block
+
+
 def test_logs_layout_stays_readable_on_mobile():
     """移动端日志：时间只留时:分:秒，正文可横向滚动。"""
     root = Path(__file__).resolve().parents[1]
