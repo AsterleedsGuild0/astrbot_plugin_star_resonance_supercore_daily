@@ -674,8 +674,12 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert {task["id"] for task in data["claim_tasks"]} == {
         "daily_checkin", "paid_checkin", "daily_login_reward", "daily_task",
         "login_streak_reward", "daily_spend_reward", "spend_streak_reward",
+        "team_gift", "team_point_tiers",
     }
-    for item in ("每日签到积分", "消费签到积分", "每日登录礼", "累登礼", "每日消费礼", "累充礼", "每日分享礼"):
+    for item in (
+        "每日签到积分", "消费签到积分", "每日登录礼", "累登礼", "每日消费礼",
+        "累充礼", "每日分享礼", "小队成行礼", "积分档位礼包",
+    ):
         assert item in module.CONSENT_TEXT
     assert "建队或加入小队" in module.CONSENT_TEXT
     assert "进退小队" not in module.CONSENT_TEXT

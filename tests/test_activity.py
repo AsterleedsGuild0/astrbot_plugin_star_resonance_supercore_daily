@@ -1530,6 +1530,168 @@ def _share_quota(share, gift):
     })
 
 
+# ------------------------------------- 面板可勾选：成行礼与档位礼包
+
+
+def test_panel_team_gift_claims_only_after_day_eight(harness):
+    """面板手动执行成行礼：8 日前不发请求，只回报不可领。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), quota(rewards={"522113": {"remain": 1}})])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_gift"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["task"] == "team_gift"
+        assert results[0]["status"] == "ineligible"
+        # 未开放：不出现 522113 写请求。
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 522113 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_team_gift_claims_and_writes_receipt_on_day_nine(harness):
+    """9 日面板执行成行礼：写一次、复查归零、并记代领回执。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522113": {"remain": 1}}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={"522113": {"remain": 0}}),
+        ])
+        harness.service.clock = lambda: datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_gift"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "claimed"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert flows == [522109, 521971, 522113, 521971]
+
+    asyncio.run(run())
+
+
+def test_panel_team_gift_receipt_requires_reminder_mapping(harness):
+    """代领回执只发给已对应提醒 QQ 的成员；没有对应就不写台账。"""
+    async def run():
+        team = await harness.create()
+        # OWNER 在 create 里自动对应到 403，先解除对应再验证。
+        harness.store.update_team(
+            team["team_id"],
+            activity_members={
+                **team["activity_members"],
+                "403": {**team["activity_members"]["403"], "reminder_qq": None},
+            },
+        )
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522113": {"remain": 1}}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={"522113": {"remain": 0}}),
+        ])
+        harness.service.clock = lambda: datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_gift"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "claimed"
+        assert "auto_claimed" not in harness.store.day_record(team["team_id"])
+
+    asyncio.run(run())
+
+
+def test_panel_team_point_tiers_only_sends_reached_tiers(harness):
+    """面板执行档位礼包：只发已达成的档位，未达成的不下发。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 小队总积分 18 分：只有 10 分档达成。
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522116": {"remain": 1}, "522117": {"remain": 1}}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={"522116": {"remain": 0}, "522117": {"remain": 1}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_point_tiers"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "claimed"
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 522116 in flows
+        assert 522117 not in flows
+        assert 522118 not in flows
+        receipts = harness.store.day_record(team["team_id"])["auto_claimed"]
+        assert receipts["10"] == [OWNER]
+
+    asyncio.run(run())
+
+
+def test_panel_mixed_tasks_reports_skipped_alongside_claimed(harness):
+    """混合勾选时，能领的照领，不可领的附加任务也要如实回报。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 8 日之前：成行礼不可领，但每日签到可以照常执行。
+        harness.client.responses.extend([
+            info(),
+            quota(rewards={"522114": {"remain": 1}, "522113": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}, "522113": {"remain": 1}}),
+        ])
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin", "team_gift"],
+            sleep=SleepRecorder(),
+        )
+        by_task = {row["task"]: row["status"] for row in results}
+        assert by_task["daily_checkin"] == "claimed"
+        assert by_task["team_gift"] == "ineligible"
+        # 成行礼未开放，全程不应出现 522113 写请求。
+        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
+        assert 522113 not in flows
+
+    asyncio.run(run())
+
+
+def test_panel_team_point_tiers_reports_ineligible_when_no_tier_reached(harness):
+    """小队积分不足任何档位时，面板执行档位礼包不发请求。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        # 刷新成 4 分：低于 10 分档，条件任务应当直接跳过。
+        harness.client.responses.extend([
+            info(),
+            points(values="1,1,1,1", total=4),
+        ])
+        await harness.service.refresh(team["team_id"], GROUP)
+        harness.client.calls.clear()
+        results = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["team_point_tiers"],
+            sleep=SleepRecorder(),
+        )
+        assert results[0]["status"] == "ineligible"
+        assert harness.client.calls == []
+
+    asyncio.run(run())
+
+
 def test_panel_share_runs_share_before_claim_and_reports_claimed(harness):
     async def run():
         team = await harness.create()
