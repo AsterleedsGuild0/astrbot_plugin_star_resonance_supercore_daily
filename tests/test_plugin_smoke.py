@@ -268,6 +268,8 @@ def install_stubs(tmp_path: Path) -> None:
             self.groups = [{"group_id": 123456, "group_name": "测试群", "member_count": 3}]
             self.calls = []
             self.group_error = False
+            self.friends = [{"user_id": 1001, "nickname": "昵称甲"}]
+            self.friend_error = False
 
         async def call_action(self, action, **kwargs):
             self.calls.append((action, kwargs))
@@ -286,6 +288,10 @@ def install_stubs(tmp_path: Path) -> None:
                     (group for group in self.groups if group["group_id"] == kwargs.get("group_id")),
                     {},
                 )
+            if action == "get_friend_list":
+                if self.friend_error:
+                    raise RuntimeError("friend list unavailable")
+                return self.friends
             raise AssertionError(action)
 
     FAKE_PLATFORM = types.SimpleNamespace(
@@ -782,7 +788,6 @@ def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
         "activity_url": "https://act.supercore.qq.com/supercore/act/next/index.html",
     })[0] == "json"
     assert plugin.store.settings_snapshot()["activity_flow_map"] == {}
-
 
 def test_panel_save_settings_rejects_flow_map_writes(tmp_path):
     """流程编号只能由解析写入，设置接口必须拒绝，避免塞进任意 flowId。"""
@@ -1379,7 +1384,9 @@ def test_activity_link_check_times_default_and_validation(tmp_path):
 
 def test_activity_link_check_notifies_admins_only_when_url_missing(tmp_path):
     module, plugin, context = load_plugin(tmp_path)
-    context.config["admins_id"] = ["1001", "1002"]
+    make_team(plugin)  # binds aiocqhttp:123456
+    context.config["admins_id"] = ["1001", "1002", "astrbot"]
+    FAKE_PLATFORM.bot.friends = [{"user_id": 1001}, {"user_id": 1002}]
 
     sent: list[tuple[str, object]] = []
 
@@ -1388,30 +1395,77 @@ def test_activity_link_check_notifies_admins_only_when_url_missing(tmp_path):
 
     context.send_message = capture_send
 
-    # 1) 链接已设置 -> 静默
+    # 1) 链接已设置 -> 静默，也不查好友列表
     assert plugin.store.settings_snapshot()["activity_url"]
     run(plugin._run_activity_link_check())
     assert sent == []
 
-    # 2) 链接为空 -> 私聊每个管理员
+    # 2) 链接为空 -> 私聊绑定 Bot 的好友管理员；非 QQ 号的占位 ID 不发送
     plugin.store.clear_activity_url()
     run(plugin._run_activity_link_check())
-    targets = [umo for umo, _ in sent]
-    assert targets == [
+    assert [umo for umo, _ in sent] == [
         "aiocqhttp:FriendMessage:1001",
         "aiocqhttp:FriendMessage:1002",
     ]
 
-    # 3) 没有管理员时不发消息，也不抛异常
+    # 3) 不是该 Bot 好友的管理员跳过，不试发
     sent.clear()
+    FAKE_PLATFORM.bot.friends = [{"user_id": 1002}]
+    run(plugin._run_activity_link_check())
+    assert [umo for umo, _ in sent] == ["aiocqhttp:FriendMessage:1002"]
+
+    # 4) 好友列表读取失败 -> 整个实例跳过
+    sent.clear()
+    FAKE_PLATFORM.bot.friend_error = True
+    run(plugin._run_activity_link_check())
+    assert sent == []
+    FAKE_PLATFORM.bot.friend_error = False
+
+    # 5) 没有管理员时不发消息，也不抛异常
     context.config["admins_id"] = []
     run(plugin._run_activity_link_check())
     assert sent == []
 
 
+def test_activity_link_check_only_uses_bots_with_bound_groups(tmp_path):
+    module, plugin, context = load_plugin(tmp_path)
+    context.config["admins_id"] = ["1001"]
+    other_bot_calls = []
+
+    class OtherBot:
+        async def call_action(self, action, **kwargs):
+            other_bot_calls.append(action)
+            return [{"user_id": 1001}]
+
+    context.platform_manager.platform_insts.append(types.SimpleNamespace(
+        bot=OtherBot(),
+        meta=lambda: types.SimpleNamespace(name="aiocqhttp", id="spare"),
+        status=types.SimpleNamespace(value="connected"),
+    ))
+    sent: list[str] = []
+
+    async def capture_send(umo, chain):
+        sent.append(umo)
+
+    context.send_message = capture_send
+    plugin.store.clear_activity_url()
+
+    # 没有任何绑定群：两个 Bot 都不发，也不查好友列表
+    plugin.store.update_settings({"bindings": []})
+    run(plugin._run_activity_link_check())
+    assert sent == [] and other_bot_calls == []
+
+    # 只绑定了 aiocqhttp 的群：只有它发，未绑定群的 spare 不发也不查
+    plugin.store.update_settings({"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]})
+    run(plugin._run_activity_link_check())
+    assert sent == ["aiocqhttp:FriendMessage:1001"]
+    assert other_bot_calls == []
+
+
 def test_activity_link_check_ignores_activity_active_gate(tmp_path):
     """巡检任务本身用于处理链接缺失，不能被 _activity_active 拦掉。"""
     module, plugin, context = load_plugin(tmp_path)
+    make_team(plugin)
     context.config["admins_id"] = ["1001"]
     sent: list[str] = []
 

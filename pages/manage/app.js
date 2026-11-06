@@ -1814,6 +1814,9 @@ async function patchSettings(patch, { toast = "", scheme = false } = {}) {
   } catch (error) {
     $("settings-error").textContent = error.message || "保存失败";
     showToast(error.message || "保存失败", "bad");
+    // 与定时页一致：失败时回到服务端的真实值，开关和下拉不停在未生效的状态。
+    await loadOverview().catch(() => {});
+    renderAll();
     return false;
   }
 }
@@ -1858,8 +1861,11 @@ async function saveClaimBeforeMinutes() {
   button.disabled = true;
   $("schedule-error").textContent = "";
   const saved = await patchSchedule("claim_before_minutes", value);
-  delete input.dataset.dirty;
-  if (saved) showToast(`提前尝试分钟数已保存为 ${value} 分钟`);
+  // 保存失败时保留未保存标记：输入框继续显示待保存的值，保存按钮保持可用。
+  if (saved) {
+    delete input.dataset.dirty;
+    showToast(`提前尝试分钟数已保存为 ${value} 分钟`);
+  }
   syncClaimSaveButton();
 }
 

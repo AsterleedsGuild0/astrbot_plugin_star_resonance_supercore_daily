@@ -46,7 +46,7 @@ from .core.credentials import (
 )
 from .core.qr_login import QRLogin
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
-from .core.onebot import bot_self_id, group_members, membership_check
+from .core.onebot import bot_self_id, friend_ids, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
@@ -2127,7 +2127,8 @@ class SupercoreCheckin(Star):
             return []
         if not isinstance(admins, list):
             return []
-        return [str(item) for item in admins if str(item).strip()]
+        # 私聊目标必须是 QQ 号；AstrBot 默认的 "astrbot" 之类占位 ID 不发送。
+        return [str(item).strip() for item in admins if str(item).strip().isdigit()]
 
     async def _notify_admins_missing_activity_url(self) -> None:
         admins = self._admin_ids()
@@ -2150,9 +2151,28 @@ class SupercoreCheckin(Star):
             )
         else:
             chain.append(Comp.Plain(self._link_missing_text(settings)))
+        # 只用已绑定群所在的 Bot，且只发给该 Bot 的好友；好友列表读不到时整实例跳过，
+        # 不靠“试发一次”探测目标（主动投递 fail-closed）。
+        bound_platforms = {
+            item["platform_id"] for item in settings.get("bindings", [])
+        } & set(self._platforms())
         sent = False
-        for platform_id in self._platforms():
+        for platform_id in sorted(bound_platforms):
+            friends = await friend_ids(self.context, platform_id)
+            if friends is None:
+                logger.info(
+                    "[超核签到] link_check_skipped platform=%s reason=target_existence_unknown",
+                    platform_id,
+                )
+                continue
             for admin in admins:
+                if admin not in friends:
+                    logger.info(
+                        "[超核签到] link_check_skipped platform=%s admin=%s reason=friend_relationship_missing",
+                        platform_id,
+                        admin,
+                    )
+                    continue
                 if await self._send_chain(
                     f"{platform_id}:FriendMessage:{admin}", list(chain)
                 ):
@@ -3154,9 +3174,10 @@ class SupercoreCheckin(Star):
                 member_id,
                 code,
             )
-            self._claim_progress.pop(progress_key, None)
             return error_response("签到执行失败，请稍后重试", status_code=502)
-        self._claim_progress.pop(progress_key, None)
+        finally:
+            # 任何退出路径都清掉进度，前端不会读到残留的 running 记录。
+            self._claim_progress.pop(progress_key, None)
         if any(
             result["task"] in {"daily_checkin", "paid_checkin"}
             and result["status"] == "claimed"

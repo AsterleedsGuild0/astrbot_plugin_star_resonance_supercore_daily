@@ -44,6 +44,26 @@ async def group_members(context: Any, platform_id: str, group_id: str) -> list[d
     return [item for item in data if isinstance(item, dict)]
 
 
+async def friend_ids(context: Any, platform_id: str) -> set[str] | None:
+    """返回该 Bot 的好友 QQ 集合；平台不可用或调用失败时返回 None，调用方据此不发私聊。"""
+    action = _call_action(context, platform_id)
+    if action is None:
+        return None
+    try:
+        data = await asyncio.wait_for(action("get_friend_list"), timeout=10)
+    except Exception:  # noqa: BLE001 - OneBot 各实现的异常类型不统一
+        return None
+    if isinstance(data, dict):
+        data = data.get("data")
+    if not isinstance(data, list):
+        return None
+    return {
+        str(item.get("user_id"))
+        for item in data
+        if isinstance(item, dict) and item.get("user_id") is not None
+    }
+
+
 async def bot_self_id(context: Any, platform_id: str) -> str | None:
     action = _call_action(context, platform_id)
     if action is None:
