@@ -2005,6 +2005,7 @@ function fillSettings() {
   $("web-theme")._syncPicker?.();
   setSwitch("private-login-enabled", settings.private_login_enabled !== false);
   setSwitch("group-login-enabled", settings.group_login_enabled !== false);
+  setSwitch("auto-team-rewards", settings.auto_team_rewards === true);
   renderFlowMap(settings.activity_flow_map, settings.act_id);
   $("settings-error").textContent = "";
 }
@@ -2664,6 +2665,18 @@ for (const [id, key] of [
     patchSettings({ [key]: next }, { toast: next ? "已开启扫码登录" : "已关闭扫码登录" });
   });
 }
+
+// 自动领取范围：会真正提交领取请求，文案要说清开与关的差别。
+$("auto-team-rewards").addEventListener("click", (event) => {
+  const fromKeyboard = event.detail === 0;
+  if (!fromKeyboard && !event.target.closest(".switch-track")) return;
+  const next = !switchState("auto-team-rewards");
+  setSwitch("auto-team-rewards", next);
+  patchSettings(
+    { auto_team_rewards: next },
+    { toast: next ? "已开启小队奖励自动领取" : "已关闭小队奖励自动领取" }
+  );
+});
 
 $("logs-refresh").addEventListener("click", loadLogs);
 $("logs-plugin-level")?.addEventListener("change", savePluginLogLevel);

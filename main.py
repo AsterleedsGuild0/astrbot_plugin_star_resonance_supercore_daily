@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.11.0"
+PLUGIN_VERSION = "v0.12.0"
 COMMAND_GROUP = "超核"
 # 静默群只受理这三类用户操作：扫码登录、删除本人凭证、手动签到。
 # 「帮助」「开启」「关闭」「设置链接」是运维入口，由各自处理器单独判定。
@@ -2211,6 +2211,7 @@ class SupercoreCheckin(Star):
             return
         slot = due_slots[-1]
         await self._run_team_claims(slot, today)
+        await self._run_team_rewards(slot, today)
         await self._run_silent_claims(slot, today)
 
     async def _run_team_claims(self, slot: str, today: str) -> None:
@@ -2239,6 +2240,49 @@ class SupercoreCheckin(Star):
                         owner, slot, str(result.get("status") or "failed"), day=today
                     )
             if any(result["status"] == "claimed" for result in results):
+                members = await group_members(
+                    self.context, team["platform_id"], team["group_id"]
+                )
+                team, _ = await self._refresh_team(team, members)
+                await self._refresh_gifts(team, reuse_today_claim=True)
+
+    async def _run_team_rewards(self, slot: str, today: str) -> None:
+        """提醒模式：领完每日签到积分后，再领小队成行礼与已达成的档位礼包。
+
+        与 `_run_team_claims` 共用同一个领取时刻，但去重键独立（`reward_slots`），
+        所以签到已领时仍会尝试奖励。成行礼 8 日前、以及积分未达成的档位不会
+        发出任何写请求（见 `core.activity.reward_targets`）。
+        """
+        if not self.store.settings_snapshot().get("auto_team_rewards"):
+            return
+        for team in self.store.teams():
+            if (
+                team.get("server_team_id") is None
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+                or self.store.is_silent(team["platform_id"], team["group_id"])
+            ):
+                continue
+            day = self.store.day_record(team["team_id"], today)
+            if slot in day.get("reward_slots", []):
+                continue
+            try:
+                results = await self.activity.claim_team_rewards(team["team_id"])
+            except (ActivityError, TeamError) as error:
+                code = error.code if isinstance(error, ActivityError) else "team_conflict"
+                logger.info("[超核签到] 小队奖励领取失败 code=%s", code)
+                continue
+            if not results:
+                continue
+            self.store.mark_reward_slot(team["team_id"], slot, today)
+            for result in results:
+                if result.get("status") not in {"claimed", "already"}:
+                    logger.info(
+                        "[超核签到] 小队奖励领取 member=%s status=%s rewards=%s",
+                        result.get("member_id"),
+                        result.get("status"),
+                        result.get("rewards"),
+                    )
+            if any(result.get("status") == "claimed" for result in results):
                 members = await group_members(
                     self.context, team["platform_id"], team["group_id"]
                 )

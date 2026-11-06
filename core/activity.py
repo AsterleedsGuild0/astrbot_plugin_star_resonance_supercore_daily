@@ -34,8 +34,7 @@ _MESSAGES = {
     "invalid_task": "签到任务无效。",
     "not_configured": "尚未设置本期活动地址，请先让管理员设置超核活动页链接。",
 }
-# 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出，
-# 插件不领取这些流程，只读 holdList 里的 remain 做状态展示。
+# 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出。
 REWARD_POINT_KEYS: dict[int, str] = {
     10: "team_points_10",
     50: "team_points_50",
@@ -43,6 +42,54 @@ REWARD_POINT_KEYS: dict[int, str] = {
     200: "team_points_200",
     300: "team_points_300",
 }
+# 成行礼每自然月 8 日才开放领取；开放前不发送任何写请求。
+GIFT_OPEN_DAY = 8
+
+
+def reward_targets(
+    *,
+    points: int,
+    day: int,
+    gift_flow: int | None,
+    tier_flows: dict[int, int],
+) -> list[tuple[str, int, int]]:
+    """本次可尝试领取的流程，成行礼在前、档位从低到高。
+
+    `tier_flows` 是 points -> 本期编号，缺失的档位直接不出现。小队积分没达到
+    的档位不下发，避免用注定失败的条件去换一个 40006。
+    """
+    targets: list[tuple[str, int, int]] = []
+    if gift_flow and day >= GIFT_OPEN_DAY:
+        targets.append(("gift", 0, gift_flow))
+    for tier in sorted(tier_flows):
+        if points >= tier:
+            targets.append(("tier", tier, tier_flows[tier]))
+    return targets
+
+
+# 一名队员的多档结果压成一行时用的优先级：越靠前越需要被看到。
+_REWARD_STATUS_ORDER = (
+    "invalid_credential",
+    "claimed",
+    "unconfirmed",
+    "ineligible",
+    "no_role",
+    "already",
+    "failed",
+)
+
+
+def _rollup_reward_status(rewards: dict[str, str]) -> str:
+    """把单名队员的多档结果汇总成一个状态，只用于日志与整体判断。"""
+    statuses = [value for value in rewards.values() if value != "already"]
+    if not statuses:
+        return "already" if rewards else "failed"
+    for kind in _REWARD_STATUS_ORDER:
+        if kind in statuses:
+            return kind
+    return "failed"
+
+
 # Panel task id -> 语义键；编号由本期解析结果给出，代码里不写死。
 _TASK_KEYS = {task["id"]: task["keys"] for task in PANEL_TASKS}
 
@@ -368,6 +415,15 @@ class ActivityService:
         allowed = self.scope()["allowed"]
         return {
             key: allowed[key] for key in REWARD_POINT_KEYS.values() if key in allowed
+        }
+
+    def tier_flows(self) -> dict[int, int]:
+        """本期积分档位礼包编号，按积分升序；未解析到的档位不出现。"""
+        allowed = self.scope()["allowed"]
+        return {
+            points: allowed[key]
+            for points, key in REWARD_POINT_KEYS.items()
+            if key in allowed
         }
 
     def _lock(self, team_id: str) -> asyncio.Lock:
@@ -1198,6 +1254,122 @@ class ActivityService:
                 if error.code == "invalid_credential":
                     result["checkin"] = "unknown"
             return result
+
+    async def claim_team_rewards(
+        self,
+        team_id: str,
+        *,
+        at: datetime | None = None,
+        interval: float = 1.0,
+        sleep=None,
+    ) -> list[dict[str, object]]:
+        """领取小队成行礼与已达成档位的积分礼包。
+
+        顺序沿用 `claim_daily`：522109 刷新本人角色 → 521971 读 holdList →
+        待领时才发写请求 → 再读一次 521971 确认 remain 归零。
+
+        - 成行礼每自然月 8 日才开放，`GIFT_OPEN_DAY` 之前不发任何请求。
+        - 档位礼包只领小队总积分已达成的档位，未达成的档位不下发，
+          避免拿注定失败的条件换一个 40006。
+        - 两个 `remain` 都为 0 的流程不再重复领取，也不写状态。
+        - 每次写请求之间至少间隔 `interval` 秒，与面板代领保持一致。
+
+        只返回固定状态码，绝不回传服务端原文。
+        """
+        wait = self._sleep if sleep is None else sleep
+        moment = (at or self.clock()).astimezone(timeutil.TZ)
+        async with self._lock(team_id):
+            team = self._team(team_id)
+            if team.get("server_team_id") is None:
+                return []
+            targets = reward_targets(
+                points=self.store.points(team),
+                day=moment.day,
+                gift_flow=self.optional_flow("team_gift"),
+                tier_flows=self.tier_flows(),
+            )
+            if not targets:
+                return []
+            results: list[dict[str, object]] = []
+            # 全队共用：任意两次写请求之间都至少间隔 interval 秒，而不是按队员
+            # 各自计算。5 人小队最多 6 次写请求时也不会连续打服务器。
+            wrote = False
+            for member_id in team.get("activity_order", []):
+                member = (team.get("activity_members") or {}).get(member_id, {})
+                owner = member.get("uid")
+                record = self._panel_record(team, owner or "")
+                row: dict[str, object] = {
+                    "team_id": team_id,
+                    "member_id": member_id,
+                    "owner_qq": owner,
+                    "status": "no_credential" if record is None else "failed",
+                    "rewards": {},
+                }
+                if record is not None:
+                    try:
+                        record, quota = await self._panel_prepare(record, team_id)
+                        claimed: dict[str, str] = {}
+                        for kind, tier, flow in targets:
+                            key = "gift" if kind == "gift" else str(tier)
+                            remaining = _hold_remain(quota, flow)
+                            if remaining is None:
+                                claimed[key] = "failed"
+                                continue
+                            if remaining == 0:
+                                claimed[key] = "already"
+                                continue
+                            if not _hold_qualified(quota, flow):
+                                claimed[key] = "ineligible"
+                                continue
+                            if wrote:
+                                await wait(interval)
+                            wrote = True
+                            payload = await request_activity(
+                                record["headers"],
+                                flow,
+                                client=self.client,
+                                role=record["role"],
+                                nickname=record.get("nickname", ""),
+                                avatar=record.get("avatar", ""),
+                                scope=self.scope(),
+                            )
+                            claimed[key] = claim_outcome(payload, flow_id=flow)
+                            if claimed[key] == "invalid_credential":
+                                self._panel_invalidate(record, team_id)
+                                raise ActivityError("invalid_credential")
+                        # 只有真的发过写请求才复查，纯读的运行不额外消耗请求。
+                        if any(item == "claimed" for item in claimed.values()):
+                            confirmed = await self._query(record, "quota", team_id)
+                            for kind, tier, flow in targets:
+                                key = "gift" if kind == "gift" else str(tier)
+                                if claimed[key] != "claimed":
+                                    continue
+                                if _hold_remain(confirmed, flow) == 0:
+                                    continue
+                                claimed[key] = "unconfirmed"
+                            quota = confirmed
+                        row["rewards"] = claimed
+                        row["status"] = _rollup_reward_status(claimed)
+                        self._used(record)
+                    except CredentialError as error:
+                        if error.category == "network":
+                            row["status"] = "failed"
+                        else:
+                            raise ActivityError("storage") from None
+                    except ActivityError as error:
+                        if error.code == "storage":
+                            raise
+                        row["status"] = (
+                            "no_credential"
+                            if error.code == "no_credential"
+                            else "no_role"
+                            if error.code == "missing_role"
+                            else "invalid_credential"
+                            if error.code == "invalid_credential"
+                            else "failed"
+                        )
+                results.append(row)
+            return results
 
     async def run_panel_tasks(
         self,

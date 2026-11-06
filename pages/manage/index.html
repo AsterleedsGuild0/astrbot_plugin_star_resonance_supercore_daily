@@ -121,12 +121,14 @@
 
             <fieldset class="field-group settings-block">
               <legend>自动领取范围</legend>
-              <div class="field">
-                <div class="check-list">
-                  <label class="check-item"><input type="checkbox" checked disabled /><span>每日签到积分（必选）</span></label>
-                  <label class="check-item"><input type="checkbox" disabled /><span>档位礼包与小队成行礼（依赖 #13，尚未开放）</span></label>
-                </div>
+              <div class="switch-list">
+                <button class="switch" type="button" id="auto-team-rewards" role="switch" aria-checked="false">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">小队成行礼与积分档位奖励</span>
+                  <span class="switch-note">在每个领取时刻随每日签到一起领取。成行礼每月 8 日后开放才领；档位礼包只领小队积分已达成的档位</span>
+                </button>
               </div>
+              <small class="field-note">关闭时只领每日签到积分。开启后会用各队员本人凭证真正提交领取请求。</small>
             </fieldset>
           </div>
         </section>

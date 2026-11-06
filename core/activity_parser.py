@@ -74,10 +74,10 @@ SEMANTIC_FLOWS: tuple[dict[str, Any], ...] = (
     {"key": "login_streak_15", "anchors": ({"id": "KIbkAiFVqzRIjJqT9EKwK"},), "fields": ("flowID",)},
     {"key": "login_streak_28", "anchors": ({"id": "Sl4rMD7ZLTNmOpKDIt4Y9"},), "fields": ("flowID",)},
     {"key": "daily_spend_reward", "anchors": ({"id": "A7_r0BridD730YP5XdW0v"},), "fields": ("flowID",)},
-    # 成行礼：插件不领取，但个人状态判断要读它在 holdList 里的 remain，
-    # 所以必须一并解析，不能靠硬编码。
+    # 成行礼：个人状态判断要读它在 holdList 里的 remain，自动领取也用它发
+    # 写请求，所以必须一并解析，不能靠硬编码。
     {"key": "team_gift", "anchors": ({"id": "5aCgq2lHZonBlGCihZYRZ"},), "fields": ("flowID",)},
-    # 小队积分档位礼包：插件不领取，但状态展示要读 remain，同样必须解析。
+    # 小队积分档位礼包：状态展示与自动领取都要用，同样必须解析。
     {"key": "team_points_10", "anchors": ({"id": "TW6Fniu8kjcUD9cBkdwio"},), "fields": ("flowID",)},
     {"key": "team_points_50", "anchors": ({"id": "RT00JjROx-NpXs8jRhife"},), "fields": ("flowID",)},
     {"key": "team_points_100", "anchors": ({"id": "CUatYKA083tf0yGGe5ne8"},), "fields": ("flowID",)},
