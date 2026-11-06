@@ -762,16 +762,14 @@ def test_panel_binding_updates_bound_state(tmp_path):
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
     assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
     assert plugin.store.is_bound("aiocqhttp", "123456")
-def test_panel_save_settings_clears_activity_url_and_flow_map(tmp_path):
-    """清空地址是合法请求：地址与流程编号映射一起清空，不再被 400 拒绝。"""
+def test_panel_clear_activity_clears_url_and_flow_map(tmp_path):
+    """清空地址走专用接口：地址与流程编号映射一起清空，不被 400 拒绝。"""
     module, plugin, _ = load_plugin(tmp_path)
     before = plugin.store.settings_snapshot()
     assert before["activity_url"]
     assert before["activity_flow_map"]
 
-    result = panel_call(module, plugin, "panel_save_settings", body={
-        "activity_url": "", "activity_flow_map": {},
-    })
+    result = panel_call(module, plugin, "panel_clear_activity", body={})
     assert result[0] == "json"
     saved = plugin.store.settings_snapshot()
     assert saved["activity_url"] == ""
@@ -779,11 +777,26 @@ def test_panel_save_settings_clears_activity_url_and_flow_map(tmp_path):
     # 其余设置不受影响。
     assert saved["reminder_times"] == before["reminder_times"]
 
-    # 重新设置地址后映射需要显式写回，不会悄悄回填内置编号。
+    # 重新设置地址后映射需要显式解析写回，不会悄悄回填内置编号。
     assert panel_call(module, plugin, "panel_save_settings", body={
         "activity_url": "https://act.supercore.qq.com/supercore/act/next/index.html",
     })[0] == "json"
     assert plugin.store.settings_snapshot()["activity_flow_map"] == {}
+
+
+def test_panel_save_settings_rejects_flow_map_writes(tmp_path):
+    """流程编号只能由解析写入，设置接口必须拒绝，避免塞进任意 flowId。"""
+    module, plugin, _ = load_plugin(tmp_path)
+    before = plugin.store.settings_snapshot()["activity_flow_map"]
+
+    status, message, code = panel_call(module, plugin, "panel_save_settings", body={
+        "activity_flow_map": {"quota": 99999},
+    })
+    assert status == "error"
+    assert code == 400
+    assert "解析" in message
+    # 拒绝时设置保持原样，不会写进半套配置。
+    assert plugin.store.settings_snapshot()["activity_flow_map"] == before
 
 
 def test_panel_save_settings_is_single_field_realtime(tmp_path):

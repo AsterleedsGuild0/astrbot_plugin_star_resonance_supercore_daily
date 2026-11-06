@@ -816,8 +816,8 @@ def test_settings_page_saves_and_parses_with_clear_confirmation():
     assert ".modal-cancel" in style and "background: #ffffff" in style
     assert ".modal-actions" in style and ".modal-scrim" in style
 
-    # 3) 清空后地址与流程编号映射一起清空。
-    assert 'activity_url: "", activity_flow_map: {}' in source
+    # 3) 清空后地址与流程编号映射一起清空，走专用接口。
+    assert 'bridge.apiPost("panel/clear-activity"' in source
     assert "is-cleared" in source and ".flow-map-item.is-cleared" in style
 
     # 4) 保存并解析走后端实时解析，页面不保留任何内置编号。
