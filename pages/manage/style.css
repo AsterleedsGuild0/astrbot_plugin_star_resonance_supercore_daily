@@ -3572,11 +3572,41 @@ h1 {
   background: var(--bad-soft);
 }
 
+/* 流程编号按用途分组：一组一块四列网格，标题只做轻量分隔，不再套一层卡片边框。 */
+.flow-map-groups {
+  display: grid;
+  gap: 18px;
+  margin-top: 16px;
+}
+
+.flow-map-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+/* 标题右侧拉一条细线，分组边界靠它而不是留白堆出来。 */
+.flow-map-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line-neutral);
+}
+
 .flow-map {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 16px;
+}
+
+/* 只有一个格子的分组（活动 actId）占满整行，避免四列里空出三格。 */
+.flow-map-group.is-single .flow-map {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .flow-map-item {

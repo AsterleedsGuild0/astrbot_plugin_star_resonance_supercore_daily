@@ -1816,16 +1816,40 @@ function setupCustomSettingsControls() {
 
 /* ------------------------------------------------------------------ 定时与设置 */
 
-const FLOW_LABELS = {
-  team_info: "小队信息", team_points: "小队积分", quota: "本人资格", daily_checkin: "每日签到",
-  paid_checkin: "氪金签到", share_daily_task: "每日任务分享", claim_daily_task: "每日任务领取",
-  daily_login_reward: "每日登录礼", login_streak_7: "累登礼 7 天", login_streak_15: "累登礼 15 天",
-  login_streak_28: "累登礼 28 天", daily_spend_reward: "每日消费礼", spend_198: "消费累充 198 元",
-  spend_328: "消费累充 328 元", spend_648: "消费累充 648 元", spend_1280: "消费累充 1280 元",
-  spend_1980: "消费累充 1980 元", spend_3280: "消费累充 3280 元",
-  team_gift: "成行礼", team_points_10: "积分礼 10", team_points_50: "积分礼 50",
-  team_points_100: "积分礼 100", team_points_200: "积分礼 200", team_points_300: "积分礼 300",
-};
+/* 流程编号按用途分组展示，组内顺序即页面顺序；一组一块四列网格。 */
+const FLOW_GROUPS = [
+  { title: "小队", items: [["team_info", "小队信息"], ["team_points", "小队积分"], ["quota", "本人资格"]] },
+  {
+    title: "签到与任务",
+    items: [
+      ["daily_checkin", "每日签到"], ["paid_checkin", "氪金签到"],
+      ["share_daily_task", "每日任务分享"], ["claim_daily_task", "每日任务领取"],
+    ],
+  },
+  {
+    title: "登录礼",
+    items: [
+      ["daily_login_reward", "每日登录礼"], ["login_streak_7", "累登礼 7 天"],
+      ["login_streak_15", "累登礼 15 天"], ["login_streak_28", "累登礼 28 天"],
+    ],
+  },
+  {
+    title: "消费与累充",
+    items: [
+      ["daily_spend_reward", "每日消费礼"], ["spend_198", "消费累充 198 元"],
+      ["spend_328", "消费累充 328 元"], ["spend_648", "消费累充 648 元"],
+      ["spend_1280", "消费累充 1280 元"], ["spend_1980", "消费累充 1980 元"],
+      ["spend_3280", "消费累充 3280 元"],
+    ],
+  },
+  {
+    title: "小队奖励",
+    items: [
+      ["team_gift", "成行礼"], ["team_points_10", "积分礼 10"], ["team_points_50", "积分礼 50"],
+      ["team_points_100", "积分礼 100"], ["team_points_200", "积分礼 200"], ["team_points_300", "积分礼 300"],
+    ],
+  },
+];
 
 function renderTimes() {
   $("time-list").innerHTML = state.times.length
@@ -1956,10 +1980,18 @@ function renderFlowMap(flowMap, actId) {
   // 未设置活动地址时映射为空，只显示占位符；编号一律来自解析结果。
   const cleared = !flowMap || Object.keys(flowMap).length === 0;
   const values = cleared ? {} : flowMap;
-  const act = `<span class="flow-map-item"><span>活动 actId</span><code>${cleared ? "—" : esc(actId)}</code></span>`;
-  $("flow-map-list").innerHTML = act + Object.entries(FLOW_LABELS).map(([key, label]) =>
-    `<span class="flow-map-item${cleared ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${cleared ? "—" : esc(values[key])}</code></span>`
-  ).join("");
+  const cell = (label, value) =>
+    `<span class="flow-map-item${cleared ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${cleared ? "—" : esc(value)}</code></span>`;
+  // actId 不属于任何流程分组：单独成组并占满整行，四列网格里不会空出三格。
+  const head = `<div class="flow-map-group is-single">
+      <h3 class="flow-map-title">活动</h3>
+      <div class="flow-map">${cell("活动 actId", actId)}</div>
+    </div>`;
+  $("flow-map-list").innerHTML = head + FLOW_GROUPS.map((group) => `
+    <div class="flow-map-group">
+      <h3 class="flow-map-title">${esc(group.title)}</h3>
+      <div class="flow-map">${group.items.map(([key, label]) => cell(label, values[key])).join("")}</div>
+    </div>`).join("");
 }
 
 function fillSettings() {
