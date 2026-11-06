@@ -17,6 +17,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import avatars, binding, cards, permissions, reminder, rewards, timeutil
 from .core.activity import ActivityError, ActivityService
+from .core.activity_parser import (
+    ActivityParseError,
+    FLOW_KEYS,
+    parse_activity_page,
+)
 from .core.binding import (
     BareGroupCommandFilter,
     BoundGroupFilter,
@@ -29,7 +34,16 @@ from .core.claims import (
     PANEL_TASKS,
     panel_task_message,
 )
-from .core.credentials import CONSENT_SECTIONS, CONSENT_TEXT, CredentialError, CredentialStore, parse_headers, verify_owner
+from .core.credentials import (
+    CONSENT_SECTIONS,
+    CONSENT_TEXT,
+    ActivityNotConfigured,
+    CredentialError,
+    CredentialStore,
+    activity_scope,
+    parse_headers,
+    verify_owner,
+)
 from .core.qr_login import QRLogin
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from .core.onebot import bot_self_id, group_members, membership_check
@@ -37,7 +51,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.15"
+PLUGIN_VERSION = "v0.10.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -324,6 +338,7 @@ class SupercoreCheckin(Star):
             ("groups", self.panel_groups, "GET"),
             ("bindings", self.panel_bindings, "POST"),
             ("settings", self.panel_save_settings, "POST"),
+            ("parse-activity", self.panel_parse_activity, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
@@ -930,6 +945,13 @@ class SupercoreCheckin(Star):
     async def _complete_login(
         self, event, owner: str, session: dict[str, Any]
     ) -> None:
+        try:
+            scope = self._activity_scope()
+        except ActivityNotConfigured as exc:
+            await self._send_login_chain(
+                event, session, [Comp.Plain(f"{exc}。设置好活动地址后再来登录。")]
+            )
+            return
         qr_prompt = (
             "请用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
             "如需换一张可回复「刷新二维码」，取消请回复「放弃登录」。"
@@ -949,7 +971,7 @@ class SupercoreCheckin(Star):
                         [Comp.Image.fromBytes(png), Comp.Plain(qr_prompt)],
                     )
                     del png
-                    finish_task = asyncio.create_task(login.finish(owner))
+                    finish_task = asyncio.create_task(login.finish(owner, scope=scope))
                     refresh_wait = asyncio.create_task(refresh_event.wait())
                     done, pending = await asyncio.wait(
                         {finish_task, refresh_wait},
@@ -1295,15 +1317,82 @@ class SupercoreCheckin(Star):
             )
             return
         try:
-            normalized = self.store.set_activity_url(text)
+            normalized = self.store.normalize_activity_url(text)
         except SettingsError as exc:
             yield event.plain_result(str(exc))
             return
+        # 换期后接口编号会变，这里顺带解析并写入，避免下个月还要改代码。
+        parsed, parse_error = await self._parse_and_apply_activity_url(normalized)
         await self._scheduler.restart()
+        if parse_error:
+            yield event.plain_result(
+                f"接口编号解析失败：{parse_error}\n"
+                f"活动地址与流程编号均未改动，请核对链接后重试。"
+            )
+            return
         yield event.plain_result(
-            f"已设置本期活动地址并立即生效：\n{normalized}\n"
+            f"已设置本期活动地址并解析接口编号：\n{normalized}\n"
+            f"actId {parsed['act_id']}   活动时间 {parsed['activity_start']} ~ "
+            f"{parsed['activity_end']}\n"
+            f"{len(parsed['flows'])} 项流程编号已更新"
+            f"（累充档位 {'已核对' if parsed['tier_amounts'] else '未核对'}）。\n"
             f"提醒、自动签到与奖励领取已恢复；月末失效后需重新设置。"
         )
+
+    def _activity_scope(self) -> dict[str, Any]:
+        """取本期请求作用域；未设置活动地址时抛 ActivityNotConfigured。
+
+        所有需要活动编号的入口都先过这一关，避免拿空编号去请求。
+        """
+        return activity_scope(self.store.settings_snapshot())
+
+    async def _parse_and_apply_activity_url(
+        self, url: str
+    ) -> tuple[dict[str, Any], str]:
+        """解析活动页并把 actId、时间与流程编号一次性写入设置。
+
+        返回 (解析结果, 错误说明)。先解析成功再落盘：解析失败时连活动地址
+        也不写，避免出现「新地址 + 上一期编号」的半套状态。
+        """
+        try:
+            normalized = self.store.normalize_activity_url(url)
+        except SettingsError as exc:
+            return {}, str(exc)
+        try:
+            parsed = await parse_activity_page(normalized)
+        except (ActivityParseError, OSError, asyncio.TimeoutError) as exc:
+            logger.warning(f"[超核签到] 活动页解析失败：{exc}")
+            return {}, str(exc) or "活动页结构不符合预期"
+        except Exception as exc:  # aiohttp 的异常层次较杂，统一降级为提示
+            logger.warning(f"[超核签到] 活动页解析异常：{type(exc).__name__}: {exc}")
+            return {}, f"{type(exc).__name__}: {exc}"
+
+        flows = {key: int(parsed["flows"][key]) for key in FLOW_KEYS if parsed["flows"].get(key)}
+        payload: dict[str, Any] = {
+            "activity_url": normalized,
+            "act_id": parsed["act_id"],
+            "activity_flow_map": flows,
+            "flow_team_info": flows.get("team_info", 0),
+            "flow_team_points": flows.get("team_points", 0),
+            "flow_quota": flows.get("quota", 0),
+        }
+        if parsed["activity_start"]:
+            payload["activity_start"] = parsed["activity_start"]
+        if parsed["activity_end"]:
+            payload["activity_end"] = parsed["activity_end"]
+        try:
+            self.store.update_settings(payload)
+        except SettingsError as exc:
+            logger.warning(f"[超核签到] 解析结果写入设置失败：{exc}")
+            return {}, str(exc)
+        parsed["activity_url"] = normalized
+        logger.info(
+            "[超核签到] 活动页已解析：actId=%s 流程=%s 项 时间=%s ~ %s 路由=%s%s",
+            parsed["act_id"], len(flows), parsed["activity_start"],
+            parsed["activity_end"], parsed["route"],
+            "" if parsed["route_verified"] else "（未验证）",
+        )
+        return parsed, ""
 
     @_register_supercore_subcommand(supercore, "删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
@@ -1898,7 +1987,7 @@ class SupercoreCheckin(Star):
             for team in self.store.teams(umo):
                 await self._remind_team(team, members, self_id, now_dt, settings)
     async def _run_claims(self) -> None:
-        """Run the daily 522114 job independently from read-only reminders."""
+        """Run the daily check-in job independently from read-only reminders."""
         now_dt = timeutil.now()
         settings = self._activity_settings(now_dt)
         claim_times = self._claim_times()
@@ -2078,7 +2167,7 @@ class SupercoreCheckin(Star):
         )
 
     async def _run_baseline(self) -> None:
-        """Record 00:00 daily points baseline via 522121 for each bound server team."""
+        """Record 00:00 daily points baseline via team_points for each bound team."""
         now_dt = timeutil.now()
         if (now_dt.hour, now_dt.minute) == (23, 59):
             target = timeutil.next_fire(now_dt, ["00:00"])
@@ -2799,6 +2888,39 @@ class SupercoreCheckin(Star):
         settings.pop("bindings", None)
         return json_response({"settings": settings})
 
+    async def panel_parse_activity(self):
+        """解析活动页。apply=false 只预览，apply=true 才写入设置。"""
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        url = payload.get("activity_url")
+        if not isinstance(url, str) or not url.strip():
+            return error_response("请提供活动页地址", status_code=400)
+        apply_changes = payload.get("apply") is True
+        if apply_changes:
+            parsed, parse_error = await self._parse_and_apply_activity_url(url)
+            if parse_error:
+                return error_response(f"解析失败：{parse_error}", status_code=502)
+            await self._scheduler.restart()
+            return json_response({"applied": True, "parsed": parsed})
+        # 预览同样先规范化，非法链接在这里就被拒，不去请求页面。
+        try:
+            normalized = self.store.normalize_activity_url(url)
+        except SettingsError as exc:
+            return error_response(str(exc), status_code=400)
+        try:
+            parsed = await parse_activity_page(normalized)
+        except ActivityParseError as exc:
+            return error_response(f"解析失败：{exc}", status_code=502)
+        except Exception as exc:
+            return error_response(
+                f"解析失败：{type(exc).__name__}: {exc}", status_code=502
+            )
+        return json_response({"applied": False, "parsed": parsed})
+
     async def panel_delete_team(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:
@@ -3237,12 +3359,14 @@ class SupercoreCheckin(Star):
             if not isinstance(owner, str) or not owner.isascii() or not owner.isdigit() or not 5 <= len(owner) <= 12:
                 return error_response("请填写有效的所有者 QQ", status_code=400)
             headers = parse_headers(content)
-            metadata = await verify_owner(headers, owner)
+            metadata = await verify_owner(headers, owner, scope=self._activity_scope())
             await self._cancel_login(owner)
             self.credentials.save(owner, headers, consent_at=timeutil.now().isoformat(), **metadata)
             headers.clear()
             await self._refresh_after_login(owner)
             return json_response({"saved": True})
+        except ActivityNotConfigured as exc:
+            return error_response(str(exc), status_code=409)
         except CredentialError as exc:
             return error_response(str(exc), status_code=400)
         except Exception:

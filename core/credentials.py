@@ -9,11 +9,13 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 from astrbot.api import logger
 from cryptography.fernet import Fernet
 
+from .activity_parser import FLOW_KEYS
 from .http_logging import (
     add_session_secrets,
     log_error,
@@ -49,15 +51,76 @@ _ROLE_SOURCES = {
     "flag": ("flag",),
 }
 ACTIVITY_URL = "https://bgw.xinyue.qq.com/amp2.WPESrv/WPEIndex"
-ACTIVITY_REFERER = (
-    "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/"
-)
-ACTIVITY_FLOW_IDS = frozenset({
-    522109, 522121, 521971, 522114, 522115, 521989, 521972, 521975,
-    521976, 521979, 521980, 521973, 521990, 521991, 521974, 521981,
-    521982, 521983,
-})
-ROLE_FLOW_IDS = ACTIVITY_FLOW_IDS - {522109, 522121}
+# 团队级流程（不携带角色）；其余流程按个人请求处理。
+TEAM_FLOW_KEYS = frozenset({"team_info", "team_points"})
+# 每日签到积分不携带 via_source，这是该流程自身的约定。
+VIA_SOURCE_EXEMPT_KEYS = frozenset({"daily_checkin"})
+
+
+class ActivityNotConfigured(RuntimeError):
+    """尚未设置活动地址或解析编号，本期无法发起任何活动请求。"""
+
+
+def activity_scope(settings: dict | None = None) -> dict:
+    """由设置推导本期请求作用域：actId、白名单、Referer 与 via_source。
+
+    编号全部来自设置里的 activity_flow_map，代码里不保留任何期的硬编码。
+    未设置活动地址时抛 ActivityNotConfigured，由调用方提示用户先去设置，
+    而不是拿上一期的编号去请求。
+    """
+    settings = settings or {}
+    flow_map = settings.get("activity_flow_map") or {}
+    allowed: dict[str, int] = {}
+    for key, value in flow_map.items():
+        if type(value) is int and value > 0:
+            allowed[key] = value
+    try:
+        act_id = int(settings.get("act_id") or 0)
+    except (TypeError, ValueError):
+        act_id = 0
+    url = str(settings.get("activity_url") or "")
+    if not allowed or act_id <= 0 or not url:
+        raise ActivityNotConfigured("尚未设置活动地址，请先设置本期超核活动页链接")
+
+    referer = _referer_from_url(url)
+    origin = _origin_from_url(url)
+    if not referer or not origin:
+        raise ActivityNotConfigured("活动地址无效，请重新设置本期超核活动页链接")
+    return {
+        "act_id": act_id,
+        "via_source": f"C{act_id}",
+        "referer": referer,
+        "origin": origin,
+        "allowed": allowed,
+        "allowed_ids": frozenset(allowed.values()),
+        "team_ids": frozenset(
+            allowed[key] for key in TEAM_FLOW_KEYS if key in allowed
+        ),
+        "exempt_ids": frozenset(
+            allowed[key] for key in VIA_SOURCE_EXEMPT_KEYS if key in allowed
+        ),
+    }
+
+
+def _origin_from_url(url: str) -> str:
+    parts = urlsplit(url.strip()) if isinstance(url, str) else None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _referer_from_url(url: str) -> str:
+    """活动页 URL 去掉文件名即目录形式，与官方页面发出的 Referer 一致。"""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path
+    if not path.endswith("/"):
+        path = path.rsplit("/", 1)[0] + "/"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 CONSENT_SECTIONS = (
     (
         "这次会做什么",
@@ -196,7 +259,7 @@ def _headers(value: object) -> dict[str, str]:
 
 
 def role_from_member(member: dict) -> dict:
-    """Map the self member of 522109 to the activity SDK role schema."""
+    """Map the self member of the team_info flow to the SDK role schema."""
     if not isinstance(member, dict):
         raise CredentialError("identity", "malformed_identity")
     role = {}
@@ -504,7 +567,7 @@ class CredentialStore:
         nickname: str,
         avatar: str,
     ) -> bool:
-        """Refresh the same credential owner's 522109 identity without replacing tokens."""
+        """Refresh the same credential owner's team_info identity without replacing tokens."""
         current = self._records.get(owner_qq)
         if not current or current["headers"] != expected_headers:
             return False
@@ -730,6 +793,7 @@ async def verify_owner(
     *,
     scanned_qq: str | None = None,
     client=None,
+    scope: dict,
 ) -> dict:
     headers = _headers(headers)
     if scanned_qq is not None:
@@ -739,11 +803,18 @@ async def verify_owner(
             raise CredentialError("identity", "mismatch")
     elif not _qq(owner_qq):
         raise CredentialError("identity", "malformed_identity")
-    payload = await request_activity(headers, 522109, client=client)
+    team_info = scope["allowed"].get("team_info")
+    if not team_info:
+        raise ActivityNotConfigured("尚未解析到小队信息流程编号")
+    payload = await request_activity(
+        headers, team_info, client=client, scope=scope
+    )
     return _verify_payload(payload, owner_qq or "", scanned_qq, headers)
 
 
-async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
+async def resolve_claim_role(
+    headers: dict, role: dict, *, client=None, scope: dict
+) -> dict:
     """Read the canonical role without binding or selecting another identity."""
     headers = _headers(headers)
     role = _role(role)
@@ -753,7 +824,7 @@ async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
         async with aiohttp.ClientSession(
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
         ) as session:
-            return await resolve_claim_role(headers, role, client=session)
+            return await resolve_claim_role(headers, role, client=session, scope=scope)
     url = "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList"
     request_headers = {
         **headers,
@@ -761,8 +832,8 @@ async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
         "T-ACT-ENV": "production",
         "T-DEVICE-TYPE": "pc",
         "X-Request-Source": "ceiba",
-        "Origin": "https://act.supercore.qq.com",
-        "Referer": ACTIVITY_REFERER,
+        "Origin": scope["origin"],
+        "Referer": scope["referer"],
     }
     body = {"game_code": "bpm", "device": "both", "num": 5, "scene": "ceiba"}
     visible_url, started = log_request(
@@ -810,7 +881,7 @@ async def resolve_claim_role(headers: dict, role: dict, *, client=None) -> dict:
     ):
         raise CredentialError("identity", "missing_role")
     canonical = role_from_member(matches[0])
-    # gameGopenid in 522109 is not a reliable source of the game's app ID.
+    # gameGopenid in team_info is not a reliable source of the game's app ID.
     return {**role, "game_app_id": canonical["game_app_id"]}
 
 
@@ -822,15 +893,21 @@ async def request_activity(
     role: dict | None = None,
     nickname: str = "",
     avatar: str = "",
+    scope: dict,
 ) -> object:
-    """Allowlisted activity flows used by reads and scheduled reward jobs."""
-    if flow_id not in ACTIVITY_FLOW_IDS:
+    """Allowlisted activity flows used by reads and scheduled reward jobs.
+
+    scope 必须由调用方传入 activity_scope(settings)：白名单、actId、Referer
+    与 via_source 全部来自本期设置，这里不保留任何兜底值。
+    """
+    if flow_id not in scope["allowed_ids"]:
         raise CredentialError("activity")
     headers = _headers(headers)
     if headers.get("T-ACCESS-TOKEN"):
         add_session_secrets(0, (headers["T-ACCESS-TOKEN"],))
     role = _role(role)
-    if flow_id in ROLE_FLOW_IDS and not role:
+    # 团队级流程不要求角色；按本期编号判断，换期后仍成立。
+    if flow_id not in scope["team_ids"] and not role:
         raise CredentialError("identity", "missing_role")
     if (
         not isinstance(nickname, str)
@@ -850,6 +927,7 @@ async def request_activity(
                 role=role,
                 nickname=nickname,
                 avatar=avatar,
+                scope=scope,
             )
     request_headers = {
         **headers,
@@ -857,12 +935,12 @@ async def request_activity(
         "T-ACT-ENV": "production",
         "T-DEVICE-TYPE": "pc",
         "X-Request-Source": "ceiba",
-        "Origin": "https://act.supercore.qq.com",
-        "Referer": ACTIVITY_REFERER,
+        "Origin": scope["origin"],
+        "Referer": scope["referer"],
     }
     body = {
         "biz_id": "supercore",
-        "act_id": 31015,
+        "act_id": scope["act_id"],
         "flow_id": flow_id,
         "role": role,
         "gid": "1488",
@@ -875,17 +953,21 @@ async def request_activity(
                     {"nickName": nickname, "avatar": avatar, "avatarUrl": avatar},
                     ensure_ascii=False,
                 )
-                if flow_id in ROLE_FLOW_IDS
+                if flow_id not in scope["team_ids"]
                 else "{}",
                 "c_frontend_context": json.dumps(
-                    {"via": "", "via_source": "" if flow_id == 522114 else "C31015"}
+                    {
+                        "via": "",
+                        "via_source": "" if flow_id in scope["exempt_ids"]
+                        else scope["via_source"],
+                    }
                 ),
                 "cExtData": {},
             },
             ensure_ascii=False,
         ),
     }
-    params = {"flowId": str(flow_id), "actId": "31015"}
+    params = {"flowId": str(flow_id), "actId": str(scope["act_id"])}
     visible_url, started = log_request(
         "POST",
         ACTIVITY_URL,

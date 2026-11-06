@@ -20,27 +20,9 @@ from . import rewards, timeutil
 STATE_SCHEMA_VERSION = 1
 DEFAULT_GOAL_POINTS = 100
 
-DEFAULT_ACTIVITY_URL = "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
-DEFAULT_FLOW_MAP: dict[str, int] = {
-    "team_info": 522109,
-    "team_points": 522121,
-    "quota": 521971,
-    "daily_checkin": 522114,
-    "paid_checkin": 522115,
-    "share_daily_task": 521989,
-    "claim_daily_task": 521972,
-    "daily_login_reward": 521975,
-    "login_streak_7": 521976,
-    "login_streak_15": 521979,
-    "login_streak_28": 521980,
-    "daily_spend_reward": 521973,
-    "spend_198": 521990,
-    "spend_328": 521991,
-    "spend_648": 521974,
-    "spend_1280": 521981,
-    "spend_1980": 521982,
-    "spend_3280": 521983,
-}
+# 默认不预置任何活动期信息：换期后编号全部变化，写死只会让新装用户
+# 对着上一期的编号发请求。必须先设置活动地址并解析，插件才会工作。
+DEFAULT_ACTIVITY_URL = ""
 DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
     "reminder_times": ["10:00", "17:00", "21:00"],
@@ -53,14 +35,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "login_streak_reward_time": "",
     "daily_spend_reward_time": "",
     "spend_streak_reward_time": "",
-    "activity_start": "2026-11-01 00:00",
-    "activity_end": "2026-11-30 23:59",
+    "activity_start": "",
+    "activity_end": "",
     "activity_url": DEFAULT_ACTIVITY_URL,
-    "act_id": 31015,
-    "flow_team_info": 522109,
-    "flow_team_points": 522121,
-    "flow_quota": 521971,
-    "activity_flow_map": dict(DEFAULT_FLOW_MAP),
+    "act_id": 0,
+    "flow_team_info": 0,
+    "flow_team_points": 0,
+    "flow_quota": 0,
+    "activity_flow_map": {},
     "card_theme": "light",
     "web_theme": "auto",
     "private_login_enabled": True,
@@ -259,31 +241,32 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError("活动页地址必须是字符串")
     merged["activity_url"] = _clean_activity_url(url)
 
+    # 0 表示未配置：新装或刚清空活动地址时就是 0，不能因此报错。
     for key in ("act_id", "flow_team_info", "flow_team_points", "flow_quota"):
         try:
             merged[key] = int(merged.get(key) or 0)
         except (TypeError, ValueError) as exc:
             raise SettingsError(f"{key} 必须是整数") from exc
-        if merged[key] <= 0:
-            raise SettingsError(f"{key} 必须是正整数")
+        if merged[key] < 0:
+            raise SettingsError(f"{key} 不能为负数")
 
     flow_map = merged.get("activity_flow_map")
     if not isinstance(flow_map, dict):
         raise SettingsError("活动流程编号必须是对象")
-    if not flow_map:
-        # 清空活动地址时同时清空映射：保留空对象，不再回填内置编号。
-        merged["activity_flow_map"] = {}
-    else:
-        normalized_flows = {}
-        for key, default in DEFAULT_FLOW_MAP.items():
-            try:
-                value = int(flow_map.get(key, default))
-            except (TypeError, ValueError) as exc:
-                raise SettingsError(f"活动流程 {key} 必须是整数") from exc
-            if value <= 0:
-                raise SettingsError(f"活动流程 {key} 必须是正整数")
-            normalized_flows[key] = value
-        merged["activity_flow_map"] = normalized_flows
+    # 空映射是合法状态：未设置活动地址时没有任何编号可用。
+    # 非空时逐项校验，键集合由解析结果决定，不再补内置默认值。
+    normalized_flows: dict[str, int] = {}
+    for key, value in flow_map.items():
+        if not isinstance(key, str) or not key:
+            raise SettingsError("活动流程编号的键必须是非空字符串")
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise SettingsError(f"活动流程 {key} 必须是整数") from exc
+        if parsed <= 0:
+            raise SettingsError(f"活动流程 {key} 必须是正整数")
+        normalized_flows[key] = parsed
+    merged["activity_flow_map"] = normalized_flows
 
     if merged.get("card_theme") not in CARD_THEMES:
         raise SettingsError("群卡片配色只能是 light 或 dark")
@@ -413,10 +396,27 @@ class Store:
             return copy.deepcopy(merged)
 
     def clear_activity_url(self) -> None:
-        """Clear the current cycle URL after the month-end reset."""
+        """Clear the current cycle URL and its flow ids after the month-end reset.
+
+        编号属于某一期活动，地址清空后继续留着只会让插件对着旧编号发请求，
+        所以一并清掉，等下次设置地址时重新解析。
+        """
         with self._locked():
             self.settings["activity_url"] = ""
+            self.settings["act_id"] = 0
+            self.settings["activity_flow_map"] = {}
+            self.settings["flow_team_info"] = 0
+            self.settings["flow_team_points"] = 0
+            self.settings["flow_quota"] = 0
             self._save_settings()
+
+    @staticmethod
+    def normalize_activity_url(url: str) -> str:
+        """只校验并规范化地址，不落盘。
+
+        设置链接要先解析成功才写设置，所以校验与写入必须能分开调用。
+        """
+        return _clean_activity_url(url)
 
     def set_activity_url(self, url: str) -> str:
         """Validate and store the activity URL, returning the normalized form."""

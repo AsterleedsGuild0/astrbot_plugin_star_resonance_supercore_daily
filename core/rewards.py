@@ -76,7 +76,7 @@ def tier_metadata(points: int, *, embedded: bool = False) -> list[dict[str, Any]
 
 
 def gift_metadata(*, embedded: bool = False) -> list[dict[str, Any]]:
-    """Return formation gift items (flow 522113)."""
+    """Return formation gift items (the team_gift flow)."""
     return [
         {
             "name": name,

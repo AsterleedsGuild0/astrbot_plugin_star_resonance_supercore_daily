@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import re
 import sys
 import zipfile
 from datetime import datetime
@@ -17,6 +19,11 @@ except ImportError as exc:
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "dist"
+
+# 页面里需要带版本指纹的本地资源（style.css / app.js 等）。
+_CACHE_TAG_PATTERN = re.compile(
+    r'(href="\./[\w.-]+\.css|src="\./[\w.-]+\.js)(")'
+)
 
 # 必须打入 zip 的根级文件（缺失时报错）
 REQUIRED_ROOT_FILES = [
@@ -104,7 +111,7 @@ def build_archive(
     plugin_name = read_plugin_name()
     source_version = read_plugin_version()
     package_version = package_version or source_version
-    patch_versions = package_version != source_version
+    cache_tag = _resource_cache_tag()
     output.parent.mkdir(parents=True, exist_ok=True)
 
     package_files = iter_package_files()
@@ -119,11 +126,7 @@ def build_archive(
         for relative in package_files:
             source = ROOT / relative
             archive_name = relative if flat else f"{plugin_name}/{relative}"
-            content = (
-                _patched_file_content(relative, package_version)
-                if patch_versions
-                else None
-            )
+            content = _patched_file_content(relative, package_version, cache_tag)
             if content is None:
                 archive.write(source, archive_name)
             else:
@@ -132,12 +135,30 @@ def build_archive(
     return output
 
 
-def _patched_file_content(relative: str, package_version: str) -> str | None:
-    """如果需要在打包时覆盖版本号，返回修改后的内容。"""
+def _resource_cache_tag() -> str:
+    """页面资源内容指纹：内容一变，URL 就变，浏览器缓存自动失效。"""
+    digest = hashlib.sha256()
+    for relative in ("pages/manage/app.js", "pages/manage/style.css"):
+        path = ROOT / relative
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def _patched_file_content(
+    relative: str, package_version: str, cache_tag: str = ""
+) -> str | None:
+    """如果需要在打包时覆盖版本号或资源指纹，返回修改后的内容。"""
     if relative == "metadata.yaml":
         metadata = read_metadata()
         metadata["version"] = package_version
         return yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False)
+    if cache_tag and relative == "pages/manage/index.html":
+        # 页面静态资源走相对路径，浏览器会长期复用缓存。打包时把版本写进
+        # 查询串，换版本即换 URL，用户无需手动清缓存就能拿到新页面。
+        source = ROOT / relative
+        text = source.read_text(encoding="utf-8")
+        return _CACHE_TAG_PATTERN.sub(rf"\1?{cache_tag}\2", text)
     return None
 
 

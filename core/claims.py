@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 
-# Panel multi-task catalogue. `keys` are DEFAULT_FLOW_MAP names, so the panel and
-# the scheduled jobs share one mapping. Order here is display order only: the
+# Panel multi-task catalogue. `keys` are semantic flow keys; the actual numbers
+# come from the parsed activity page, so the panel and the scheduled jobs share
+# one mapping without any built-in ids. Order here is display order only: the
 # panel executes tasks in the order the administrator selects them.
-# daily_task sends 521989 (share precondition) then 521972 (daily task gift);
-# 522113 and 522116-522120 stay out of PANEL_TASKS.
+# daily_task sends the share precondition first, then the daily task gift; the
+# team gift and team point tiers stay out of PANEL_TASKS.
 PANEL_TASKS = (
     {"id": "daily_checkin", "label": "每日签到", "keys": ("daily_checkin",), "note": "默认"},
     {
@@ -112,8 +113,14 @@ def panel_task_message(task: str, status: str) -> str:
     return PANEL_REWARD_MESSAGES.get(status, PANEL_REWARD_MESSAGES["failed"])
 
 
-def claim_outcome(payload: object, *, flow_id: int) -> str:
-    """Classify a write-flow response without echoing arbitrary server text."""
+def claim_outcome(
+    payload: object, *, flow_id: int, daily_flow_id: int | None = None
+) -> str:
+    """Classify a write-flow response without echoing arbitrary server text.
+
+    daily_flow_id 是本期的每日签到积分编号：该流程的 40006 一律按「已领」
+    处理，其余流程要看服务端文案。编号随期次变化，所以由调用方传入。
+    """
     if not isinstance(payload, dict):
         return "failed"
     outer = _code(payload.get("ret"))
@@ -142,7 +149,7 @@ def claim_outcome(payload: object, *, flow_id: int) -> str:
             return "not_supercore"
         if "尚未满足条件" in msg or "天数不足" in msg:
             return "ineligible"
-        if int(flow_id) == 522114 or "已领" in msg or "次数已用完" in msg:
+        if flow_id == daily_flow_id or "已领" in msg or "次数已用完" in msg:
             return "already"
         return "ineligible"
     return _BUSINESS_RESULTS.get(biz, "failed")

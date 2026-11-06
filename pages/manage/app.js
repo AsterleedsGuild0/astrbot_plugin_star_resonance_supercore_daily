@@ -1705,15 +1705,9 @@ const FLOW_LABELS = {
   login_streak_28: "累登礼 28 天", daily_spend_reward: "每日消费礼", spend_198: "消费累充 198 元",
   spend_328: "消费累充 328 元", spend_648: "消费累充 648 元", spend_1280: "消费累充 1280 元",
   spend_1980: "消费累充 1980 元", spend_3280: "消费累充 3280 元",
+  team_gift: "成行礼", team_points_10: "积分礼 10", team_points_50: "积分礼 50",
+  team_points_100: "积分礼 100", team_points_200: "积分礼 200", team_points_300: "积分礼 300",
 };
-const BUILTIN_FLOW_MAP = {
-  team_info: 522109, team_points: 522121, quota: 521971, daily_checkin: 522114, paid_checkin: 522115,
-  share_daily_task: 521989, claim_daily_task: 521972, daily_login_reward: 521975,
-  login_streak_7: 521976, login_streak_15: 521979, login_streak_28: 521980,
-  daily_spend_reward: 521973, spend_198: 521990, spend_328: 521991, spend_648: 521974,
-  spend_1280: 521981, spend_1980: 521982, spend_3280: 521983,
-};
-const BUILTIN_ACTIVITY_URL = "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html";
 
 function renderTimes() {
   $("time-list").innerHTML = state.times.length
@@ -1772,11 +1766,11 @@ function updateClaimPreview() {
   $("claim-times-preview").textContent = preview.length ? preview.join("、") : "未设置";
 }
 
-function renderFlowMap(flowMap, actId = 31015) {
-  // 空对象表示映射已被清空：保留格子结构，但不再回填内置编号。
+function renderFlowMap(flowMap, actId) {
+  // 未设置活动地址时映射为空，只显示占位符；编号一律来自解析结果。
   const cleared = !flowMap || Object.keys(flowMap).length === 0;
-  const values = cleared ? {} : {...BUILTIN_FLOW_MAP, ...flowMap};
-  const act = `<span class="flow-map-item"><span>活动 actId</span><code>${esc(actId)}</code></span>`;
+  const values = cleared ? {} : flowMap;
+  const act = `<span class="flow-map-item"><span>活动 actId</span><code>${cleared ? "—" : esc(actId)}</code></span>`;
   $("flow-map-list").innerHTML = act + Object.entries(FLOW_LABELS).map(([key, label]) =>
     `<span class="flow-map-item${cleared ? " is-cleared" : ""}"><span>${esc(label)}</span><code>${cleared ? "—" : esc(values[key])}</code></span>`
   ).join("");
@@ -2276,18 +2270,27 @@ $("activity-parse").addEventListener("click", async () => {
   }
   const button = $("activity-parse");
   button.disabled = true;
-  // 解析逻辑尚未接入：命中内置地址时把内置流程编号一并写回，保证映射与地址一致。
-  const matched = url === BUILTIN_ACTIVITY_URL;
-  const patch = matched
-    ? { activity_url: url, activity_flow_map: BUILTIN_FLOW_MAP }
-    : { activity_url: url };
-  const done = await patchSettings(patch, { toast: "活动地址已保存" });
+  // 编号全部来自后端对活动页的实时解析，页面不保留任何内置编号。
+  $("activity-parse-status").textContent = "正在解析活动页…";
+  const result = await bridge.apiPost("panel/parse-activity", {
+    activity_url: url,
+    apply: true,
+  });
   button.disabled = false;
-  if (!done) return;
+  if (result?.error || !result?.parsed) {
+    $("settings-error").textContent = result?.error || "解析失败，请检查链接";
+    $("activity-parse-status").textContent = "";
+    return;
+  }
   delete $("activity-url").dataset.dirty;
-  $("activity-parse-status").textContent = matched
-    ? "已保存并匹配本期内置流程编号；后续换期可在此接入自动解析。"
-    : "已保存地址，暂未识别流程编号，仍保留当前映射；解析逻辑预留中。";
+  const parsed = result.parsed;
+  // 解析结果已写入设置：重新拉取并整页渲染，流程编号映射才会立刻更新。
+  await loadOverview();
+  renderAll();
+  $("activity-url").value = parsed.activity_url || url;
+  $("activity-parse-status").textContent =
+    `已解析 actId ${parsed.act_id}：${Object.keys(parsed.flows || {}).length} 项流程编号已更新，` +
+    `活动时间 ${parsed.activity_start || "未知"} ~ ${parsed.activity_end || "未知"}。`;
 });
 
 $("activity-url").addEventListener("input", (event) => {

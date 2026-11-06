@@ -13,10 +13,10 @@ from astrbot.api import logger
 from . import timeutil
 from .claims import PANEL_TASKS, PANEL_TASK_IDS, claim_outcome
 from .credentials import (
-    CredentialError, CredentialStore, ROLE_FLOW_IDS, request_activity,
-    resolve_claim_role, role_from_member,
+    ActivityNotConfigured, CredentialError, CredentialStore, activity_scope,
+    request_activity, resolve_claim_role, role_from_member,
 )
-from .store import DEFAULT_FLOW_MAP, MAX_TEAM_MEMBERS, Store, TeamError
+from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
 _MESSAGES = {
     "no_credential": "请先私聊 Bot 发送「超核 登录」，再刷新或建队。",
@@ -32,12 +32,18 @@ _MESSAGES = {
     "missing_role": "未找到本人游戏角色，请先登录游戏并刷新小队。",
     "missing_member": "活动队员不存在。",
     "invalid_task": "签到任务无效。",
+    "not_configured": "尚未设置本期活动地址，请先让管理员设置超核活动页链接。",
 }
-_REWARD_FLOWS = {
-    str(points): str(flow)
-    for points, flow in zip((10, 50, 100, 200, 300), range(522116, 522121))
+# 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出，
+# 插件不领取这些流程，只读 holdList 里的 remain 做状态展示。
+REWARD_POINT_KEYS: dict[int, str] = {
+    10: "team_points_10",
+    50: "team_points_50",
+    100: "team_points_100",
+    200: "team_points_200",
+    300: "team_points_300",
 }
-# Panel task id -> DEFAULT_FLOW_MAP keys; one place for both display and execution.
+# Panel task id -> 语义键；编号由本期解析结果给出，代码里不写死。
 _TASK_KEYS = {task["id"]: task["keys"] for task in PANEL_TASKS}
 
 
@@ -66,7 +72,8 @@ def _success(value: object) -> bool:
     return type(value) in (str, int) and str(value) == "0"
 
 
-def _business(payload: object, flow_id: int) -> dict:
+def _business(payload: object, flow_id: int, *, team_flows: frozenset[int] = frozenset()) -> dict:
+    """校验业务响应。team_flows 为本期团队级流程编号，需带 status 字段。"""
     if not isinstance(payload, dict):
         raise ActivityError("format")
     if type(payload.get("ret")) in (str, int) and str(payload["ret"]) == "7001":
@@ -86,7 +93,7 @@ def _business(payload: object, flow_id: int) -> dict:
             raise ActivityError("invalid_credential")
     if not _success(business.get("ret")):
         raise ActivityError("activity")
-    if flow_id in (522109, 522121) and "status" not in business:
+    if flow_id in team_flows and "status" not in business:
         raise ActivityError("format")
     for field in ("status", "errCode"):
         if field in business and not _success(business[field]):
@@ -247,12 +254,23 @@ def _hold_qualified(business: dict, flow_id: int) -> bool:
 
 
 def _personal_quota_state(
-    business: dict, at: datetime, revision: str | None
+    business: dict,
+    at: datetime,
+    revision: str | None,
+    *,
+    daily_flow: int,
+    gift_flow: int,
+    reward_flows: dict[str, int],
 ) -> tuple[dict, int | None, bool]:
+    """holdList 的 key 是接口自己的编号，换期后必须传入本期编号。
+
+    daily_flow 是每日签到积分，gift_flow 是成行礼，reward_flows 是积分档位
+    礼包：全部从本期解析结果取，这里不保留任何默认编号。
+    """
     holds = business.get("holdList")
     if not isinstance(holds, dict):
         raise ActivityError("format")
-    daily = holds.get("522114")
+    daily = holds.get(str(daily_flow))
     remaining = None
     qualified = True
     if isinstance(daily, dict) and daily.get("giftQualified") in (0, "0", False):
@@ -267,22 +285,25 @@ def _personal_quota_state(
         "checked_at": at.isoformat(timespec="seconds"),
         "month": timeutil.month_of(at),
         "credential_revision": revision,
-        "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+        "rewards": {str(points): "unknown" for points in REWARD_POINT_KEYS},
         "checkin": (
             "unknown" if remaining is None else "done" if remaining == 0 else "pending"
         ),
     }
-    gift = holds.get("522113")
+    gift = holds.get(str(gift_flow))
     if at.day >= 8 and isinstance(gift, dict) and "remain" in gift:
         try:
             state["status"] = "claimed" if _integer(gift["remain"]) == 0 else "pending"
         except ActivityError:
             pass
-    for points, flow in _REWARD_FLOWS.items():
-        quota = holds.get(flow)
+    for points, key in REWARD_POINT_KEYS.items():
+        flow = reward_flows.get(key)
+        if not flow:
+            continue
+        quota = holds.get(str(flow))
         if isinstance(quota, dict) and "remain" in quota:
             try:
-                state["rewards"][points] = (
+                state["rewards"][str(points)] = (
                     "claimed" if _integer(quota["remain"]) == 0 else "unclaimed"
                 )
             except ActivityError:
@@ -308,6 +329,32 @@ class ActivityService:
         self._sleep = sleep
         self._locks: dict[str, asyncio.Lock] = {}
         self._slots: dict[str, tuple[str, dict[str, str | None]]] = {}
+
+    def scope(self) -> dict:
+        """本期请求作用域：actId、白名单、Referer 均由设置推导。
+
+        每次调用都重读设置，换月重新解析链接后无需重启插件。
+        未设置活动地址时抛 ActivityError("not_configured")，让所有调用点
+        走已有的错误展示路径，而不是把内部异常直接抛给用户。
+        """
+        try:
+            return activity_scope(self.store.settings_snapshot())
+        except ActivityNotConfigured:
+            raise ActivityError("not_configured") from None
+
+    def flow(self, key: str) -> int:
+        """按语义键取本期编号。未解析到该项时报未配置，不回退默认值。"""
+        value = self.scope()["allowed"].get(key)
+        if not value:
+            raise ActivityError("not_configured")
+        return int(value)
+
+    def reward_flows(self) -> dict[str, int]:
+        """本期积分档位礼包编号；缺失的键直接不出现，由调用方跳过。"""
+        allowed = self.scope()["allowed"]
+        return {
+            key: allowed[key] for key in REWARD_POINT_KEYS.values() if key in allowed
+        }
 
     def _lock(self, team_id: str) -> asyncio.Lock:
         return self._locks.setdefault(team_id, asyncio.Lock())
@@ -376,7 +423,9 @@ class ActivityService:
         raise ActivityError("no_credential")
     async def _claim_role(self, record: dict, role: dict, team_id: str) -> dict:
         try:
-            return await resolve_claim_role(record["headers"], role, client=self.client)
+            return await resolve_claim_role(
+                record["headers"], role, client=self.client, scope=self.scope()
+            )
         except CredentialError as error:
             if error.reason == "invalid_credential":
                 try:
@@ -395,18 +444,33 @@ class ActivityService:
             ) from None
 
     async def _query(
-        self, record: dict, flow_id: int, team_id: str | None = None
+        self,
+        record: dict,
+        key: str,
+        team_id: str | None = None,
     ) -> dict:
+        """按语义键读一次流程。
+
+        编号随期次变化，所以请求侧只认语义键；响应里的 holdList 仍按
+        接口自己的编号索引，读取时用 self.flow(key) 换算。
+        """
+        scope = self.scope()
+        flow_id = scope["allowed"].get(key)
+        if not flow_id:
+            raise ActivityError("not_configured")
+        flow_id = int(flow_id)
         try:
             payload = await request_activity(
                 record["headers"],
                 flow_id,
                 client=self.client,
-                role=record.get("role") if flow_id in ROLE_FLOW_IDS else {},
+                # 团队级流程不携带角色；按本期编号判断，避免换期后错传。
+                role={} if flow_id in scope["team_ids"] else record.get("role"),
                 nickname=record.get("nickname", ""),
                 avatar=record.get("avatar", ""),
+                scope=scope,
             )
-            return _business(payload, flow_id)
+            return _business(payload, flow_id, team_flows=scope["team_ids"])
         except CredentialError as error:
             if error.reason == "missing_role":
                 raise ActivityError("missing_role") from None
@@ -459,7 +523,9 @@ class ActivityService:
                         continue
                     try:
                         if not role_checked:
-                            business = await self._query(record, 522109, team_id)
+                            business = await self._query(
+                                record, "team_info", team_id
+                            )
                             identity = _team_snapshot(business, record)["identity"]
                             if identity is None:
                                 raise ActivityError("missing_role")
@@ -480,8 +546,13 @@ class ActivityService:
                             role=record["role"],
                             nickname=record.get("nickname", ""),
                             avatar=record.get("avatar", ""),
+                            scope=self.scope(),
                         )
-                        status = claim_outcome(payload, flow_id=flow_id)
+                        status = claim_outcome(
+                            payload,
+                            flow_id=flow_id,
+                            daily_flow_id=self.scope()["allowed"].get("daily_checkin"),
+                        )
                         if status == "invalid_credential":
                             raise ActivityError("invalid_credential")
                         result["status"] = status
@@ -511,13 +582,15 @@ class ActivityService:
 
     async def _snapshot(self, record: dict, team_id: str | None = None) -> dict:
         # The two calls share one chosen owner; errors never retry another owner.
-        business = await self._query(record, 522109, team_id)
+        business = await self._query(record, "team_info", team_id)
         snapshot = _team_snapshot(business, record)
         if team_id is not None:
             current = self._team(team_id)
             if current.get("server_team_id") not in (None, snapshot["server_team_id"]):
                 raise ActivityError("team_mismatch")
-        business = await self._query(record, 522121, team_id)
+        business = await self._query(
+            record, "team_points", team_id
+        )
         _attach_points(snapshot, business, self.clock())
         identity = snapshot.pop("identity")
         if identity is not None:
@@ -627,13 +700,15 @@ class ActivityService:
             return result
 
     async def refresh_baseline(self, team_id: str) -> dict:
-        """Read 522121 with one usable team credential and record today's baseline."""
+        """Read team_points with one usable team credential and record today's baseline."""
         async with self._lock(team_id):
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return team
             record = self._select(team, None)
-            business = await self._query(record, 522121, team_id)
+            business = await self._query(
+                record, "team_points", team_id
+            )
             order = list(team.get("activity_order", []))
             raw_points = business.get("points")
             if not isinstance(raw_points, str):
@@ -708,8 +783,17 @@ class ActivityService:
                     state = dict(prev)
                 elif record:
                     try:
-                        business = await self._query(record, 521971, team_id)
-                        state, _, _ = _personal_quota_state(business, at, revision)
+                        business = await self._query(
+                            record, "quota", team_id
+                        )
+                        state, _, _ = _personal_quota_state(
+                            business,
+                            at,
+                            revision,
+                            daily_flow=self.flow("daily_checkin"),
+                            gift_flow=self.flow("team_gift"),
+                            reward_flows=self.reward_flows(),
+                        )
                         self._used(record)
                     except ActivityError as error:
                         logger.warning(f"[超核签到] 成行礼读取失败 code={error.code}")
@@ -739,7 +823,7 @@ class ActivityService:
                             "rewards": (
                                 dict(prev.get("rewards") or {})
                                 if keep_prev
-                                else {points: "unknown" for points in _REWARD_FLOWS}
+                                else {str(points): "unknown" for points in REWARD_POINT_KEYS}
                             ),
                             "checkin": "unknown",
                         }
@@ -764,7 +848,7 @@ class ActivityService:
                         "checked_at": at.isoformat(timespec="seconds"),
                         "month": month,
                         "credential_revision": None,
-                        "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                        "rewards": {str(points): "unknown" for points in REWARD_POINT_KEYS},
                         "checkin": "unknown",
                     }
                 states[member_id] = state
@@ -875,7 +959,7 @@ class ActivityService:
                     "rewards": (
                         dict(prev.get("rewards") or {})
                         if existing_record and prev_same_month and prev.get("rewards")
-                        else {points: "unknown" for points in _REWARD_FLOWS}
+                        else {str(points): "unknown" for points in REWARD_POINT_KEYS}
                     ),
                     "checkin": "unknown",
                 }
@@ -884,7 +968,9 @@ class ActivityService:
                 else:
                     try:
                         # Refresh identity first, including legacy records without a role.
-                        business = await self._query(record, 522109, team_id)
+                        business = await self._query(
+                            record, "team_info", team_id
+                        )
                         identity = _team_snapshot(business, record)["identity"]
                         if identity is None:
                             raise ActivityError("missing_role")
@@ -899,9 +985,16 @@ class ActivityService:
                             result["status"] = "no_credential"
                         else:
                             record = fresh_record
-                            quota = await self._query(record, 521971, team_id)
+                            quota = await self._query(
+                                record, "quota", team_id
+                            )
                             state, remaining, qualified = _personal_quota_state(
-                                quota, at, record["revision"]
+                                quota,
+                                at,
+                                record["revision"],
+                                daily_flow=self.flow("daily_checkin"),
+                                gift_flow=self.flow("team_gift"),
+                                reward_flows=self.reward_flows(),
                             )
                             if remaining is None:
                                 result["status"] = "failed"
@@ -910,15 +1003,21 @@ class ActivityService:
                             elif not qualified:
                                 result["status"] = "not_logged_in"
                             else:
+                                daily_flow = self.flow("daily_checkin")
                                 payload = await request_activity(
                                     record["headers"],
-                                    522114,
+                                    daily_flow,
                                     client=self.client,
                                     role=record["role"],
                                     nickname=record.get("nickname", ""),
                                     avatar=record.get("avatar", ""),
+                                    scope=self.scope(),
                                 )
-                                result["status"] = claim_outcome(payload, flow_id=522114)
+                                result["status"] = claim_outcome(
+                                    payload,
+                                    flow_id=daily_flow,
+                                    daily_flow_id=daily_flow,
+                                )
                                 if result["status"] == "invalid_credential":
                                     try:
                                         invalidated = self.credentials.mark_invalid(
@@ -932,9 +1031,16 @@ class ActivityService:
                                 if result["status"] in {"claimed", "already"}:
                                     # A write response is not proof of the resulting state.
                                     # Re-read once and report unconfirmed instead of success.
-                                    confirmed = await self._query(record, 521971, team_id)
+                                    confirmed = await self._query(
+                                        record, "quota", team_id
+                                    )
                                     state, _, _ = _personal_quota_state(
-                                        confirmed, at, record["revision"]
+                                        confirmed,
+                                        at,
+                                        record["revision"],
+                                        daily_flow=self.flow("daily_checkin"),
+                                        gift_flow=self.flow("team_gift"),
+                                        reward_flows=self.reward_flows(),
                                     )
                                     if state["checkin"] != "done":
                                         if result["status"] == "claimed":
@@ -986,8 +1092,8 @@ class ActivityService:
         """Run the selected panel tasks for one member, in the given order.
 
         The whole run holds one team lock, so the per-task helpers below never
-        take it themselves. Role correction and the first 521971 read are shared;
-        each task re-reads 521971 only after it sent a write request.
+        take it themselves. Role correction and the first quota read are shared;
+        each task re-reads quota only after it sent a write request.
 
         ``on_progress`` is called as ``on_progress(task, None)`` when a task
         starts and ``on_progress(task, status)`` when it finishes, so the panel
@@ -1011,10 +1117,15 @@ class ActivityService:
             if found is None:
                 raise ActivityError("missing_member")
             member_id, mate = found
-            plan = [
-                (task, [int(DEFAULT_FLOW_MAP[key]) for key in _TASK_KEYS[task]])
-                for task in tasks
-            ]
+            # 编号来自本期解析结果；缺项直接报未配置，不回退内置编号。
+            allowed = self.scope()["allowed"]
+            plan = []
+            for task in tasks:
+                keys = _TASK_KEYS[task]
+                missing = [key for key in keys if not allowed.get(key)]
+                if missing:
+                    raise ActivityError("not_configured")
+                plan.append((task, [int(allowed[key]) for key in keys]))
             at = self.clock().astimezone(timeutil.TZ)
             record = self._panel_record(team, mate.get("uid") or "")
             if record is None:
@@ -1054,6 +1165,7 @@ class ActivityService:
                     role=active_record["role"],
                     nickname=active_record.get("nickname", ""),
                     avatar=active_record.get("avatar", ""),
+                    scope=self.scope(),
                 )
 
             for index, (task, flow_ids) in enumerate(plan):
@@ -1112,9 +1224,9 @@ class ActivityService:
         return existing if existing and not existing.get("invalid") else None
 
     async def _panel_prepare(self, record: dict, team_id: str) -> tuple[dict, dict]:
-        """Correct the role once, then read the shared 521971 quota table once."""
+        """Correct the role once, then read the shared quota table once."""
         owner = record["owner_qq"]
-        business = await self._query(record, 522109, team_id)
+        business = await self._query(record, "team_info", team_id)
         identity = _team_snapshot(business, record)["identity"]
         if identity is None:
             raise ActivityError("missing_role")
@@ -1125,41 +1237,43 @@ class ActivityService:
         fresh = self.credentials.usable(owner)
         if not updated or fresh is None:
             raise ActivityError("no_credential")
-        quota = await self._query(fresh, 521971, team_id)
+        quota = await self._query(fresh, "quota", team_id)
         self._used(fresh)
         return fresh, quota
 
     async def _panel_daily(
         self, record: dict, quota: dict, team_id: str, send_write
     ) -> tuple[str, dict]:
-        """522114 keeps the command path's pre-check and post-check semantics."""
-        remaining = _hold_remain(quota, 522114)
+        """daily_checkin keeps the command path's pre-check and post-check semantics."""
+        flow = self.flow("daily_checkin")
+        remaining = _hold_remain(quota, flow)
         if remaining is None:
             return "failed", quota
         if remaining == 0:
             return "already", quota
-        if not _hold_qualified(quota, 522114):
+        if not _hold_qualified(quota, flow):
             return "not_logged_in", quota
-        payload = await send_write(record, 522114)
-        status = claim_outcome(payload, flow_id=522114)
+        payload = await send_write(record, flow)
+        status = claim_outcome(payload, flow_id=flow, daily_flow_id=flow)
         if status == "invalid_credential":
             self._panel_invalidate(record, team_id)
             raise ActivityError("invalid_credential")
         if status not in {"claimed", "already"}:
             return status, quota
-        confirmed = await self._query(record, 521971, team_id)
-        if _hold_remain(confirmed, 522114) != 0:
+        confirmed = await self._query(record, "quota", team_id)
+        if _hold_remain(confirmed, flow) != 0:
             return ("unconfirmed" if status == "claimed" else status), confirmed
         return status, confirmed
 
     async def _panel_share(
         self, record: dict, quota: dict, team_id: str, flow_ids: list[int], send_write
     ) -> tuple[str, dict]:
-        """Share precondition (521989), then the daily task gift (521972).
+        """Share precondition, then the daily task gift.
 
-        521972 reads remain=0 both before the share and after the gift is taken,
-        so only a spent 521989 together with a zero 521972 means "already".
-        A rejected share stops before the gift is requested.
+        claim_daily_task reads remain=0 both before the share and after the gift
+        is taken, so only a spent share_daily_task together with a zero
+        claim_daily_task means "already". A rejected share stops before the gift
+        is requested.
         """
         share_flow, claim_flow = flow_ids
         share_left = _hold_remain(quota, share_flow)
@@ -1181,7 +1295,7 @@ class ActivityService:
             raise ActivityError("invalid_credential")
         if outcome not in {"claimed", "already"}:
             return outcome, quota
-        confirmed = await self._query(record, 521971, team_id)
+        confirmed = await self._query(record, "quota", team_id)
         if outcome == "claimed" and _hold_remain(confirmed, claim_flow) != 0:
             return "unconfirmed", confirmed
         return outcome, confirmed
@@ -1231,7 +1345,7 @@ class ActivityService:
                 if kind in statuses:
                     return kind, quota
             return statuses[0], quota
-        confirmed = await self._query(record, 521971, team_id)
+        confirmed = await self._query(record, "quota", team_id)
         claimed_now = [flow for flow, outcome in outcomes if outcome == "claimed"]
         if claimed_now:
             # Only flows whose write returned `claimed` must flip to remain=0;
@@ -1316,11 +1430,18 @@ class ActivityService:
                     "checked_at": at.isoformat(timespec="seconds"),
                     "month": month,
                     "credential_revision": None,
-                    "rewards": {points: "unknown" for points in _REWARD_FLOWS},
+                    "rewards": {str(points): "unknown" for points in REWARD_POINT_KEYS},
                     "checkin": "unknown",
                 }
         elif quota is not None and record is not None:
-            state = _personal_quota_state(quota, at, record["revision"])[0]
+            state = _personal_quota_state(
+                quota,
+                at,
+                record["revision"],
+                daily_flow=self.flow("daily_checkin"),
+                gift_flow=self.flow("team_gift"),
+                reward_flows=self.reward_flows(),
+            )[0]
         else:
             state = previous
         if daily is not None:

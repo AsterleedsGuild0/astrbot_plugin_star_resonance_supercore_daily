@@ -27,9 +27,6 @@ ACTIVITY_APP_ID = "101813972"
 BASE_CALLBACK = "https://supercore.qq.com/comm-htdocs/login/qc_redirect.html"
 LOGIN_COMPONENT_APP_ID = "716027609"
 ACTIVITY_ORIGIN = "https://act.supercore.qq.com"
-ACTIVITY_REFERER = (
-    ACTIVITY_ORIGIN + "/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
-)
 GRAPH = "https://graph.qq.com"
 AUTHORIZE = GRAPH + "/oauth2.0/authorize"
 SHOW = GRAPH + "/oauth2.0/show"
@@ -800,7 +797,9 @@ class QRLogin:
             raise CredentialError("scan", "expired")
         finally:
             params.clear()
-    async def _exchange(self, owner_qq: str | None = None) -> tuple[dict, str]:
+    async def _exchange(
+        self, owner_qq: str | None = None, *, scope: dict
+    ) -> tuple[dict, str]:
         """Keep tickets/response bodies out of the post-exchange coroutine frame."""
         category = "authorization"
         try:
@@ -868,7 +867,8 @@ class QRLogin:
                     "callback": jsonp_name,
                     "_": str(int(time.time() * 1000)),
                 },
-                headers={"Referer": ACTIVITY_REFERER},
+                # Referer 必须指向本期活动页，否则换期后会被判定为跨站。
+                headers={"Referer": scope["referer"]},
             )
             # Disposal precedes parsing even an unsuccessful exchange response.
             self._discard()
@@ -899,12 +899,14 @@ class QRLogin:
         finally:
             self._discard()
 
-    async def finish(self, owner_qq: str | None = None) -> tuple[dict, dict]:
+    async def finish(
+        self, owner_qq: str | None = None, *, scope: dict
+    ) -> tuple[dict, dict]:
         if not self._started or self._finishing or self._closed:
             raise CredentialError("scan")
         self._finishing = True
         try:
-            headers, scanned = await self._exchange(owner_qq)
+            headers, scanned = await self._exchange(owner_qq, scope=scope)
             status, _, body = await self._request(
                 "GET",
                 ME,
@@ -921,7 +923,7 @@ class QRLogin:
             ):
                 raise CredentialError("authorization")
             metadata = await verify_owner(
-                headers, None, scanned_qq=scanned, client=self._session
+                headers, None, scanned_qq=scanned, client=self._session, scope=scope
             )
             if owner_qq is None or metadata.get("owner_qq") == owner_qq:
                 metadata.pop("owner_qq", None)
