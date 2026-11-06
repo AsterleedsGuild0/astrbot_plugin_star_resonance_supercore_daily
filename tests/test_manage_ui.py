@@ -209,6 +209,121 @@ assert(html.includes("尚未登录游戏"));
         encoding="utf-8",
         errors="replace",
     )
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_member_and_credential_personal_reminder_prefs_rendering():
+    """验证队员卡片与凭证页的个人提醒时段、工作日免打扰与失败提醒编辑器渲染。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const credPart = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
+const elements = {
+  "credentials-list": {innerHTML: "", setAttribute() {}},
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || {value: "", checked: false, disabled: false, hidden: false, textContent: "", setAttribute() {}},
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + credPart, context);
+vm.runInContext(`
+state.overview = {activity: {active: true, days_left: 20}, schedule: {}, bindings: [{platform_id: "aiocqhttp", group_id: "123456"}]};
+const member = {
+  member_id: "11",
+  number: 1,
+  qq: "1001",
+  label: "青岚",
+  group_label: "群中青岚",
+  mapped: true,
+  reminder_enabled: true,
+  checkin_status: "pending",
+  source: "server",
+  source_label: "官方记录",
+  reminder_windows: ["12:00-13:00", "19:00-24:00"],
+  workday_dnd: true,
+};
+const team = {
+  team_id: "t1",
+  server_team_id: "7001",
+  members: [member],
+  points: 10,
+  bound: true,
+  done_today: 0,
+  member_count: 1,
+};
+this.rowHTML = memberRow(member, team);
+state.memberPrefs = {
+  team: "t1",
+  member: "11",
+  windows: ["12:00-13:00", "19:00-24:00"],
+  workdayDnd: true,
+  startInput: "18:00",
+  endInput: "24:00",
+  saving: false,
+  error: "不支持跨午夜时段",
+};
+this.teamWithPrefsHTML = renderTeam(team);
+
+credentials.consent = "说明";
+credentials.rows = [{
+  owner_qq: "1002",
+  initiator_qq: "1002",
+  team_id: "888001",
+  team_name: "个人小队",
+  nickname: "个人玩家乙",
+  initiator_label: "个人玩家乙",
+  claim_mode: "personal",
+  delivery_platform_id: "aiocqhttp",
+  delivery_group_id: "123456",
+  delivery_group_name: "测试群",
+  failure_notify: true,
+  reminder_windows: ["18:00-24:00"],
+  workday_dnd: true,
+  verified: true,
+  invalid: false,
+}];
+credentials.editing = {
+  owner: "1002",
+  qq: "1002",
+  platform: "aiocqhttp",
+  rawWindows: "18:00-24:00",
+  workdayDnd: true,
+  failureNotify: true,
+  saving: false,
+  error: "",
+};
+renderCredentials();
+this.credEditHTML = $("credentials-list").innerHTML;
+`, context);
+assert(context.rowHTML.includes('data-action="member-prefs"'));
+assert(context.rowHTML.includes("提醒时段：时段 12:00-13:00, 19:00-24:00 · 工作日免打扰"));
+assert(context.teamWithPrefsHTML.includes('class="member-prefs-form"'));
+assert(context.teamWithPrefsHTML.includes('data-allow-24="true"'));
+assert(context.teamWithPrefsHTML.includes('data-action="toggle-member-dnd"'));
+assert(context.teamWithPrefsHTML.includes("不支持跨午夜时段"));
+assert(context.credEditHTML.includes("时段 18:00-24:00 · 工作日免打扰"));
+assert(context.credEditHTML.includes('class="credential-prefs-form"'));
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 def test_server_member_and_mapping_rendering():
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     script = r"""

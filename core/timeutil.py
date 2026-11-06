@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+from astrbot.api import logger
+
 from calendar import monthrange
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
 DATETIME_FORMAT = "%Y-%m-%d %H:%M"
+HOLIDAYS_DIR = Path(__file__).resolve().parent / "holidays"
+WORKDAY_DND_START = (8, 0)
+WORKDAY_DND_END = (18, 0)
+
+_holiday_cache: dict[tuple[str, int], dict[str, bool] | None] = {}
+_missing_year_warned: set[tuple[str, int, str]] = set()
+
 
 
 def now() -> datetime:
@@ -34,6 +46,180 @@ def parse_hhmm(value: str) -> tuple[int, int] | None:
         return None
     return hour, minute
 
+def parse_window_point(value: str, *, allow_24: bool = False) -> tuple[int, int] | None:
+    """解析时段端点 HH:MM；结束端点允许 24:00 表示当天结束。"""
+    text = (value or "").strip()
+    if text == "24:00":
+        return (24, 0) if allow_24 else None
+    return parse_hhmm(text)
+
+
+def parse_reminder_windows(value: str | list[str]) -> list[str]:
+    """解析并校验个人提醒时段（如 '12:00-13:00,19:00-24:00' 或列表）。
+
+    两端均为北京时间，含开始、不含结束，24:00 表示当天结束；
+    不接受跨午夜（开始 >= 结束）或格式错误的时段，非法输入抛 ValueError。
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        parts = [part.strip() for part in text.split(",")]
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        if not value:
+            return []
+        parts = [item.strip() for item in value if item.strip()]
+        if any(not item.strip() for item in value):
+            raise ValueError(
+                "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），多个时段用英文逗号分隔"
+            )
+    else:
+        raise ValueError(
+            "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），多个时段用英文逗号分隔"
+        )
+    if not parts or any(not part for part in parts):
+        raise ValueError(
+            "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），多个时段用英文逗号分隔"
+        )
+    if len(parts) > 12:
+        raise ValueError("最多设置 12 个提醒时段")
+    parsed_ranges: list[tuple[tuple[int, int], tuple[int, int], str]] = []
+    seen: set[str] = set()
+    for part in parts:
+        if part.count("-") != 1:
+            raise ValueError(
+                "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），多个时段用英文逗号分隔"
+            )
+        raw_start, raw_end = part.split("-", 1)
+        start = parse_window_point(raw_start, allow_24=False)
+        end = parse_window_point(raw_end, allow_24=True)
+        if start is None or end is None:
+            if parse_window_point(raw_start, allow_24=True) == (24, 0):
+                raise ValueError("开始时刻不能是 24:00，请填 00:00-24:00")
+            raise ValueError(
+                "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），结束时刻可填 24:00"
+            )
+        start_minutes = start[0] * 60 + start[1]
+        end_minutes = end[0] * 60 + end[1]
+        if start_minutes >= end_minutes:
+            if start_minutes > end_minutes:
+                raise ValueError(
+                    f"不支持跨午夜时段 {raw_start.strip()}-{raw_end.strip()}，请拆成两段（例如 {start[0]:02d}:{start[1]:02d}-24:00,00:00-{end[0]:02d}:{end[1]:02d}）"
+                )
+            raise ValueError("时段开始时刻必须早于结束时刻")
+        normalized = f"{start[0]:02d}:{start[1]:02d}-{end[0]:02d}:{end[1]:02d}"
+        if normalized not in seen:
+            seen.add(normalized)
+            parsed_ranges.append((start, end, normalized))
+    parsed_ranges.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in parsed_ranges]
+
+
+def _load_holiday_year(
+    year: int, *, holidays_dir: Path | None = None
+) -> dict[str, bool] | None:
+    base_dir = Path(holidays_dir or HOLIDAYS_DIR).resolve()
+    cache_key = (str(base_dir), int(year))
+    if cache_key in _holiday_cache:
+        return _holiday_cache[cache_key]
+    path = base_dir / f"{int(year)}.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        _holiday_cache[cache_key] = None
+        return None
+    days = raw.get("days") if isinstance(raw, dict) else None
+    if not isinstance(days, list):
+        _holiday_cache[cache_key] = None
+        return None
+    mapping: dict[str, bool] = {}
+    for entry in days:
+        if not isinstance(entry, dict):
+            continue
+        date_str = str(entry.get("date") or "").strip()
+        off = entry.get("isOffDay")
+        if date_str and isinstance(off, bool):
+            mapping[date_str] = off
+    _holiday_cache[cache_key] = mapping
+    return mapping
+
+
+def is_workday(
+    now_dt: datetime, *, holidays_dir: Path | None = None
+) -> bool:
+    """按 holiday-cn 年度数据判定北京时间当天是否为工作日。
+
+    - isOffDay=True 为休息日；
+    - isOffDay=False 为调休上班日（工作日）；
+    - 未列出日期周一到周五为工作日，周六、周日为休息日；
+    - 某年数据缺失时按周一到周五判定，并以 WARNING 记录（每天最多一条）。
+    """
+    current = now_dt.astimezone(TZ) if now_dt.tzinfo else now_dt.replace(tzinfo=TZ)
+    date_str = current.strftime("%Y-%m-%d")
+    year = current.year
+    base_dir = Path(holidays_dir or HOLIDAYS_DIR).resolve()
+    mapping = _load_holiday_year(year, holidays_dir=base_dir)
+    if mapping is None:
+        warn_key = (str(base_dir), year, date_str)
+        if warn_key not in _missing_year_warned:
+            _missing_year_warned.add(warn_key)
+            logger.warning(
+                "[超核签到] 缺少 %d 年节假日数据，工作日免打扰按周一至周五判定",
+                year,
+            )
+        return current.weekday() < 5
+    if date_str in mapping:
+        return not mapping[date_str]
+    return current.weekday() < 5
+
+
+def in_workday_hours(now_dt: datetime) -> bool:
+    """工作时间固定为北京时间 08:00–18:00（含 08:00，不含 18:00）。"""
+    current = now_dt.astimezone(TZ) if now_dt.tzinfo else now_dt.replace(tzinfo=TZ)
+    minutes = current.hour * 60 + current.minute
+    start = WORKDAY_DND_START[0] * 60 + WORKDAY_DND_START[1]
+    end = WORKDAY_DND_END[0] * 60 + WORKDAY_DND_END[1]
+    return start <= minutes < end
+
+
+def in_reminder_windows(now_dt: datetime, windows: list[str] | None) -> bool:
+    """判断时刻是否在个人提醒时段内（未设置时段时全天为 True；含开始、不含结束）。"""
+    if not windows:
+        return True
+    current = now_dt.astimezone(TZ) if now_dt.tzinfo else now_dt.replace(tzinfo=TZ)
+    minutes = current.hour * 60 + current.minute
+    for window in windows:
+        if not isinstance(window, str) or window.count("-") != 1:
+            continue
+        raw_start, raw_end = window.split("-", 1)
+        start = parse_window_point(raw_start, allow_24=False)
+        end = parse_window_point(raw_end, allow_24=True)
+        if start is None or end is None:
+            continue
+        start_minutes = start[0] * 60 + start[1]
+        end_minutes = end[0] * 60 + end[1]
+        if start_minutes <= minutes < end_minutes:
+            return True
+    return False
+
+
+def can_mention_member(
+    now_dt: datetime,
+    user_prefs: dict[str, Any] | None,
+    *,
+    holidays_dir: Path | None = None,
+) -> bool:
+    """判断当前时刻是否可以对某队员发起非凭证失效类 @ 提醒。"""
+    if not isinstance(user_prefs, dict):
+        return True
+    windows = user_prefs.get("reminder_windows")
+    if isinstance(windows, list) and windows:
+        if not in_reminder_windows(now_dt, windows):
+            return False
+    if bool(user_prefs.get("workday_dnd", False)):
+        if is_workday(now_dt, holidays_dir=holidays_dir) and in_workday_hours(now_dt):
+            return False
+    return True
 
 def parse_datetime(value: str) -> datetime | None:
     text = (value or "").strip()

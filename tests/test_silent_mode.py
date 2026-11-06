@@ -682,3 +682,129 @@ def test_panel_credentials_marks_personal_owners_and_failure_notify(tmp_path):
     assert by_owner[PERSONAL_OWNER]["delivery_group_name"] == "测试群"
     assert by_owner[PERSONAL_OWNER]["failure_notify"] is True
     assert by_owner[STRANGER_QQ]["claim_mode"] == "inactive"
+
+
+# ---------------- 验收 8（Issue #34）：按个人领取者的失败提醒遵守个人时段，时段外不 @、进入时段后补发 ----------------
+
+
+def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_while_invalid_cred_ignores_window(
+    tmp_path,
+):
+    module, plugin, context = setup(tmp_path)
+    plugin.store.update_settings(
+        {
+            "reminder_times": ["10:00", "21:00"],
+            "claim_time_source": "custom",
+            "claim_times": ["09:50", "16:50", "20:50"],
+            "auto_team_rewards": False,
+        }
+    )
+    save_credential(plugin, owner=PERSONAL_OWNER, origin=GROUP, team_id=82002)
+    save_credential(plugin, owner=MEMBER_IN_GROUP, origin=GROUP, team_id=82003)
+
+    # PERSONAL_OWNER 与 MEMBER_IN_GROUP 均设置提醒时段 20:00-24:00，PERSONAL_OWNER 开启失败提醒
+    consume(
+        plugin.cmd_reminder_windows(
+            group_event(sender=PERSONAL_OWNER, text="超核 提醒时段 20:00-24:00"),
+            "20:00-24:00",
+        )
+    )
+    consume(plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "开"))
+    consume(
+        plugin.cmd_reminder_windows(
+            group_event(sender=MEMBER_IN_GROUP, text="超核 提醒时段 20:00-24:00"),
+            "20:00-24:00",
+        )
+    )
+
+    # 1) 09:50 自动领取（均在 20:00-24:00 时段外）：
+    #    - MEMBER_IN_GROUP 遇到 7001 凭证失效 → 时段外照常立即 @；
+    #    - PERSONAL_OWNER 遇到 not_logged_in → 时段外不 @，且不记入 notices（notice_sent=False）。
+    plugin.client.responses.extend(
+        [
+            {"ret": 7001, "data": {}},
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=0),
+        ]
+    )
+    run_claims(plugin, day=2, hhmm="09:50")
+
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == MEMBER_IN_GROUP for seg in context.sent[0][1].chain
+    )
+    assert not any(
+        getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
+    )
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        is False
+    )
+
+    # 2) 10:00 提醒时刻仍在时段外：PERSONAL_OWNER 的未发失败提醒仍不补发
+    context.sent.clear()
+    t_morning = datetime(2026, 11, 2, 10, 0, tzinfo=module.timeutil.TZ)
+    module.timeutil.now = lambda: t_morning
+    plugin.store._clock = lambda: t_morning
+    plugin.activity.clock = lambda: t_morning
+    asyncio.run(plugin._run_reminders())
+    assert context.sent == []
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        is False
+    )
+
+    # 3) 20:50 自动领取（进入 20:00-24:00 时段内）：
+    #    PERSONAL_OWNER 仍未登录游戏 → 此时在时段内，立即发出 @ 提醒并记入 notices；
+    #    随后 21:00 提醒时刻因已提醒过，不再重复补发。
+    plugin.client.responses.extend(
+        [
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=0),
+        ]
+    )
+    run_claims(plugin, day=2, hhmm="20:50")
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
+    )
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        is True
+    )
+
+    context.sent.clear()
+    t_night = datetime(2026, 11, 2, 21, 0, tzinfo=module.timeutil.TZ)
+    module.timeutil.now = lambda: t_night
+    plugin.store._clock = lambda: t_night
+    plugin.activity.clock = lambda: t_night
+    asyncio.run(plugin._run_reminders())
+    assert context.sent == []
+
+    # 4) 次日（11-03）：若仅在 09:50（时段外）执行过自动领取且失败，21:00 提醒时刻（时段内）无需再次跑 claim 也会自动补发！
+    plugin.client.responses.extend(
+        [
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=0),
+        ]
+    )
+    run_claims(plugin, day=3, hhmm="09:50")
+    assert context.sent == []
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-03")
+        is False
+    )
+
+    t_day3_night = datetime(2026, 11, 3, 21, 0, tzinfo=module.timeutil.TZ)
+    module.timeutil.now = lambda: t_day3_night
+    plugin.store._clock = lambda: t_day3_night
+    plugin.activity.clock = lambda: t_day3_night
+    asyncio.run(plugin._run_reminders())
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
+    )
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-03")
+        is True
+    )

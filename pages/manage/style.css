@@ -3790,3 +3790,103 @@ h1 {
   background: #f1f3f8;
   color: #1b2130;
 }
+
+/* ------------------------------------------------------------------ 队员个人提醒时段与免打扰 */
+
+.member-prefs-trigger.is-configured {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.member-prefs-form,
+.credential-prefs-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.member-prefs-head {
+  display: grid;
+  gap: 3px;
+}
+
+.member-prefs-head strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.member-prefs-head small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.member-window-list {
+  margin-top: 0;
+}
+
+.member-window-list .list-empty {
+  padding: 0;
+  font-size: 12px;
+}
+
+.member-prefs-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.member-prefs-controls > .field {
+  flex: 0 1 170px;
+  min-width: 140px;
+}
+
+.member-prefs-controls > .member-window-raw {
+  flex: 1 1 280px;
+}
+
+.member-prefs-controls > .btn {
+  height: 36px;
+}
+
+.member-prefs-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.member-prefs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.member-prefs-actions .form-error {
+  width: 100%;
+  margin-right: 0;
+}
+
+.credential-notify {
+  min-width: 155px;
+}
+
+.credential-notify-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.credential-prefs-btn {
+  margin-top: 6px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.credential-prefs-row td {
+  padding: 16px 18px;
+  background: var(--surface-2);
+}

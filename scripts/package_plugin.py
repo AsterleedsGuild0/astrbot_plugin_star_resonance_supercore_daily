@@ -47,7 +47,7 @@ PACKAGE_ROOT_FILES = REQUIRED_ROOT_FILES + OPTIONAL_ROOT_FILES
 PACKAGE_PYTHON_DIRS = ["core"]
 
 # 管理页面及其字体等资源必须保留原目录结构
-PACKAGE_RESOURCE_DIRS = ["pages"]
+PACKAGE_RESOURCE_DIRS = ["pages", "core/holidays"]
 
 
 def iter_package_files() -> list[str]:

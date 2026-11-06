@@ -1551,6 +1551,11 @@ def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
         assert f"{plugin_name}/logo.png" in names
         assert f"{plugin_name}/pages/manage/logo.png" in names
         assert f"{plugin_name}/pages/manage/favicon.png" in names
+        assert f"{plugin_name}/core/holidays/2026.json" in names
+        assert f"{plugin_name}/core/holidays/2027.json" in names
+        assert f"{plugin_name}/core/holidays/LICENSE" in names
+        license_text = zf.read(f"{plugin_name}/core/holidays/LICENSE").decode("utf-8")
+        assert "MIT License" in license_text and "NateScarlet" in license_text
         assert not any(name.endswith("logo.svg") or name.endswith("logo-source.png") for name in names)
         with zf.open(f"{plugin_name}/logo.png") as logo_in_zip:
             with Image.open(logo_in_zip) as zipped_img:

@@ -136,8 +136,30 @@ def _empty_users() -> dict[str, Any]:
     return {"schema_version": USERS_SCHEMA_VERSION, "users": {}}
 
 
+def _default_user_entry() -> dict[str, Any]:
+    return {
+        "failure_notify": False,
+        "reminder_windows": [],
+        "workday_dnd": False,
+    }
+
+
+def _normalize_user_windows(raw_windows: Any) -> list[str]:
+    if isinstance(raw_windows, str):
+        try:
+            return timeutil.parse_reminder_windows(raw_windows)
+        except ValueError:
+            return []
+    if isinstance(raw_windows, list) and all(isinstance(item, str) for item in raw_windows):
+        try:
+            return timeutil.parse_reminder_windows(raw_windows)
+        except ValueError:
+            return []
+    return []
+
+
 def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """归一化跨月保留的个人设置：users[platform_id][qq] = {failure_notify, ...}。"""
+    """归一化跨月保留的个人设置：users[platform_id][qq] = {failure_notify, reminder_windows, workday_dnd, ...}。"""
     normalized = _empty_users()
     if not isinstance(raw, dict) or not isinstance(raw.get("users"), dict):
         return normalized
@@ -159,11 +181,14 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
             ):
                 continue
             kept: dict[str, Any] = {
-                "failure_notify": bool(entry.get("failure_notify", False))
+                "failure_notify": bool(entry.get("failure_notify", False)),
+                "reminder_windows": _normalize_user_windows(
+                    entry.get("reminder_windows", [])
+                ),
+                "workday_dnd": bool(entry.get("workday_dnd", False)),
             }
-            # 保留未来同文件扩展的未知合法字段（如 #34 提醒时段与工作日免打扰）。
             for extra_key, extra_val in entry.items():
-                if extra_key != "failure_notify":
+                if extra_key not in kept:
                     kept[extra_key] = copy.deepcopy(extra_val)
             bucket[clean_qq] = kept
         if bucket:
@@ -593,42 +618,120 @@ class Store:
                 .get(clean_qq)
             )
             if not isinstance(stored, dict):
-                return {"failure_notify": False}
+                return _default_user_entry()
             return {
                 "failure_notify": bool(stored.get("failure_notify", False)),
+                "reminder_windows": _normalize_user_windows(
+                    stored.get("reminder_windows", [])
+                ),
+                "workday_dnd": bool(stored.get("workday_dnd", False)),
                 **{
                     key: copy.deepcopy(value)
                     for key, value in stored.items()
-                    if key != "failure_notify"
+                    if key
+                    not in {
+                        "failure_notify",
+                        "reminder_windows",
+                        "workday_dnd",
+                    }
                 },
             }
 
     def failure_notify_enabled(self, platform_id: str, qq: str) -> bool:
         return bool(self.user_settings(platform_id, qq).get("failure_notify", False))
 
-    def set_failure_notify(
-        self, platform_id: str, qq: str, enabled: bool
+    def reminder_windows(self, platform_id: str, qq: str) -> list[str]:
+        return list(self.user_settings(platform_id, qq).get("reminder_windows") or [])
+
+    def workday_dnd_enabled(self, platform_id: str, qq: str) -> bool:
+        return bool(self.user_settings(platform_id, qq).get("workday_dnd", False))
+
+    def update_user_settings(
+        self,
+        platform_id: str,
+        qq: str,
+        *,
+        failure_notify: bool | None = None,
+        reminder_windows: str | list[str] | None = None,
+        workday_dnd: bool | None = None,
     ) -> dict[str, Any]:
-        """写入个人自动领取失败提醒开关，保存在每月重置的 state 之外。"""
+        """校验并原子写入指定平台与 QQ 的个人设置（跨月保留）。"""
         if not isinstance(platform_id, str) or not platform_id.strip():
             raise SettingsError("platform_id 必须是非空字符串")
         clean_qq = str(qq or "").strip()
         if not clean_qq.isascii() or not clean_qq.isdecimal():
             raise SettingsError("QQ 号必须是数字字符串")
-        if type(enabled) is not bool:
+        if failure_notify is not None and type(failure_notify) is not bool:
             raise SettingsError("失败提醒开关必须是布尔值")
+        if workday_dnd is not None and type(workday_dnd) is not bool:
+            raise SettingsError("工作日免打扰开关必须是布尔值")
+        parsed_windows: list[str] | None = None
+        if reminder_windows is not None:
+            try:
+                parsed_windows = timeutil.parse_reminder_windows(reminder_windows)
+            except ValueError as exc:
+                raise SettingsError(str(exc)) from exc
         clean_platform = platform_id.strip()
         with self._lock:
             updated = copy.deepcopy(self.users)
+            bucket = updated.setdefault("users", {}).setdefault(clean_platform, {})
+            existing = bucket.get(clean_qq)
             entry = (
-                updated.setdefault("users", {})
-                .setdefault(clean_platform, {})
-                .setdefault(clean_qq, {})
+                {
+                    **_default_user_entry(),
+                    **copy.deepcopy(existing),
+                }
+                if isinstance(existing, dict)
+                else _default_user_entry()
             )
-            entry["failure_notify"] = enabled
+            if failure_notify is not None:
+                entry["failure_notify"] = failure_notify
+            if parsed_windows is not None:
+                entry["reminder_windows"] = parsed_windows
+            if workday_dnd is not None:
+                entry["workday_dnd"] = workday_dnd
+            bucket[clean_qq] = entry
             _write_json(self.users_path, updated)
             self.users = updated
             return copy.deepcopy(entry)
+
+    def set_failure_notify(
+        self, platform_id: str, qq: str, enabled: bool
+    ) -> dict[str, Any]:
+        """写入个人自动领取失败提醒开关，保存在每月重置的 state 之外。"""
+        return self.update_user_settings(
+            platform_id, qq, failure_notify=enabled
+        )
+
+    def set_reminder_windows(
+        self, platform_id: str, qq: str, windows: str | list[str]
+    ) -> dict[str, Any]:
+        """写入个人提醒时段（空字符串或空列表清除），保存在每月重置的 state 之外。"""
+        return self.update_user_settings(
+            platform_id, qq, reminder_windows=windows
+        )
+
+    def set_workday_dnd(
+        self, platform_id: str, qq: str, enabled: bool
+    ) -> dict[str, Any]:
+        """写入工作日免打扰开关，保存在每月重置的 state 之外。"""
+        return self.update_user_settings(
+            platform_id, qq, workday_dnd=enabled
+        )
+
+    def can_mention_user(
+        self,
+        platform_id: str,
+        qq: str,
+        now_dt: datetime | None = None,
+        *,
+        holidays_dir: Path | None = None,
+    ) -> bool:
+        """判断指定时刻是否可以对某成员发起非凭证失效类 @ 提醒。"""
+        prefs = self.user_settings(platform_id, qq)
+        return timeutil.can_mention_member(
+            now_dt or self._clock(), prefs, holidays_dir=holidays_dir
+        )
     # ---- 小队 ----
 
     def teams(self, umo: str | None = None) -> list[dict[str, Any]]:

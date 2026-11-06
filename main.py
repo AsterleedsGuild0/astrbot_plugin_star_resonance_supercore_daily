@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.13.2"
+PLUGIN_VERSION = "v0.14.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -193,6 +193,24 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "category": "签到",
         "usage_suffix": "失败提醒 [开|关|查看]",
         "summary": "设置个人自动领取遇到未登录游戏、未确认或失败时是否 @ 本人",
+        "scopes": ("group",),
+        "admin_badge": "",
+    },
+    {
+        "name": "提醒时段",
+        "handler": "cmd_reminder_windows",
+        "category": "签到",
+        "usage_suffix": "提醒时段 [HH:MM-HH:MM,...|清除]",
+        "summary": "查看或设置本人可被 @ 提醒的时段（如 18:00-24:00）",
+        "scopes": ("group",),
+        "admin_badge": "",
+    },
+    {
+        "name": "工作日免打扰",
+        "handler": "cmd_workday_dnd",
+        "category": "签到",
+        "usage_suffix": "工作日免打扰 [开|关]",
+        "summary": "设置本人工作日工作时间（08:00–18:00）是否不 @",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -375,10 +393,12 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
+            ("teams/<team_id>/member-settings", self.panel_member_settings, "POST"),
             ("claim-progress", self.panel_claim_progress, "GET"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
+            ("user-settings", self.panel_user_settings, "POST"),
             ("logs", self.panel_logs, "GET"),
             ("log-level", self.panel_log_level, "GET"),
             ("log-level", self.panel_set_log_level, "POST"),
@@ -1959,6 +1979,94 @@ class SupercoreCheckin(Star):
             )
             return
         yield event.plain_result(f"用法：{cmd_usage}")
+    def _format_user_reminder_settings(self, platform_id: str, qq: str) -> str:
+        prefs = self.store.user_settings(platform_id, qq)
+        windows = prefs.get("reminder_windows") or []
+        win_text = "、".join(windows) if windows else "全天可 @"
+        dnd_text = (
+            "已开启（工作日 08:00–18:00 不 @）"
+            if prefs.get("workday_dnd")
+            else "已关闭"
+        )
+        return (
+            f"个人提醒时段：{win_text}\n"
+            f"工作日免打扰：{dnd_text}\n"
+            "（凭证失效提示不受时段限制）"
+        )
+
+    @_register_supercore_subcommand(
+        supercore, "提醒时段", priority=HANDLER_PRIORITY
+    )
+    async def cmd_reminder_windows(
+        self, event: AstrMessageEvent, raw_windows: str = ""
+    ):
+        """查看、设置或清除本人的可提醒时段（跨月保留）。"""
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
+        if not group_id:
+            return
+        self._log_command(event, "提醒时段")
+        text = " ".join((event.get_message_str() or "").strip().split())
+        after_sub = ""
+        marker = "提醒时段"
+        if marker in text:
+            after_sub = text.split(marker, 1)[1].strip()
+        arg = after_sub or (raw_windows or "").strip()
+        if arg in {"", "查看"}:
+            yield event.plain_result(
+                self._format_user_reminder_settings(platform_id, sender)
+            )
+            return
+        if arg in {"清除", "清空"}:
+            self.store.set_reminder_windows(platform_id, sender, [])
+            yield event.plain_result(
+                "已清除个人提醒时段，恢复为全天可 @。\n"
+                + self._format_user_reminder_settings(platform_id, sender)
+            )
+            return
+        try:
+            updated = self.store.set_reminder_windows(platform_id, sender, arg)
+        except SettingsError as exc:
+            yield event.plain_result(
+                f"{exc}\n用法：{self._cmd(umo, '提醒时段 18:00-24:00')}（多个时段用英文逗号分隔，发送「{self._cmd(umo, '提醒时段 清除')}」恢复全天可 @）"
+            )
+            return
+        win_text = "、".join(updated.get("reminder_windows") or [])
+        yield event.plain_result(
+            f"已设置个人提醒时段：{win_text}（含开始、不含结束；时段外状态卡片照常发送，只是不 @ 你）。"
+        )
+
+    @_register_supercore_subcommand(
+        supercore, "工作日免打扰", priority=HANDLER_PRIORITY
+    )
+    async def cmd_workday_dnd(self, event: AstrMessageEvent, action: str = ""):
+        """查看或切换本人的工作日免打扰开关（工作日 08:00–18:00 不 @，跨月保留）。"""
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
+        if not group_id:
+            return
+        self._log_command(event, "工作日免打扰")
+        choice = (action or "").strip()
+        if choice in {"", "查看"}:
+            yield event.plain_result(
+                self._format_user_reminder_settings(platform_id, sender)
+            )
+            return
+        if choice == "开":
+            self.store.set_workday_dnd(platform_id, sender, True)
+            yield event.plain_result(
+                "已开启工作日免打扰：法定工作日（含调休上班日）08:00–18:00 不 @ 你；休息日照常提醒。"
+            )
+            return
+        if choice == "关":
+            self.store.set_workday_dnd(platform_id, sender, False)
+            yield event.plain_result("已关闭工作日免打扰。")
+            return
+        yield event.plain_result(
+            f"用法：{self._cmd(umo, '工作日免打扰 开')} 或 {self._cmd(umo, '工作日免打扰 关')}"
+        )
 
     @_register_supercore_subcommand(
         supercore, "撤销", priority=HANDLER_PRIORITY
@@ -2185,7 +2293,7 @@ class SupercoreCheckin(Star):
             self_id = await bot_self_id(self.context, platform_id)
             for team in self.store.teams(umo):
                 await self._remind_team(team, members, self_id, now_dt, settings)
-
+        await self._flush_pending_personal_failure_notices(now_dt)
     async def _run_claims(self) -> None:
         """按人区分执行自动领取：已登记小队走小队路径，其余可用凭证按个人路径领取。"""
         now_dt = timeutil.now()
@@ -2399,21 +2507,43 @@ class SupercoreCheckin(Star):
             )
             check_platform = target_platform or origin_platform
             if check_platform:
-                failure_notify = self.store.failure_notify_enabled(
-                    check_platform, notify_qq
-                ) or self.store.failure_notify_enabled(check_platform, owner_qq)
+                notify_prefs = self.store.user_settings(check_platform, notify_qq)
+                owner_prefs = self.store.user_settings(check_platform, owner_qq)
+                failure_notify = bool(
+                    notify_prefs.get("failure_notify")
+                    or owner_prefs.get("failure_notify")
+                )
+                reminder_windows = list(
+                    notify_prefs.get("reminder_windows")
+                    or owner_prefs.get("reminder_windows")
+                    or []
+                )
+                workday_dnd = bool(
+                    notify_prefs.get("workday_dnd")
+                    or owner_prefs.get("workday_dnd")
+                )
             else:
                 failure_notify = any(
                     self.store.failure_notify_enabled(plat, notify_qq)
                     or self.store.failure_notify_enabled(plat, owner_qq)
                     for plat, _ in bound_pairs
                 )
+                reminder_windows = []
+                workday_dnd = False
+                for plat, _ in bound_pairs:
+                    prefs = self.store.user_settings(plat, notify_qq)
+                    if prefs.get("reminder_windows") or prefs.get("workday_dnd"):
+                        reminder_windows = list(prefs.get("reminder_windows") or [])
+                        workday_dnd = bool(prefs.get("workday_dnd"))
+                        break
             routing[owner_qq] = {
                 "claim_mode": "personal" if eligible else "inactive",
                 "platform_id": target_platform,
                 "group_id": target_group,
                 "notify_qq": notify_qq,
                 "failure_notify": failure_notify,
+                "reminder_windows": reminder_windows,
+                "workday_dnd": workday_dnd,
             }
         return routing
 
@@ -2447,6 +2577,7 @@ class SupercoreCheckin(Star):
 
     async def _run_personal_claims(self, slot: str, today: str) -> None:
         """个人路径：对未在已绑定群登记小队、且满足前提的可用凭证所有者静默领取每日积分。"""
+        now_dt = timeutil.now()
         targets = await self._personal_claim_targets()
         if not targets:
             return
@@ -2464,7 +2595,13 @@ class SupercoreCheckin(Star):
                     error.code,
                 )
                 await self._notify_personal_failure(
-                    owner, notify_qq, "failed", platform_id, group_id, today
+                    owner,
+                    notify_qq,
+                    "failed",
+                    platform_id,
+                    group_id,
+                    today,
+                    now_dt=now_dt,
                 )
                 continue
             status = str(result.get("status") or "failed")
@@ -2477,9 +2614,39 @@ class SupercoreCheckin(Star):
             )
             if status == "invalid_credential" or status in store_module.PERSONAL_FAILURE_KINDS:
                 await self._notify_personal_failure(
-                    owner, notify_qq, status, platform_id, group_id, today
+                    owner,
+                    notify_qq,
+                    status,
+                    platform_id,
+                    group_id,
+                    today,
+                    now_dt=now_dt,
                 )
 
+    async def _flush_pending_personal_failure_notices(
+        self, now_dt: datetime
+    ) -> None:
+        """提醒时刻补发：早前在时段外未 @ 出去的个人自动领取失败提醒，进入可提醒时段后补发。"""
+        today = timeutil.today(now_dt)
+        today_claims = self.store.owner_claims_today(today)
+        if not today_claims:
+            return
+        targets = await self._personal_claim_targets()
+        for owner, notify_qq, platform_id, group_id in targets:
+            latest = today_claims.get(owner)
+            if not isinstance(latest, dict):
+                continue
+            status = str(latest.get("status") or "")
+            if status in store_module.PERSONAL_FAILURE_KINDS:
+                await self._notify_personal_failure(
+                    owner,
+                    notify_qq,
+                    status,
+                    platform_id,
+                    group_id,
+                    today,
+                    now_dt=now_dt,
+                )
     def _usable_credential_rows(self) -> list[dict[str, Any]]:
         try:
             return [
@@ -2492,6 +2659,11 @@ class SupercoreCheckin(Star):
         except CredentialError:
             return []
 
+    def _can_mention(
+        self, platform_id: str, qq: str, now_dt: datetime
+    ) -> bool:
+        return self.store.can_mention_user(platform_id, qq, now_dt)
+
     async def _notify_personal_failure(
         self,
         owner: str,
@@ -2500,12 +2672,15 @@ class SupercoreCheckin(Star):
         platform_id: str,
         group_id: str,
         today: str,
+        *,
+        now_dt: datetime | None = None,
     ) -> None:
-        """个人自动领取失败提醒：凭证失效默认 @ 一次，其他失败仅在本人开启开关后同一天同一种 @ 一次。"""
+        """个人自动领取失败提醒：凭证失效默认 @ 一次，其他失败仅在本人开启开关且处于可提醒时段内 @ 一次。"""
         if not self.store.is_bound(platform_id, group_id):
             return
         if kind not in CLAIM_MESSAGES:
             return
+        check_dt = now_dt or timeutil.now()
         if kind != "invalid_credential":
             if kind not in store_module.PERSONAL_FAILURE_KINDS:
                 return
@@ -2513,6 +2688,19 @@ class SupercoreCheckin(Star):
                 platform_id, notify_qq
             ) or self.store.failure_notify_enabled(platform_id, owner)
             if not enabled:
+                return
+            # 时段外不 @，也不记入 notices，留待进入可提醒时段后补发。
+            notify_prefs = self.store.user_settings(platform_id, notify_qq)
+            owner_prefs = self.store.user_settings(platform_id, owner)
+            effective_prefs = (
+                notify_prefs
+                if (
+                    notify_prefs.get("reminder_windows")
+                    or notify_prefs.get("workday_dnd")
+                )
+                else owner_prefs
+            )
+            if not timeutil.can_mention_member(check_dt, effective_prefs):
                 return
         if self.store.notice_sent(owner, kind, day=today):
             return
@@ -2793,7 +2981,13 @@ class SupercoreCheckin(Star):
             baseline=baseline,
             points_dropped=set(day.get("points_dropped") or []),
         )
-        pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
+        platform_id = str(team["platform_id"])
+        all_pending = [qq for qq in reminder.pending_members(rows) if qq in present_ids]
+        pending = [
+            qq
+            for qq in all_pending
+            if self._can_mention(platform_id, qq, now_dt)
+        ]
         points = self.store.points(team)
         goal_points = (
             int(team.get("goal_points") or 100)
@@ -2852,6 +3046,8 @@ class SupercoreCheckin(Star):
                     or record["revision"] != state.get("credential_revision")
                     or str(state.get("checked_at", ""))[:10] != today
                 ):
+                    continue
+                if not self._can_mention(platform_id, qq, now_dt):
                     continue
                 if (
                     now_dt.day >= 8
@@ -2938,6 +3134,14 @@ class SupercoreCheckin(Star):
             chain.append(
                 Comp.Plain(
                     "\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"
+                )
+            )
+        elif all_pending:
+            chain.append(
+                Comp.Plain(
+                    f"{reminder.REMINDER_MARKER}{team_name}\n今天仍有队员尚未签到（当前在免打扰时段外，暂不 @），完成后发送 "
+                    + self._cmd(team["umo"], "已签")
+                    + " 刷新状态。"
                 )
             )
         else:
@@ -3036,6 +3240,7 @@ class SupercoreCheckin(Star):
         crossed_tiers: list[int],
         settings: dict[str, Any],
     ) -> None:
+        platform_id = str(team["platform_id"])
         unconfirmed: list[str] = []
         tier_unconfirmed: dict[str, list[str]] = {}
         if team.get("server_team_id") is not None:
@@ -3047,6 +3252,7 @@ class SupercoreCheckin(Star):
                     or qq not in present_ids
                     or qq not in team["members"]
                     or qq in team.get("opted_out", [])
+                    or not self._can_mention(platform_id, qq, now_dt)
                 ):
                     continue
                 state = team.get("gift_states", {}).get(member_id, {})
@@ -3060,7 +3266,11 @@ class SupercoreCheckin(Star):
                             unconfirmed.append(qq)
         else:
             for qq in team.get("members", []):
-                if qq in present_ids and qq not in unconfirmed:
+                if (
+                    qq in present_ids
+                    and qq not in unconfirmed
+                    and self._can_mention(platform_id, qq, now_dt)
+                ):
                     unconfirmed.append(qq)
             for tier in crossed_tiers:
                 tier_unconfirmed[str(tier)] = list(unconfirmed)
@@ -3264,6 +3474,22 @@ class SupercoreCheckin(Star):
                 )
                 if team.get("server_team_id") is None:
                     member["label"] = group_label
+                user_prefs = (
+                    self.store.user_settings(team["platform_id"], qq)
+                    if qq
+                    else {
+                        "failure_notify": False,
+                        "reminder_windows": [],
+                        "workday_dnd": False,
+                    }
+                )
+                member["reminder_windows"] = list(
+                    user_prefs.get("reminder_windows") or []
+                )
+                member["workday_dnd"] = bool(user_prefs.get("workday_dnd", False))
+                member["failure_notify"] = bool(
+                    user_prefs.get("failure_notify", False)
+                )
             reward_rows = rewards.tier_metadata(points, embedded=True)
             if team.get("server_team_id") is not None:
                 gift_claimers, tier_claimers = reminder.build_reward_claimers(
@@ -3650,6 +3876,129 @@ class SupercoreCheckin(Star):
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
 
+    async def panel_member_settings(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        target_qq = ""
+        member_label = ""
+        member_id = str(payload.get("member_id") or "").strip()
+        raw_qq = str(payload.get("qq") or "").strip()
+        if team.get("server_team_id") is not None:
+            if member_id:
+                mate = (team.get("activity_members") or {}).get(member_id)
+                if mate is None:
+                    return error_response("活动队员不存在", status_code=404)
+                target_qq = str(mate.get("reminder_qq") or "").strip()
+                member_label = str(mate.get("name") or member_id).strip()
+            elif raw_qq:
+                mate = next(
+                    (
+                        item
+                        for item in (team.get("activity_members") or {}).values()
+                        if str(item.get("reminder_qq") or "") == raw_qq
+                    ),
+                    None,
+                )
+                if mate is None:
+                    return error_response("该群成员未对应到本小队队员", status_code=404)
+                target_qq = raw_qq
+                member_id = str(mate.get("member_id") or "")
+                member_label = str(mate.get("name") or raw_qq).strip()
+            if not target_qq:
+                return error_response("请先将活动队员对应到群成员后再设置提醒时段", status_code=400)
+        else:
+            if raw_qq not in (team.get("members") or []):
+                return error_response("队员不存在", status_code=404)
+            target_qq = raw_qq
+            member_label = str((team.get("member_labels") or {}).get(raw_qq) or raw_qq)
+        return self._apply_panel_user_settings(
+            platform_id=str(team["platform_id"]),
+            qq=target_qq,
+            payload=payload,
+            log_context=f"team={team_id} member={member_id or target_qq} label={member_label}",
+        )
+
+    async def panel_user_settings(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        qq = str(payload.get("qq") or payload.get("owner_qq") or "").strip()
+        if not re.fullmatch(r"[1-9]\d{4,11}", qq):
+            return error_response("请填写有效的 QQ 号", status_code=400)
+        platform_id = str(payload.get("platform_id") or "").strip()
+        if not platform_id:
+            bindings = self.store.settings_snapshot().get("bindings") or []
+            if bindings:
+                platform_id = str(bindings[0]["platform_id"])
+            else:
+                platforms = sorted(self._platforms())
+                platform_id = platforms[0] if platforms else "aiocqhttp"
+        return self._apply_panel_user_settings(
+            platform_id=platform_id,
+            qq=qq,
+            payload=payload,
+            log_context=f"user={qq}",
+        )
+
+    def _apply_panel_user_settings(
+        self,
+        *,
+        platform_id: str,
+        qq: str,
+        payload: dict[str, Any],
+        log_context: str,
+    ):
+        kwargs: dict[str, Any] = {}
+        if "reminder_windows" in payload:
+            raw_win = payload["reminder_windows"]
+            if not isinstance(raw_win, (str, list)):
+                return error_response(
+                    "时段格式应为 HH:MM-HH:MM（如 18:00-24:00），多个时段用英文逗号分隔",
+                    status_code=400,
+                )
+            kwargs["reminder_windows"] = raw_win
+        if "workday_dnd" in payload:
+            if type(payload["workday_dnd"]) is not bool:
+                return error_response("工作日免打扰开关必须是布尔值", status_code=400)
+            kwargs["workday_dnd"] = payload["workday_dnd"]
+        if "failure_notify" in payload:
+            if type(payload["failure_notify"]) is not bool:
+                return error_response("失败提醒开关必须是布尔值", status_code=400)
+            kwargs["failure_notify"] = payload["failure_notify"]
+        if not kwargs:
+            return error_response("请提供要修改的个人提醒设置", status_code=400)
+        try:
+            updated = self.store.update_user_settings(platform_id, qq, **kwargs)
+        except SettingsError as exc:
+            return error_response(str(exc), status_code=400)
+        logger.info(
+            "[超核签到] 面板修改队员个人设置 source=panel platform=%s qq=%s %s reminder_windows=%s workday_dnd=%s failure_notify=%s",
+            platform_id,
+            qq,
+            log_context,
+            ",".join(updated.get("reminder_windows") or []) or "all_day",
+            str(bool(updated.get("workday_dnd"))).lower(),
+            str(bool(updated.get("failure_notify"))).lower(),
+        )
+        return json_response(
+            {
+                "platform_id": platform_id,
+                "qq": qq,
+                "reminder_windows": list(updated.get("reminder_windows") or []),
+                "workday_dnd": bool(updated.get("workday_dnd", False)),
+                "failure_notify": bool(updated.get("failure_notify", False)),
+            }
+        )
     async def panel_claim_member(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:
@@ -3967,6 +4316,10 @@ class SupercoreCheckin(Star):
                         group_names.get(delivery_pair) if delivery_pair else None
                     ),
                     "failure_notify": bool(route_info["failure_notify"]),
+                    "reminder_windows": list(
+                        route_info.get("reminder_windows") or []
+                    ),
+                    "workday_dnd": bool(route_info.get("workday_dnd", False)),
                     "today_claim": today_claims.get(owner_qq),
                 }
             )

@@ -312,12 +312,19 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     """个人设置按平台 + QQ 存放在 users.json，跨月清空小队数据时保留。"""
     store, clock = make_store(tmp_path, "2026-11-30 23:50")
     assert store.failure_notify_enabled("bot-a", "1001") is False
-    assert store.user_settings("bot-a", "1001") == {"failure_notify": False}
+    assert store.user_settings("bot-a", "1001") == {
+        "failure_notify": False,
+        "reminder_windows": [],
+        "workday_dnd": False,
+    }
 
     saved = store.set_failure_notify("bot-a", "1001", True)
-    assert saved == {"failure_notify": True}
+    assert saved == {
+        "failure_notify": True,
+        "reminder_windows": [],
+        "workday_dnd": False,
+    }
     assert store.failure_notify_enabled("bot-a", "1001") is True
-    # 不同平台实例或不同 QQ 互不串读。
     assert store.failure_notify_enabled("bot-b", "1001") is False
     assert store.failure_notify_enabled("bot-a", "1002") is False
 
@@ -340,8 +347,16 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     assert store.notice_sent("1001", "failed", day="2026-11-30") is False
     # 个人设置保存在独立的 users.json，跨月完全保留。
     assert store.failure_notify_enabled("bot-a", "1001") is True
+    store.set_reminder_windows("bot-a", "1001", "12:00-13:00,19:00-24:00")
+    store.set_workday_dnd("bot-a", "1001", True)
+    clock.value = datetime(2027, 1, 1, 0, 5, tzinfo=TZ)
+    assert store.teams() == []
     reloaded = Store(tmp_path, clock=clock)
-    assert reloaded.failure_notify_enabled("bot-a", "1001") is True
+    assert reloaded.user_settings("bot-a", "1001") == {
+        "failure_notify": True,
+        "reminder_windows": ["12:00-13:00", "19:00-24:00"],
+        "workday_dnd": True,
+    }
 def test_delete_team_removes_day_records(tmp_path):
     store, _ = make_store(tmp_path)
     team = create(store)

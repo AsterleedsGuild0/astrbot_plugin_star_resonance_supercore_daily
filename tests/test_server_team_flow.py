@@ -2822,3 +2822,354 @@ def test_issue22_multiline_merged_tier_mentions_and_congrats_deduplication(
         assert "100 分档礼包" not in regular_text
 
     asyncio.run(scenario())
+
+
+def test_issue34_acceptance1_reminder_windows_boundaries_validation_and_panel_sync(
+    tmp_path, monkeypatch
+):
+    """验收 1：时段内 @、时段外不 @；多时段、24:00、边界时刻判定；非法输入拒绝；面板 401 与修改同步。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    logged: list[str] = []
+    orig_info = module.logger.info
+
+    def capture_info(msg, *args, **kwargs):
+        logged.append(msg % args if args else str(msg))
+        return orig_info(msg, *args, **kwargs)
+
+    monkeypatch.setattr(module.logger, "info", capture_info)
+
+    async def scenario():
+        team = await create(plugin)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        plugin.store.record_daily_baseline(
+            team["team_id"],
+            {"11": 2, "22": 6, "33": 1, "44": 1},
+            total_points=10,
+            at=datetime(2026, 11, 9, 0, 0, tzinfo=TZ),
+        )
+        # 全员均未签（11 pending，22/33/44 Δ=0 pending）
+        http.scores = "2,6,1,1"
+
+        # 1. OWNER 设置多时段：12:00-13:00,19:00-24:00
+        set_res = await collect(
+            plugin.cmd_reminder_windows(
+                FakeEvent(sender=OWNER, text="超核 提醒时段 12:00-13:00,19:00-24:00"),
+                "12:00-13:00,19:00-24:00",
+            )
+        )
+        assert "已设置个人提醒时段：12:00-13:00、19:00-24:00" in set_res[0].payload[1]
+
+        # 2. 不合法输入（跨午夜、格式错误、24:00 作为开始时刻）在命令中报错且不改变原有设置
+        for bad_input in ("22:00-08:00", "18:00-18:00", "24:00-24:00", "25:00-26:00", "abc"):
+            bad_res = await collect(
+                plugin.cmd_reminder_windows(
+                    FakeEvent(sender=OWNER, text=f"超核 提醒时段 {bad_input}"),
+                    bad_input,
+                )
+            )
+            assert "用法：" in bad_res[0].payload[1]
+        assert plugin.store.reminder_windows("aiocqhttp", OWNER) == [
+            "12:00-13:00",
+            "19:00-24:00",
+        ]
+
+        # 3. 面板接口未登录返回 401，非法输入返回 400 且不改变原有设置
+        module.request.username = None
+        module.request.body = {
+            "member_id": "11",
+            "reminder_windows": "10:00-12:00",
+        }
+        unauth = await plugin.panel_member_settings(team["team_id"])
+        assert unauth[0] == "error" and unauth[2] == 401
+        module.request.body = {
+            "platform_id": "aiocqhttp",
+            "qq": OWNER,
+            "reminder_windows": "10:00-12:00",
+        }
+        unauth_user = await plugin.panel_user_settings()
+        assert unauth_user[0] == "error" and unauth_user[2] == 401
+
+        module.request.username = "admin"
+        for bad_body in (
+            {"member_id": "11", "reminder_windows": "23:00-07:00"},
+            {"member_id": "11", "reminder_windows": "bad-format"},
+            {"member_id": "11", "workday_dnd": "yes"},
+        ):
+            module.request.body = bad_body
+            bad_panel = await plugin.panel_member_settings(team["team_id"])
+            assert bad_panel[0] == "error" and bad_panel[2] == 400
+        assert plugin.store.reminder_windows("aiocqhttp", OWNER) == [
+            "12:00-13:00",
+            "19:00-24:00",
+        ]
+
+        # 4. 边界时刻验证（含开始、不含结束，24:00 表示当天结束）：
+        #    - 10:00（时段外）：OWNER 不被 @，未设时段的 CAPTAIN/CROSS/WX 被 @
+        #    - 12:00（开始时刻，时段内）：OWNER 被 @
+        #    - 13:00（结束时刻，时段外）：OWNER 不被 @
+        #    - 19:00（第二段开始时刻，时段内）：OWNER 被 @
+        #    - 23:59（24:00 结束前，时段内）：OWNER 被 @
+        for hh, mm, expect_owner in (
+            (10, 0, False),
+            (12, 0, True),
+            (13, 0, False),
+            (19, 0, True),
+            (23, 59, True),
+        ):
+            now_dt = datetime(2026, 11, 9, hh, mm, tzinfo=TZ)
+            monkeypatch.setattr(module.timeutil, "now", lambda dt=now_dt: dt)
+            plugin.store._clock = lambda dt=now_dt: dt
+            plugin.activity.clock = lambda dt=now_dt: dt
+            context.sent.clear()
+            await plugin._run_reminders()
+            sent_mentions = mentions(module, context.sent[-1][1])
+            assert (OWNER in sent_mentions) is expect_owner
+            assert CAPTAIN in sent_mentions
+
+        # 5. 面板修改后立即生效，记 INFO 日志（含队员与 source=panel），命令查到的就是新设置
+        logged.clear()
+        module.request.body = {
+            "member_id": "11",
+            "reminder_windows": "20:00-24:00",
+            "workday_dnd": True,
+        }
+        ok_panel = await plugin.panel_member_settings(team["team_id"])
+        assert ok_panel == (
+            "json",
+            {
+                "platform_id": "aiocqhttp",
+                "qq": OWNER,
+                "reminder_windows": ["20:00-24:00"],
+                "workday_dnd": True,
+                "failure_notify": False,
+            },
+        )
+        assert any(
+            "面板修改队员个人设置" in line
+            and "source=panel" in line
+            and f"qq={OWNER}" in line
+            for line in logged
+        )
+        view_res = await collect(
+            plugin.cmd_reminder_windows(
+                FakeEvent(sender=OWNER, text="超核 提醒时段"), ""
+            )
+        )
+        assert "20:00-24:00" in view_res[0].payload[1]
+        assert "已开启（工作日 08:00–18:00 不 @）" in view_res[0].payload[1]
+
+        # 6. 命令清除时段恢复全天可 @
+        clear_res = await collect(
+            plugin.cmd_reminder_windows(
+                FakeEvent(sender=OWNER, text="超核 提醒时段 清除"), "清除"
+            )
+        )
+        assert "恢复为全天可 @" in clear_res[0].payload[1]
+        assert plugin.store.reminder_windows("aiocqhttp", OWNER) == []
+
+    asyncio.run(scenario())
+
+
+def test_issue34_acceptance2_workday_holiday_cn_judgment_and_missing_year_warning(
+    tmp_path, monkeypatch
+):
+    """验收 2：用 2026 年数据判定调休上班日、法定节假日、普通工作日；08:00 不 @、18:00 @；缺失年份 WARNING。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    warnings: list[str] = []
+    orig_warn = module.timeutil.logger.warning
+
+    def capture_warn(msg, *args, **kwargs):
+        warnings.append(msg % args if args else str(msg))
+        return orig_warn(msg, *args, **kwargs)
+
+    monkeypatch.setattr(module.timeutil.logger, "warning", capture_warn)
+    module.timeutil._missing_year_warned.clear()
+
+    # 1. 2026 年节假日数据判定：
+    #    - 2026-01-04（周日，元旦调休上班，isOffDay=false）→ 工作日 True
+    #    - 2026-10-01（周四，国庆节，isOffDay=true）→ 休息日 False
+    #    - 2026-11-04（普通周三，未列出）→ 工作日 True
+    #    - 2026-11-07（普通周六，未列出）→ 休息日 False
+    assert module.timeutil.is_workday(datetime(2026, 1, 4, 10, 0, tzinfo=TZ)) is True
+    assert module.timeutil.is_workday(datetime(2026, 10, 1, 10, 0, tzinfo=TZ)) is False
+    assert module.timeutil.is_workday(datetime(2026, 11, 4, 10, 0, tzinfo=TZ)) is True
+    assert module.timeutil.is_workday(datetime(2026, 11, 7, 10, 0, tzinfo=TZ)) is False
+    assert warnings == []
+
+    # 2. 开启工作日免打扰后：
+    #    - 工作日（如 2026-01-04 调休周日、2026-11-04 普通周三）08:00 不 @、17:59 不 @、18:00 @、07:59 @
+    #    - 休息日（如 2026-10-01 国庆周四、2026-11-07 普通周六）08:00 照常 @、全天 @
+    dnd_prefs = {"reminder_windows": [], "workday_dnd": True}
+    for workday_date in ((2026, 1, 4), (2026, 11, 4)):
+        y, m, d = workday_date
+        assert (
+            module.timeutil.can_mention_member(
+                datetime(y, m, d, 7, 59, tzinfo=TZ), dnd_prefs
+            )
+            is True
+        )
+        assert (
+            module.timeutil.can_mention_member(
+                datetime(y, m, d, 8, 0, tzinfo=TZ), dnd_prefs
+            )
+            is False
+        )
+        assert (
+            module.timeutil.can_mention_member(
+                datetime(y, m, d, 17, 59, tzinfo=TZ), dnd_prefs
+            )
+            is False
+        )
+        assert (
+            module.timeutil.can_mention_member(
+                datetime(y, m, d, 18, 0, tzinfo=TZ), dnd_prefs
+            )
+            is True
+        )
+    for off_date in ((2026, 10, 1), (2026, 11, 7)):
+        y, m, d = off_date
+        for hh in (8, 10, 12, 17, 18, 21):
+            assert (
+                module.timeutil.can_mention_member(
+                    datetime(y, m, d, hh, 0, tzinfo=TZ), dnd_prefs
+                )
+                is True
+            )
+
+    # 3. 某年数据缺失时（如 2099 年）：按周一到周五判定，且每天最多记一条 WARNING
+    warnings.clear()
+    # 2099-01-01 是周四（工作日），2099-01-03 是周六（休息日）
+    assert module.timeutil.is_workday(datetime(2099, 1, 1, 9, 0, tzinfo=TZ)) is True
+    assert module.timeutil.is_workday(datetime(2099, 1, 1, 15, 0, tzinfo=TZ)) is True
+    assert len(warnings) == 1
+    assert "2099" in warnings[0]
+    assert module.timeutil.is_workday(datetime(2099, 1, 3, 9, 0, tzinfo=TZ)) is False
+    assert len(warnings) == 2
+
+
+def test_issue34_acceptance3_invalid_cred_all_outside_reward_retry_and_personal_failure_retry(
+    tmp_path, monkeypatch
+):
+    """验收 3：
+    - 凭证失效提示在时段外仍然 @；
+    - 所有待提醒队员都在时段外时，仍发送状态卡片且文字不含 @；
+    - 时段外没 @ 的领奖提示（含恭喜卡片与常规提醒）在下一个时段内的时刻补发；
+    - 插件每月清空小队数据后，个人设置仍在；
+    - 按个人领取的人的失败提醒在时段外不 @，进入时段后补发。
+    """
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        http.scores = "20,20,10,5"  # total 55 -> reaches 10 & 50
+        http.reward_remains = {"522116": 1, "522117": 0}
+        team = await create(plugin)
+        save(plugin, CAPTAIN)
+        for number, target in [(3, CROSS), (4, WX)]:
+            await collect(
+                plugin.cmd_map_member(
+                    FakeEvent(sender=OWNER, message=[module.Comp.At(qq=target)]), number
+                )
+            )
+        plugin.store.record_daily_baseline(
+            team["team_id"],
+            {"11": 20, "22": 20, "33": 10, "44": 5},
+            total_points=55,
+            at=datetime(2026, 11, 9, 0, 0, tzinfo=TZ),
+        )
+        # 全员把时段设为 20:00-24:00，因此在 10:00 全部处于时段外
+        for qq in (OWNER, CAPTAIN, CROSS, WX):
+            plugin.store.set_reminder_windows("aiocqhttp", qq, "20:00-24:00")
+
+        # 1) 所有待提醒队员都在时段外（10:00，无凭证失效）：
+        #    仍发送状态卡片，文字中不 @ 任何人；且 OWNER/CAPTAIN 的成行礼与 10 分档领奖提示不记入 reward_notices_sent
+        t_morning = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t_morning)
+        plugin.store._clock = lambda: t_morning
+        plugin.activity.clock = lambda: t_morning
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        morning_chain = context.sent[-1][1]
+        assert mentions(module, morning_chain) == []
+        assert any(
+            isinstance(seg, module.Comp.Image) for seg in morning_chain.chain
+        )
+        assert (
+            plugin.store.day_record(team["team_id"], "2026-11-09").get(
+                "reward_notices_sent"
+            )
+            is None
+        )
+
+        # 2) 凭证失效提示在时段外（12:00）照常 @：
+        #    同时跨过 100 分档（把总分升至 105，目标设 200），恭喜卡在 12:00 发送但因时段外不 @ 任何人，
+        #    且 100 分档不记入 reward_notices_sent，留待 21:00 进入时段后补发！
+        plugin.store.set_goal(team["team_id"], 200)
+        http.scores = "40,40,15,10"
+        http.reward_remains["522118"] = 1
+        plugin.store.mark_credential_invalid(team["team_id"], GAME_OTHER)
+        t_noon = datetime(2026, 11, 9, 12, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t_noon)
+        plugin.store._clock = lambda: t_noon
+        plugin.activity.clock = lambda: t_noon
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 2
+        congrats_chain = context.sent[0][1]
+        regular_chain = context.sent[1][1]
+        # 恭喜卡在时段外不 @
+        assert mentions(module, congrats_chain) == []
+        # 常规提醒里签到与领奖均因时段外不 @，只有凭证失效的 CROSS 被照常 @
+        assert mentions(module, regular_chain) == [CROSS]
+        assert "活动凭证已失效" in texts(module, regular_chain)
+        assert "今天尚未签到" not in texts(module, regular_chain)
+        assert (
+            plugin.store.day_record(team["team_id"], "2026-11-09").get(
+                "reward_notices_sent"
+            )
+            is None
+        )
+
+        # 3) 21:00 进入时段（20:00-24:00）后：
+        #    此前时段外没 @ 出去的签到提醒、成行礼、10 分档、100 分档领奖提示全部补发，并记入 reward_notices_sent
+        t_night = datetime(2026, 11, 9, 21, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t_night)
+        plugin.store._clock = lambda: t_night
+        plugin.activity.clock = lambda: t_night
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert len(context.sent) == 1
+        night_chain = context.sent[-1][1]
+        night_text = texts(module, night_chain)
+        assert "今天尚未签到" in night_text
+        assert "成行礼已满足条件且尚未领取" in night_text
+        assert "10 分档礼包已满足条件且尚未领取" in night_text
+        assert "100 分档礼包已满足条件且尚未领取" in night_text
+        sent_rewards = plugin.store.day_record(team["team_id"], "2026-11-09").get(
+            "reward_notices_sent"
+        )
+        assert sent_rewards is not None
+        assert OWNER in sent_rewards.get("gift", [])
+        assert OWNER in sent_rewards.get("10", [])
+        assert OWNER in sent_rewards.get("100", [])
+
+        # 4) 月末重置解散小队 + 跨月清空 state.json 后，个人提醒时段与免打扰设置完整保留
+        plugin.store.set_workday_dnd("aiocqhttp", OWNER, True)
+        plugin.store.set_failure_notify("aiocqhttp", OWNER, True)
+        t_next_month = datetime(2026, 12, 1, 10, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: t_next_month)
+        plugin.store._clock = lambda: t_next_month
+        plugin.activity.clock = lambda: t_next_month
+        assert plugin.store.teams() == []
+        assert plugin.store.user_settings("aiocqhttp", OWNER) == {
+            "failure_notify": True,
+            "reminder_windows": ["20:00-24:00"],
+            "workday_dnd": True,
+        }
+
+    asyncio.run(scenario())
