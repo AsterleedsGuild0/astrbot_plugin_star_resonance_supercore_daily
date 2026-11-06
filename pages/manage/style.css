@@ -170,20 +170,11 @@ svg {
 }
 
 .emblem {
-  width: 46px;
-  height: 46px;
-}
-
-.emblem path {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 1.4;
-  stroke-linejoin: round;
-}
-
-.emblem .emblem-core {
-  fill: var(--accent);
-  stroke: none;
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
 }
 
 h1 {
@@ -1453,16 +1444,13 @@ body {
 }
 
 .emblem {
-  width: 42px;
-  height: 42px;
-  padding: 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.emblem path {
-  stroke-width: 1.5;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
 }
 
 h1 {

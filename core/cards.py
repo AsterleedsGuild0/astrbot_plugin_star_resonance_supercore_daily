@@ -26,6 +26,20 @@ RENDER_OPTIONS = {
 }
 
 _FONT_DIR = Path(__file__).resolve().parent.parent / "pages" / "manage" / "fonts"
+_LOGO_PATH = Path(__file__).resolve().parent.parent / "pages" / "manage" / "logo.png"
+
+
+def _emblem_tag() -> str:
+    """把插件图标内嵌进卡片页头；读取失败时回退为几何徽标。"""
+    try:
+        data = base64.b64encode(_LOGO_PATH.read_bytes()).decode("ascii")
+        return f'<img class="emblem" src="data:image/png;base64,{data}" alt="">'
+    except OSError:
+        return (
+            '<svg class="emblem" viewBox="0 0 48 48"><path d="M24 3 42 13.5v21L24 45 6 34.5v-21Z"/>'
+            '<path d="M24 11 35 17.5v13L24 37 13 30.5v-13Z"/>'
+            '<path class="core" d="M24 19 28.5 21.6v5L24 29.2l-4.5-2.6v-5Z"/></svg>'
+        )
 
 
 def _font_face(family: str, filename: str, weight: int) -> str:
@@ -112,7 +126,7 @@ body {
 .card { width: 540px; background: var(--card); }
 .band { position: relative; display: flex; align-items: center; gap: 16px; padding: 26px 28px; background: var(--band); color: var(--band-ink); overflow: hidden; }
 .pattern { position: absolute; inset: 0; width: 540px; height: 100%; fill: none; stroke: var(--band-num); stroke-width: 0.6; opacity: 0.14; }
-.emblem { position: relative; flex: none; width: 44px; height: 44px; }
+.emblem { position: relative; flex: none; display: block; width: 48px; height: 48px; border-radius: 10px; object-fit: cover; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
 .emblem path { fill: none; stroke: var(--band-ink); stroke-width: 1.6; stroke-linejoin: round; }
 .emblem .core { fill: var(--band-num); stroke: none; }
 .title { position: relative; flex: 1; min-width: 0; }
@@ -218,11 +232,7 @@ body {
 .unmapped { margin-left: 8px; font-size: 17px; font-weight: 400; color: var(--warn); white-space: nowrap; }
 """
 
-_EMBLEM = (
-    '<svg class="emblem" viewBox="0 0 48 48"><path d="M24 3 42 13.5v21L24 45 6 34.5v-21Z"/>'
-    '<path d="M24 11 35 17.5v13L24 37 13 30.5v-13Z"/>'
-    '<path class="core" d="M24 19 28.5 21.6v5L24 29.2l-4.5-2.6v-5Z"/></svg>'
-)
+_EMBLEM = _emblem_tag()
 
 _CHECK = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>'
 _RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>'

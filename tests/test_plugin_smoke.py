@@ -1395,13 +1395,22 @@ def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
 
     root = Path(__file__).resolve().parent.parent
     logo_path = root / "logo.png"
+    manage_logo_path = root / "pages" / "manage" / "logo.png"
+    favicon_path = root / "pages" / "manage" / "favicon.png"
     svg_path = root / "docs" / "logo.svg"
     assert logo_path.is_file()
+    assert manage_logo_path.is_file()
+    assert favicon_path.is_file()
     assert svg_path.is_file()
     with Image.open(logo_path) as img:
         assert img.format == "PNG"
         assert img.size == (256, 256)
-
+    with Image.open(manage_logo_path) as img:
+        assert img.format == "PNG"
+        assert img.size == (96, 96)
+    with Image.open(favicon_path) as img:
+        assert img.format == "PNG"
+        assert img.size == (32, 32)
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     only_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["only-include"]
     assert "logo.png" in only_include
@@ -1414,7 +1423,9 @@ def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
     with zipfile.ZipFile(archive_path) as zf:
         names = set(zf.namelist())
         assert f"{plugin_name}/logo.png" in names
-        assert not any(name.endswith("logo.svg") for name in names)
+        assert f"{plugin_name}/pages/manage/logo.png" in names
+        assert f"{plugin_name}/pages/manage/favicon.png" in names
+        assert not any(name.endswith("logo.svg") or name.endswith("logo-source.png") for name in names)
         with zf.open(f"{plugin_name}/logo.png") as logo_in_zip:
             with Image.open(logo_in_zip) as zipped_img:
                 assert zipped_img.format == "PNG"

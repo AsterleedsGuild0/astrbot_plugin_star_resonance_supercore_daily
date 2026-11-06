@@ -338,7 +338,7 @@ AstrBot 把“回复 Bot 的消息”视为唤醒。插件注册一个群消息�
 - 定时：插件通过 `TaskScheduler` 运行多个独立异步任务，按北京时间调度，`terminate()` 时全部取消；不使用 AstrBot 的 `cron_manager`。
 - 日志只使用 `from astrbot.api import logger`。
 
-- 插件图标：仓库根目录提供 256×256（1:1）的 `logo.png`（以管理页六边形徽标与群卡片晴空蓝配色绘制，不使用游戏官方素材），随部署 ZIP 打包分发；可重新生成的矢量源文件保存在 `docs/logo.svg`，不进入部署包。
+- 插件图标：仓库根目录提供 256×256（1:1）的 `logo.png`，管理页与群卡片页头同步使用同套 `pages/manage/logo.png`（96×96）与 `pages/manage/favicon.png`（32×32），随部署 ZIP 打包分发；可重新生成的源文件保存在 `docs/logo.svg` 与 `docs/logo-source.png`，不进入部署包。
 ---
 
 ## 13. 非目标
