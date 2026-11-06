@@ -2322,7 +2322,10 @@ for (const [id, key] of [
   ["private-login-enabled", "private_login_enabled"],
   ["group-login-enabled", "group_login_enabled"],
 ]) {
-  $(id).addEventListener("click", () => {
+  $(id).addEventListener("click", (event) => {
+    // 只有点开关本体才切换；点文字或说明不触发（键盘 Enter/Space 仍可用）。
+    const fromKeyboard = event.detail === 0;
+    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
     const next = !switchState(id);
     setSwitch(id, next);
     patchSettings({ [key]: next }, { toast: next ? "已开启扫码登录" : "已关闭扫码登录" });
@@ -2359,7 +2362,10 @@ $("logs-search").addEventListener("input", (event) => {
   state.logs.query = event.target.value;
   renderLogs();
 });
-$("logs-auto-refresh").addEventListener("click", () => {
+$("logs-auto-refresh").addEventListener("click", (event) => {
+  // 与设置页开关一致：只点轨道才切换，点文字不触发。
+  const fromKeyboard = event.detail === 0;
+  if (!fromKeyboard && !event.target.closest(".switch-track")) return;
   setLogAutoRefresh(!state.logs.autoRefresh);
 });
 

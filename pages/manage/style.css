@@ -1233,7 +1233,8 @@ h1 {
   background: none;
   color: var(--ink-2);
   font-size: 13px;
-  cursor: pointer;
+  /* 整行只是开关的容器，可点区域仅限轨道，见 .switch-track。 */
+  cursor: default;
 }
 
 .switch-track {
@@ -1244,6 +1245,7 @@ h1 {
   background: var(--surface-3);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: background-color 180ms ease-out;
+  cursor: pointer;
 }
 
 .switch-thumb {
@@ -3485,7 +3487,24 @@ h1 {
 }
 
 .url-row > .btn {
+  /* 只负责两个按钮等宽对齐，不碰配色：
+     这里的特异性高于 .btn-primary，写 background/border 会把主按钮压成白底。 */
+  flex: 0 0 auto;
+  min-width: 96px;
   height: 36px;
+  padding: 0 14px;
+}
+
+.url-row > .btn-danger-quiet {
+  /* 常态就带一层淡红框：btn-danger-quiet 默认全透明，鼠标不移上去看不见按钮。 */
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+  background: var(--surface);
+  color: var(--bad);
+}
+
+.url-row > .btn-danger-quiet:hover:not(:disabled) {
+  border-color: var(--bad);
+  background: var(--bad-soft);
 }
 
 .flow-map {
@@ -3543,6 +3562,14 @@ h1 {
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
+}
+
+/* 只有开关本体（轨道）可点击：文字和说明不接收指针事件，
+   点文字不会切换，避免误触。 */
+.switch-label,
+.switch-note {
+  pointer-events: none;
+  cursor: default;
 }
 
 .switch-note {
