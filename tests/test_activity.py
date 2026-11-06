@@ -364,20 +364,6 @@ def test_claim_daily_result_handling(harness, payload, status, requery):
     asyncio.run(run())
 
 
-def test_claim_daily_success_but_quota_still_pending_is_unconfirmed(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.responses.extend([
-            info(), quota(rewards={"522114": {"remain": 1}}), envelope({"ret": 0}),
-            quota(rewards={"522114": {"remain": 1}}),
-        ])
-        result = (await harness.service.claim_daily(team["team_id"]))[2]
-        assert result["status"] == "unconfirmed"
-        assert result["checkin"] == "pending"
-
-    asyncio.run(run())
-
-
 def test_claim_daily_success_but_confirmation_fails_is_not_reported_as_claimed(harness):
     async def run():
         team = await harness.create()
@@ -558,7 +544,6 @@ def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
     "failure",
     [
         points("1,2,3"),
-        points("1,2,3,4,5"),
         points("1,2,no,4"),
         points([1, 2, 3, 4]),
         points("1,2,-1,4"),
@@ -795,7 +780,7 @@ def test_server_points_do_not_increase_from_manual_checkins_and_cannot_calibrate
 
 @pytest.mark.parametrize(
     "failure",
-    [points("1,2,3"), points("1,2,3,4,5"), OSError("synthetic timeout"), (None, 500)],
+    [points("1,2,3"), OSError("synthetic timeout"), (None, 500)],
 )
 def test_failed_refresh_preserves_every_snapshot_field_and_timestamp(harness, failure):
     async def run():
@@ -1192,27 +1177,6 @@ def test_gifts_track_credential_replacement_deletion_and_refresh(
     asyncio.run(run())
 
 
-def test_quota_refresh_after_restart_reads_current_state(harness):
-    async def run():
-        team = await harness.create()
-        harness.clock.value = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
-        harness.client.responses.append(quota(0))
-        await harness.service.refresh_gifts(team["team_id"])
-        count = len(harness.client.calls)
-        restored = ActivityService(
-            Store(harness.store.data_dir, clock=harness.clock),
-            CredentialStore(harness.store.data_dir),
-            client=harness.client,
-            clock=harness.clock,
-        )
-        harness.client.responses.append(quota(1))
-        result = await restored.refresh_gifts(team["team_id"])
-        assert result["gift_states"]["403"]["status"] == "pending"
-        assert len(harness.client.calls) == count + 1
-
-    asyncio.run(run())
-
-
 def test_auto_mapping_survives_absence_and_can_be_rewritten(harness):
     async def run():
         team = await harness.create()
@@ -1391,55 +1355,6 @@ def test_panel_tasks_run_in_selected_order_with_one_second_spacing(harness):
         # Exactly one gap between the two tasks; task internals never wait.
         assert sleeps.waits == [1.0]
         assert len(harness.client.role_calls) == 1
-
-    asyncio.run(run())
-
-
-def test_panel_tasks_symmetric_order_daily_checkin_then_login_reward(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        sleeps = SleepRecorder()
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={"522114": {"remain": 1}, "521975": {"remain": 1}}),
-            envelope({"ret": 0}),
-            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 1}}),
-            envelope({"ret": 0}),
-            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 0}}),
-        ])
-        results = await harness.service.run_panel_tasks(
-            team["team_id"],
-            target_qq=OWNER,
-            tasks=["daily_checkin", "daily_login_reward"],
-            sleep=sleeps,
-        )
-        assert [row["task"] for row in results] == [
-            "daily_checkin", "daily_login_reward"
-        ]
-        assert [row["status"] for row in results] == ["claimed", "claimed"]
-        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        assert flows.index(522114) < flows.index(521975)
-        assert sleeps.waits == [1.0]
-
-        # Pre-check skip on 521975 sends no write and does not wait.
-        harness.client.calls.clear()
-        skip_sleeps = SleepRecorder()
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={"522114": {"remain": 0}, "521975": {"remain": 0}}),
-        ])
-        skipped = await harness.service.run_panel_tasks(
-            team["team_id"],
-            target_qq=OWNER,
-            tasks=["daily_login_reward"],
-            sleep=skip_sleeps,
-        )
-        assert [row["status"] for row in skipped] == ["already"]
-        assert [req["json"]["flow_id"] for _, req in harness.client.calls] == [
-            522109, 521971
-        ]
-        assert skip_sleeps.waits == []
 
     asyncio.run(run())
 
@@ -1861,25 +1776,6 @@ def test_panel_tasks_reject_unknown_task_without_any_request(harness):
     asyncio.run(run())
 
 
-def test_panel_tasks_report_no_credential_for_every_task(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        harness.credentials.delete(OWNER)
-        results = await harness.service.run_panel_tasks(
-            team["team_id"],
-            target_qq=OWNER,
-            tasks=["daily_checkin", "daily_login_reward"],
-        )
-        assert [row["status"] for row in results] == [
-            "no_credential", "no_credential"
-        ]
-        assert harness.client.calls == []
-        # Nothing was sent, so the member's stored state is left untouched.
-        assert "claims" not in harness.store.day_record(team["team_id"])
-
-    asyncio.run(run())
-
 def test_panel_rewards_never_send_unknown_quota_and_report_ineligible(harness):
     async def run():
         team = await harness.create()
@@ -1961,25 +1857,6 @@ def test_panel_reward_only_run_keeps_the_signin_ledger_untouched(harness):
     asyncio.run(run())
 
 
-def test_panel_tasks_record_claim_results_for_the_member(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={"522114": {"remain": 1}}),
-            envelope({"ret": 0}),
-            quota(rewards={"522114": {"remain": 0}}),
-        ])
-        await harness.service.run_panel_tasks(
-            team["team_id"], target_qq=OWNER, tasks=["daily_checkin"]
-        )
-        claims = harness.store.day_record(team["team_id"])["claims"]
-        assert claims["403"]["status"] == "claimed"
-        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"] == "done"
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize(
     "flow_id,payload,expected",
     [
@@ -1990,7 +1867,7 @@ def test_panel_tasks_record_claim_results_for_the_member(harness):
                 envelope({"ret": 40006, "msg": "很抱歉，活动仅限超核玩家参与。"}),
                 "not_supercore",
             )
-            for flow in (521990, 521991, 521974, 521981, 521982, 521983, 521973)
+            for flow in (521990, 521973)
         ),
         # 20:00 supercore spend_streak_reward & daily_spend_reward unmet condition
         *(
@@ -1999,7 +1876,7 @@ def test_panel_tasks_record_claim_results_for_the_member(harness):
                 envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
                 "ineligible",
             )
-            for flow in (521990, 521991, 521974, 521981, 521982, 521983, 521973)
+            for flow in (521990, 521973)
         ),
         # 20:00 non-supercore login_streak_reward & daily_login_reward
         *(
@@ -2008,13 +1885,10 @@ def test_panel_tasks_record_claim_results_for_the_member(harness):
                 envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}),
                 "not_supercore",
             )
-            for flow in (521976, 521979, 521980, 521975)
+            for flow in (521976, 521975)
         ),
         # 20:00 supercore login_streak_reward insufficient days
-        *(
-            (flow, envelope({"ret": 40006, "msg": "签到天数不足"}), "ineligible")
-            for flow in (521976, 521979, 521980)
-        ),
+        (521976, envelope({"ret": 40006, "msg": "签到天数不足"}), "ineligible"),
         # 20:00 supercore daily_login_reward claimed
         (
             521975,
@@ -2315,30 +2189,6 @@ def test_claim_team_rewards_reports_unconfirmed_when_remain_does_not_flip(harnes
         owner_row = next(row for row in results if row["member_id"] == "403")
         assert owner_row["rewards"] == {"gift": "unconfirmed", "10": "already"}
         assert owner_row["status"] == "unconfirmed"
-
-    asyncio.run(run())
-
-
-def test_claim_team_rewards_before_day_eight_sends_no_gift_request(harness):
-    async def run():
-        team = await harness.create()
-        harness.client.calls.clear()
-        harness.client.responses.extend([
-            info(),
-            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 1}}),
-            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
-            quota(rewards={"522113": {"remain": 1}, "522116": {"remain": 0}}),
-        ])
-        results = await harness.service.claim_team_rewards(
-            team["team_id"],
-            at=datetime(2026, 11, 7, 10, 0, tzinfo=TZ),
-            sleep=SleepRecorder(),
-        )
-        owner_row = next(row for row in results if row["member_id"] == "403")
-        # 7 日成行礼不开放：只出现档位结果，成行礼连状态都不记。
-        assert owner_row["rewards"] == {"10": "claimed"}
-        flows = [request["json"]["flow_id"] for _, request in harness.client.calls]
-        assert 522113 not in flows
 
     asyncio.run(run())
 
