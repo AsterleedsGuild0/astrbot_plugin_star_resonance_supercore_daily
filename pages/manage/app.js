@@ -740,8 +740,8 @@ function memberPrefsEditor(team) {
       </div>
       <ul class="time-list member-window-list">${chips}</ul>
       <div class="member-prefs-controls">
-        <label class="field"><span>开始时刻</span><input type="time" id="member-win-start-${esc(team.team_id)}" value="${esc(editor.startInput || "18:00")}" step="60" ${editor.saving ? "disabled" : ""} /></label>
-        <label class="field"><span>结束时刻（支持 24:00）</span><input type="time" id="member-win-end-${esc(team.team_id)}" value="${esc(editor.endInput || "24:00")}" data-allow-24="true" step="60" ${editor.saving ? "disabled" : ""} /></label>
+        <label class="field"><span>开始时刻</span><input type="text" id="member-win-start-${esc(team.team_id)}" value="${esc(editor.startInput || "18:00")}" ${editor.saving ? "disabled" : ""} /></label>
+        <label class="field"><span>结束时刻（支持 24:00）</span><input type="text" id="member-win-end-${esc(team.team_id)}" value="${esc(editor.endInput || "24:00")}" data-allow-24="true" ${editor.saving ? "disabled" : ""} /></label>
         <button class="btn btn-quiet btn-small" type="button" data-action="add-member-window" data-team="${esc(team.team_id)}" ${editor.saving ? "disabled" : ""}>添加时段</button>
         <label class="field member-window-raw"><span>或直接填写时段（多个用英文逗号分隔）</span><input type="text" name="raw_windows" autocomplete="off" spellcheck="false" placeholder="例如 12:00-13:00,19:00-24:00；留空表示全天可 @" value="${esc(windows.join(","))}" ${editor.saving ? "disabled" : ""} /></label>
       </div>
