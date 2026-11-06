@@ -564,3 +564,32 @@ def compose_help_card(
         "groups": groups,
         "foot_note": foot_note,
     }
+
+
+def compose_link_missing_card(
+    *,
+    settings: dict[str, Any],
+    command_hint: str,
+    reset_time: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """Render the private reminder sent to Bot admins when the activity URL is unset."""
+    detail = "本期超核活动地址尚未设置，提醒、自动签到与奖励领取都不会执行。"
+    if reset_time:
+        detail += f"每月最后一天 {reset_time} 会自动解散小队并清空地址。"
+    return cards.LINK_MISSING_TEMPLATES[card_theme(settings)], {
+        "title": "活动地址待设置",
+        "subtitle": "星痕共鸣 · 超核小队",
+        "headline": "本期活动地址为空",
+        "detail": detail,
+        "steps": [
+            {
+                "usage": command_hint,
+                "summary": "在群聊或私聊 Bot 发送，设置后立即恢复全部定时任务。",
+            },
+            {
+                "usage": "管理页面 · 每月活动网址",
+                "summary": "也可以打开插件管理页面填写活动 URL，效果相同。",
+            },
+        ],
+        "foot_note": "本提醒每天按设置时刻检查一次，地址设置后不再发送。",
+    }

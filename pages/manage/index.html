@@ -122,41 +122,56 @@
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">03</span>月末总结</legend>
-                <p class="section-note">每月最后一天发送本期小队总结卡片。活动周期固定为每月 1 日至月末。</p>
-                <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
-                <small class="field-note">默认 12:00；留空则不发送月末总结。</small>
+                <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
+                <div class="field-row">
+                  <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
+                  <label class="field"><span>失效与解散</span><input type="time" id="month-end-reset-time" step="60" /></label>
+                </div>
+                <small class="field-note">默认 12:00 与 23:59；总结留空则不发送，失效留空则不重置。失效时刻必须晚于总结时刻。</small>
+              </fieldset>
+
+              <fieldset class="schedule-card">
+                <legend><span class="schedule-index">04</span>活动地址巡检</legend>
+                <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
+                <ul class="time-list" id="link-check-list"></ul>
+                <div class="time-add">
+                  <label class="visually-hidden" for="link-check-input">新增巡检时刻</label>
+                  <input type="time" id="link-check-input" step="60" />
+                  <button class="btn btn-quiet" type="button" id="link-check-add">添加</button>
+                </div>
+                <small class="field-note">默认 12:00、18:00；留空则不巡检。</small>
               </fieldset>
 
               <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">04</span>每日任务分享领取</legend>
+                <legend><span class="schedule-index">05</span>每日任务分享领取</legend>
                 <p class="section-note">依次调用分享与领取接口，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-task-time" step="60" /></label>
               </fieldset>
 
               <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">05</span>每日登录礼</legend>
+                <legend><span class="schedule-index">06</span>每日登录礼</legend>
                 <p class="section-note">自动领取每日登录礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-login-reward-time" step="60" /></label>
               </fieldset>
 
               <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">06</span>累登礼</legend>
+                <legend><span class="schedule-index">07</span>累登礼</legend>
                 <p class="section-note">一次检查 7 天、15 天、28 天累登礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="login-streak-reward-time" step="60" /></label>
               </fieldset>
 
               <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">07</span>每日消费礼</legend>
+                <legend><span class="schedule-index">08</span>每日消费礼</legend>
                 <p class="section-note">自动领取每日消费礼，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="daily-spend-reward-time" step="60" /></label>
               </fieldset>
 
               <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">08</span>消费累充礼</legend>
+                <legend><span class="schedule-index">09</span>消费累充礼</legend>
                 <p class="section-note">一次检查 198、328、648、1280、1980、3280 元档，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>
                 <label class="field"><span>执行时间</span><input type="time" id="spend-streak-reward-time" step="60" /></label>

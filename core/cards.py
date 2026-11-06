@@ -435,8 +435,30 @@ _HELP_BODY = """
 <footer class="foot">{{ foot_note|e }}</footer>
 </main></body></html>"""
 
+_LINK_MISSING_BODY = """
+  <div class="title"><h1>{{ title|e }}</h1><p>{{ subtitle|e }}</p></div>
+</header>
+<section class="section consent-section">
+  <h2>{{ headline|e }}</h2>
+  <p>{{ detail|e }}</p>
+</section>
+<section class="section">
+  <h2 class="section-title">现在该做什么</h2>
+  <ul class="help-list">
+  {% for item in steps %}
+    <li class="help-item">
+      <div class="help-head"><span class="help-usage">{{ item.usage|e }}</span></div>
+      <p class="help-summary">{{ item.summary|e }}</p>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+<footer class="foot">{{ foot_note|e }}</footer>
+</main></body></html>"""
+
 STATUS_TEMPLATES = {theme: _head(theme) + _STATUS_BODY for theme in _PALETTES}
 TIER_CONGRATS_TEMPLATES = {theme: _head(theme) + _TIER_CONGRATS_BODY for theme in _PALETTES}
 MONTHLY_SUMMARY_TEMPLATES = {theme: _head(theme) + _MONTHLY_SUMMARY_BODY for theme in _PALETTES}
 CONSENT_TEMPLATES = {theme: _head(theme) + _CONSENT_BODY for theme in _PALETTES}
 HELP_TEMPLATES = {theme: _head(theme) + _HELP_BODY for theme in _PALETTES}
+LINK_MISSING_TEMPLATES = {theme: _head(theme) + _LINK_MISSING_BODY for theme in _PALETTES}

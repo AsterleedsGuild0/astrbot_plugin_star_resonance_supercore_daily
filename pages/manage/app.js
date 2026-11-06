@@ -23,6 +23,7 @@ const state = {
   claimOpen: null,
   mapping: null,
   times: [],
+  linkChecks: [],
   // 群与小队默认只展开第一个群的第一支小队；其余折叠，状态只保存在本次会话。
   collapsed: { groups: new Set(), teams: new Set() },
   knownGroups: new Set(),
@@ -1615,8 +1616,10 @@ function setupCustomSettingsControls() {
   enhanceSelect($("web-theme"));
   enhanceSelect($("logs-plugin-level"));
   createTimePicker($("time-input"), "新增提醒时刻");
+  createTimePicker($("link-check-input"), "新增巡检时刻");
   for (const [id, label] of [
     ["monthly-summary-time", "月末总结时间"],
+    ["month-end-reset-time", "月末失效与解散时间"],
     ["daily-task-time", "每日任务执行时间"],
     ["daily-login-reward-time", "每日登录礼执行时间"],
     ["login-streak-reward-time", "累登礼执行时间"],
@@ -1651,17 +1654,29 @@ function renderTimes() {
     : '<li class="list-empty">没有提醒时刻，插件不会发提醒。</li>';
 }
 
+function renderLinkChecks() {
+  $("link-check-list").innerHTML = state.linkChecks.length
+    ? state.linkChecks.map((time) => `<li class="time-chip"><span class="num">${esc(time)}</span>
+        <button type="button" class="time-remove" data-link-check="${esc(time)}" aria-label="删除 ${esc(time)}">${ICONS.close}</button></li>`).join("")
+    : '<li class="list-empty">没有巡检时刻，链接缺失时不会提醒管理员。</li>';
+}
+
 function fillSchedule() {
   const settings = state.overview.settings;
   state.times = [...(settings.reminder_times || [])].sort();
   renderTimes();
+  state.linkChecks = [...(settings.activity_link_check_times || [])].sort();
+  renderLinkChecks();
   $("claim-before-minutes").value = settings.claim_before_minutes ?? 10;
   $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
+  $("month-end-reset-time").value = settings.month_end_reset_time || "23:59";
   for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
     $(id).value = settings[id.replaceAll("-", "_")] || "";
     $(id)._syncPicker?.();
   }
   $("monthly-summary-time")._syncPicker?.();
+  $("month-end-reset-time")._syncPicker?.();
+  $("link-check-input")._syncPicker?.();
   $("time-input")._syncPicker?.();
   updateClaimPreview();
   $("schedule-error").textContent = "";
@@ -1704,6 +1719,8 @@ async function saveSchedule(event) {
     reminder_times: state.times,
     claim_before_minutes: Number($("claim-before-minutes").value),
     monthly_summary_time: $("monthly-summary-time").value,
+    month_end_reset_time: $("month-end-reset-time").value,
+    activity_link_check_times: state.linkChecks,
     daily_task_time: $("daily-task-time").value,
     daily_login_reward_time: $("daily-login-reward-time").value,
     login_streak_reward_time: $("login-streak-reward-time").value,
@@ -1810,6 +1827,11 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.classList.contains("time-remove")) {
+    if (target.dataset.linkCheck !== undefined) {
+      state.linkChecks = state.linkChecks.filter((time) => time !== target.dataset.linkCheck);
+      renderLinkChecks();
+      return;
+    }
     state.times = state.times.filter((time) => time !== target.dataset.time);
     renderTimes();
     return;
@@ -2048,6 +2070,20 @@ $("time-add").addEventListener("click", () => {
   $("schedule-error").textContent = "";
   renderTimes();
   updateClaimPreview();
+});
+
+$("link-check-add").addEventListener("click", () => {
+  const value = $("link-check-input").value;
+  if (!/^\d{2}:\d{2}$/.test(value)) {
+    $("schedule-error").textContent = "请输入完整的巡检时刻，例如 12:00";
+    return;
+  }
+  if (!state.linkChecks.includes(value)) {
+    state.linkChecks = [...state.linkChecks, value].sort();
+  }
+  $("link-check-input").value = "";
+  $("schedule-error").textContent = "";
+  renderLinkChecks();
 });
 
 $("claim-before-minutes").addEventListener("input", updateClaimPreview);

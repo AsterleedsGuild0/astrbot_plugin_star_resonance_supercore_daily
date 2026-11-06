@@ -46,6 +46,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "reminder_times": ["10:00", "17:00", "21:00"],
     "claim_before_minutes": 10,
     "monthly_summary_time": "12:00",
+    "month_end_reset_time": "23:59",
+    "activity_link_check_times": ["12:00", "18:00"],
     "daily_task_time": "",
     "daily_login_reward_time": "",
     "login_streak_reward_time": "",
@@ -205,6 +207,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
 
     for key, label in (
         ("monthly_summary_time", "月末总结时刻"),
+        ("month_end_reset_time", "月末失效解散时刻"),
         ("daily_task_time", "每日任务时刻"),
         ("daily_login_reward_time", "每日登录礼时刻"),
         ("login_streak_reward_time", "累登礼时刻"),
@@ -218,6 +221,28 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         if value and parsed is None:
             raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
         merged[key] = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
+
+    # 月末重置会解散小队并清空活动地址，必须晚于总结，否则总结必然发不出去。
+    summary_parsed = timeutil.parse_hhmm(merged.get("monthly_summary_time") or "")
+    reset_parsed = timeutil.parse_hhmm(merged.get("month_end_reset_time") or "")
+    if summary_parsed and reset_parsed and summary_parsed >= reset_parsed:
+        raise SettingsError("月末总结时刻必须早于月末失效解散时刻")
+
+    check_times = merged.get("activity_link_check_times")
+    if not isinstance(check_times, list) or not all(
+        isinstance(item, str) for item in check_times
+    ):
+        raise SettingsError("链接巡检时刻必须是时间字符串列表")
+    stripped_checks = [item.strip() for item in check_times]
+    parsed_checks = [timeutil.parse_hhmm(item) for item in stripped_checks]
+    if any(parsed is None for parsed in parsed_checks):
+        raise SettingsError("链接巡检时刻格式应为 HH:MM")
+    normalized_checks = [f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed_checks))]  # type: ignore[misc]
+    if len(normalized_checks) != len(stripped_checks):
+        raise SettingsError("链接巡检时刻不能重复")
+    if len(normalized_checks) > 24:
+        raise SettingsError("链接巡检时刻最多设置 24 个")
+    merged["activity_link_check_times"] = normalized_checks
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
         if not isinstance(value, str) or (value and timeutil.parse_datetime(value) is None):
@@ -388,6 +413,15 @@ class Store:
         with self._locked():
             self.settings["activity_url"] = ""
             self._save_settings()
+
+    def set_activity_url(self, url: str) -> str:
+        """Validate and store the activity URL, returning the normalized form."""
+        with self._locked():
+            normalized = _clean_activity_url(url)
+            merged = validate_settings({"activity_url": normalized}, self.settings)
+            self.settings = merged
+            self._save_settings()
+            return normalized
 
     def is_bound(self, platform_id: str, group_id: str) -> bool:
         with self._locked():

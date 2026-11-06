@@ -37,7 +37,7 @@ from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.9.13"
+PLUGIN_VERSION = "v0.9.14"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -189,6 +189,15 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "群管 / Bot 管理员",
     },
     {
+        "name": "设置链接",
+        "handler": "cmd_set_activity_url",
+        "category": "设置",
+        "usage_suffix": "设置链接 <URL>",
+        "summary": "设置本期超核活动页地址并立即生效（月末自动清空后需重新设置）",
+        "scopes": ("group", "private"),
+        "admin_badge": "仅 Bot 管理员",
+    },
+    {
         "name": "帮助",
         "handler": "cmd_help",
         "category": "设置",
@@ -288,8 +297,15 @@ class SupercoreCheckin(Star):
                 ),
                 ScheduledTask(
                     "month_end_reset",
-                    lambda now: timeutil.month_end_fire(now, "23:59"),
+                    self._next_month_end_reset,
                     self._run_month_end_reset,
+                ),
+                ScheduledTask(
+                    "activity_link_check",
+                    lambda now: timeutil.next_fire(
+                        now, self._link_check_times()
+                    ),
+                    self._run_activity_link_check,
                 ),
             ]
         )
@@ -382,6 +398,14 @@ class SupercoreCheckin(Star):
         if not value:
             return None
         return timeutil.next_fire(now, [value])
+
+    def _link_check_times(self) -> list[str]:
+        value = self.store.settings_snapshot().get("activity_link_check_times")
+        return [item for item in value or [] if item]
+
+    def _next_month_end_reset(self, now: datetime) -> datetime | None:
+        value = self.store.settings_snapshot().get("month_end_reset_time") or ""
+        return timeutil.month_end_fire(now, value) if value else None
 
     def _bound_event(self, event) -> bool:
         return bool(event.get_group_id()) and self.store.is_bound(
@@ -1248,6 +1272,36 @@ class SupercoreCheckin(Star):
                 await self._cancel_login(owner)
         yield event.plain_result("已关闭本群超核功能，小队记录和凭证已保留")
 
+    @_register_supercore_subcommand(supercore, "设置链接", priority=HANDLER_PRIORITY)
+    async def cmd_set_activity_url(self, event: AstrMessageEvent, url: str = ""):
+        """设置本期超核活动页地址；月末清空后由 Bot 管理员重新设置。"""
+        umo, _, group_id, _ = self._event_ids(event)
+        if not permissions.is_astrbot_admin(event):
+            if group_id and self._bound_event(event):
+                self._log_command(event, "设置链接")
+                yield event.plain_result("需要 Bot 管理员")
+            return
+        # 群聊需要已绑定，私聊直接可用：本命令就是用来从「无链接」恢复的。
+        if group_id and not self._bound_event(event):
+            return
+        self._log_command(event, "设置链接")
+        text = (url or "").strip()
+        if not text:
+            yield event.plain_result(
+                f"用法：{self._cmd(umo, '设置链接 <活动页 URL>')}"
+            )
+            return
+        try:
+            normalized = self.store.set_activity_url(text)
+        except SettingsError as exc:
+            yield event.plain_result(str(exc))
+            return
+        await self._scheduler.restart()
+        yield event.plain_result(
+            f"已设置本期活动地址并立即生效：\n{normalized}\n"
+            f"提醒、自动签到与奖励领取已恢复；月末失效后需重新设置。"
+        )
+
     @_register_supercore_subcommand(supercore, "删除小队", priority=HANDLER_PRIORITY)
     async def cmd_delete_team(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -1935,13 +1989,83 @@ class SupercoreCheckin(Star):
 
     async def _run_month_end_reset(self) -> None:
         now_dt = timeutil.now()
+        value = self.store.settings_snapshot().get("month_end_reset_time") or ""
+        parsed = timeutil.parse_hhmm(value)
+        if parsed is None:
+            return
         _, end = timeutil.month_bounds(now_dt)
-        if now_dt.strftime("%Y-%m-%d %H:%M") != end.strftime("%Y-%m-%d %H:%M"):
+        target = end.replace(hour=parsed[0], minute=parsed[1])
+        if now_dt.strftime("%Y-%m-%d %H:%M") != target.strftime("%Y-%m-%d %H:%M"):
             return
         for team in self.store.teams():
             self.store.delete_team(team["team_id"])
         self.store.clear_activity_url()
         logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
+
+    async def _run_activity_link_check(self) -> None:
+        """链接为空时私聊 Bot 管理员，避免月末清空后无人察觉。
+
+        不能加 `_activity_active()` 门禁：本任务本身就是用来处理链接缺失的。
+        """
+        if (self.store.settings_snapshot().get("activity_url") or "").strip():
+            return
+        await self._notify_admins_missing_activity_url()
+
+    def _admin_ids(self) -> list[str]:
+        """读取 AstrBot 全局 admins_id；不要传 umo，否则拿到的是会话级配置。"""
+        try:
+            config = self.context.get_config()
+            admins = config.get("admins_id") or []
+        except Exception:
+            logger.info("[超核签到] admin_lookup success=false")
+            return []
+        if not isinstance(admins, list):
+            return []
+        return [str(item) for item in admins if str(item).strip()]
+
+    async def _notify_admins_missing_activity_url(self) -> None:
+        admins = self._admin_ids()
+        if not admins:
+            logger.info("[超核签到] link_check_admins success=false")
+            return
+        settings = self.store.settings_snapshot()
+        card = reminder.compose_link_missing_card(
+            settings=settings,
+            command_hint=f"{self._cmd('', '设置链接')} <活动页 URL>",
+            reset_time=settings.get("month_end_reset_time") or "",
+        )
+        rendered = await self._render_card(card)
+        chain: list[Any] = []
+        if rendered:
+            chain.append(
+                Comp.Image.fromURL(rendered)
+                if rendered.startswith("http")
+                else Comp.Image.fromFileSystem(rendered)
+            )
+        else:
+            chain.append(Comp.Plain(self._link_missing_text(settings)))
+        sent = False
+        for platform_id in self._platforms():
+            for admin in admins:
+                if await self._send_chain(
+                    f"{platform_id}:FriendMessage:{admin}", list(chain)
+                ):
+                    sent = True
+        if not sent:
+            logger.info("[超核签到] link_check_delivery success=false")
+
+    @staticmethod
+    def _link_missing_text(settings: dict[str, Any]) -> str:
+        detail = "本期超核活动地址尚未设置，提醒、自动签到与奖励领取都不会执行。"
+        reset_time = settings.get("month_end_reset_time") or ""
+        if reset_time:
+            detail += f"每月最后一天 {reset_time} 会自动解散小队并清空地址。"
+        return (
+            "【超核签到】活动地址待设置\n"
+            f"{detail}\n"
+            "发送「超核 设置链接 <活动页 URL>」即可恢复，"
+            "也可以在插件管理页面填写。"
+        )
 
     async def _run_baseline(self) -> None:
         """Record 00:00 daily points baseline via 522121 for each bound server team."""
