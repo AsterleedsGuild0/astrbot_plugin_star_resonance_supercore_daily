@@ -113,7 +113,7 @@ class _Result:
 
 
 class FakeEvent:
-    def __init__(self, *, sender="1001", group_id="123456", message=(), text="", admin=False, group=None):
+    def __init__(self, *, sender="1001", group_id="123456", message=(), text="", admin=False, group=None, wake=True):
         self.unified_msg_origin = f"aiocqhttp:GroupMessage:{group_id}"
         self._sender = sender
         self._group_id = group_id
@@ -123,6 +123,7 @@ class FakeEvent:
         self._text = text
         self.stopped = False
         self.sent = []
+        self.is_at_or_wake_command = wake
 
     def get_platform_id(self):
         return "aiocqhttp"
@@ -1068,6 +1069,52 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     assert "&超核 登录" in priv_text
     assert "&超核 删除凭证" in priv_text
     assert "&超核 签到" not in priv_text
+
+
+def test_bare_supercore_is_not_registered_as_command_to_avoid_conflict(tmp_path):
+    """裸「超核」处理器不能再注册成指令，否则与「超核」指令组同名冲突。"""
+    import ast
+    import importlib
+
+    module, plugin, _ = load_plugin(tmp_path)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+
+    # 1) 源码层面：cmd_bare_supercore 上不能有 filter.command 装饰器
+    source = Path(module.__file__).resolve().read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    bare_decorators = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "cmd_bare_supercore"
+        for node in node.decorator_list
+    ]
+    assert bare_decorators, "cmd_bare_supercore 应当仍带装饰器"
+    for dec in bare_decorators:
+        assert isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+        assert not (
+            dec.func.attr == "command"
+            and dec.args
+            and isinstance(dec.args[0], ast.Constant)
+            and dec.args[0].value == module.COMMAND_GROUP
+        ), "裸「超核」不得再用 @filter.command 注册，否则与指令组同名冲突"
+
+    # 2) 指令组仍然只注册一次「超核」
+    assert module.COMMAND_GROUP == "超核"
+
+    # 3) 过滤器行为：只认被唤醒的裸词
+    gate = binding.BareGroupCommandFilter(False)
+    assert gate.filter(FakeEvent(group_id="123456", text="超核"), {}) is True
+    assert gate.filter(FakeEvent(group_id="123456", text="超核", wake=False), {}) is False
+    assert gate.filter(FakeEvent(group_id="123456", text="超核 帮助"), {}) is False
+    assert gate.filter(FakeEvent(group_id="123456", text="超核签到"), {}) is False
+    assert gate.filter(FakeEvent(group_id="123456", text=" 超核   "), {}) is True
+    assert gate.filter(FakeEvent(group_id="", text="超核"), {}) is True
+
+    # 4) 门禁仍把裸「超核」交给该处理器，而不是指令组抛命令树
+    assert binding.BoundGroupFilter(False).filter(
+        FakeEvent(group_id="123456", text="超核"), {}
+    ) is False
 
 
 def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
