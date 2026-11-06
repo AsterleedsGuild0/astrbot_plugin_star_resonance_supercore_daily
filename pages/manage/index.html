@@ -92,8 +92,43 @@
           </div>
 
           <h2 class="section-title section-title-gap">已绑定的群</h2>
-          <p class="section-note">未绑定的群里插件完全静默；绑定后直接生效命令与提醒。Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。</p>
+          <p class="section-note">未绑定的群里插件完全静默；绑定后直接生效命令与提醒。Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。每个群可单独选择提醒模式或静默模式。</p>
           <div id="binding-table"></div>
+
+          <h2 class="section-title section-title-gap">静默模式</h2>
+          <p class="section-note">静默群不建队、不提醒、不发卡片，只按「定时」页的领取时刻用本人凭证自动领取。上表把群切到静默模式后，本页设置才会生效。</p>
+          <div class="settings silent-card">
+            <fieldset class="field-group settings-block">
+              <legend>失败提醒</legend>
+              <div class="switch-list">
+                <button class="switch" type="button" id="silent-fail-notify" role="switch" aria-checked="false">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">失败时提醒本人</span>
+                  <span class="switch-note">默认关闭，即完全静默；开启后同一天同一种失败只 @ 一次，成功与已领仍不发消息</span>
+                </button>
+              </div>
+              <div class="field" id="silent-notify-kinds">
+                <span>提醒哪些失败</span>
+                <div class="check-list">
+                  <label class="check-item"><input type="checkbox" data-silent-kind="not_logged_in" /><span>今天尚未登录游戏</span></label>
+                  <label class="check-item"><input type="checkbox" data-silent-kind="invalid_credential" /><span>活动凭证已失效</span></label>
+                  <label class="check-item"><input type="checkbox" data-silent-kind="unconfirmed" /><span>领取结果未确认</span></label>
+                  <label class="check-item"><input type="checkbox" data-silent-kind="failed" /><span>活动服务器领取失败</span></label>
+                </div>
+                <small>仅在开关打开时生效。</small>
+              </div>
+            </fieldset>
+
+            <fieldset class="field-group settings-block">
+              <legend>自动领取范围</legend>
+              <div class="field">
+                <div class="check-list">
+                  <label class="check-item"><input type="checkbox" checked disabled /><span>每日签到积分（必选）</span></label>
+                  <label class="check-item"><input type="checkbox" disabled /><span>档位礼包与小队成行礼（依赖 #13，尚未开放）</span></label>
+                </div>
+              </div>
+            </fieldset>
+          </div>
         </section>
 
         <section class="panel" id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" hidden>
@@ -112,13 +147,25 @@
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
-                <p class="section-note">在每个提醒时刻前自动尝试领取每日签到积分，并尝试领取每日消费满 10 元的积分。</p>
-                <div class="inline-field">
-                  <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
-                  <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
+                <p class="section-note">在每个领取时刻自动尝试领取每日签到积分。提醒模式与静默模式共用这份时刻表。</p>
+                <div class="field-row claim-source">
+                  <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
+                    <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
+                    <option value="custom">使用独立领取时刻</option>
+                  </select></label>
+                  <div class="inline-field" id="claim-before-row">
+                    <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
+                    <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
+                  </div>
+                  <div class="inline-field" id="claim-custom-add" hidden>
+                    <label class="field"><span>新增领取时刻</span><input type="time" id="claim-time-input" step="60" /></label>
+                    <button class="btn btn-quiet" type="button" id="claim-time-add">添加</button>
+                  </div>
                 </div>
-                <small class="field-note">当前计算时刻：<span class="num" id="claim-times-preview">—</span></small>
-                <small class="field-note">本项需点“保存”生效。</small>
+                <div class="claim-times">
+                  <ul class="time-list" id="claim-time-list"></ul>
+                </div>
+                <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
@@ -143,7 +190,7 @@
                 <small class="field-note">默认 12:00、18:00；留空则不巡检。</small>
               </fieldset>
 
-              <fieldset class="schedule-card schedule-card-optional">
+              <fieldset class="schedule-card">
                 <legend><span class="schedule-index">05</span>每日任务分享领取</legend>
                 <p class="section-note">依次调用分享与领取接口，结果以接口返回的 msg 为准。</p>
                 <span class="supercore-only">仅限超核玩家</span>

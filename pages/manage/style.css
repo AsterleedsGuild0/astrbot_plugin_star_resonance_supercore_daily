@@ -1224,6 +1224,12 @@ h1 {
   text-align: right;
 }
 
+/* 表格里的下拉沿用项目统一的 custom-select，只收窄宽度以免撑开列。 */
+.bindings .custom-select {
+  min-width: 132px;
+  max-width: 200px;
+}
+
 .switch {
   display: inline-flex;
   align-items: center;
@@ -1671,15 +1677,20 @@ h1 {
   box-shadow: var(--shadow);
 }
 
-/* 卡片里带下拉浮层（签到任务、设置里的配色选择）时不能裁切，否则列表
-   一旦超出卡片边缘就被截断；卡片背景与圆角由自身 border-radius 负责。 */
+/* 卡片里带下拉浮层（签到任务、设置里的配色选择、绑定表里的群模式）时不能
+   裁切，否则列表一旦超出卡片边缘就被截断；卡片背景与圆角由自身
+   border-radius 负责。 */
 .team,
 .settings {
   overflow: visible;
 }
 
+/* 绑定表内的群模式下拉会向下展开，超出表格行也必须可见。 */
+.bindings {
+  overflow: visible;
+}
+
 .picker,
-.bindings,
 .empty {
   overflow: hidden;
 }
@@ -3397,6 +3408,9 @@ h1 {
   margin: 0;
   padding: 22px 24px;
   border: 1px solid var(--line);
+  /* 卡内有下拉浮层（领取时刻来源、群模式），不能裁切，否则列表一超出卡片
+     边缘就被截断；背景与圆角仍由自身 border-radius 负责。 */
+  overflow: visible;
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow);
@@ -3462,6 +3476,55 @@ h1 {
   font-size: 12px;
 }
 
+/* 卡片内的前置条件提醒：改之前必须先在别处做一步，否则设置无效。 */
+.section-warn {
+  margin: 10px 0 0;
+  padding: 8px 11px;
+  border-radius: var(--radius);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* 多选项改用复选框列表：原生 multiple select 需要按住修饰键，移动端不可用。 */
+.check-list {
+  display: grid;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.check-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.check-item input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.check-item input:disabled,
+.check-item input:disabled + span {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* 没有静默群时整块不可用，红字已经说明原因。 */
+.field.is-disabled {
+  opacity: 0.6;
+}
+
 .supercore-only {
   align-self: flex-start;
   margin-top: 9px;
@@ -3470,8 +3533,10 @@ h1 {
   font-weight: 600;
 }
 
-.schedule-card input[type="number"] {
-  width: 160px;
+/* 提前尝试分钟数在 .inline-field 里与“保存”并排，需要铺满按钮左侧的剩余宽度；
+   直接写在行内比全局 160px 更具体，不会被后面的通用规则盖回固定宽度。 */
+.schedule-card .inline-field input[type="number"] {
+  width: 100%;
 }
 
 .url-row {
@@ -3625,13 +3690,72 @@ h1 {
   margin-top: auto;
 }
 
-.inline-field .field {
+/* 自动签到卡的来源与输入行：两列等宽并排，各自铺满所在列，
+   中间间距因此正好落在卡片中线上。 */
+.claim-source {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* 两列顶部对齐，label 文字保持同一水平线。 */
+.claim-source .inline-field {
+  margin-top: 0;
+}
+
+@media (max-width: 560px) {
+  /* 极窄屏放不下并排的两列，退回单列，避免输入框被挤到不可用。 */
+  .claim-source {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 输入框吃掉剩余宽度，按钮固定在最右侧，整行刚好铺到卡片右边缘，
+   与签到提醒、地址巡检里的 .time-add 视觉一致。 */
+.inline-field > .field {
+  flex: 1;
+  min-width: 0;
   margin-top: 0;
 }
 
 .inline-field > .btn {
   height: 36px;
   flex: none;
+}
+
+/* 绑定页底部的静默模式设置：沿用设置页的 settings + field-group 卡片结构，
+   只把最后一块的下边框去掉，避免和卡片圆角叠出一条线。 */
+.silent-card {
+  margin-top: 16px;
+}
+
+.silent-card > .field-group:last-child {
+  border-bottom: 0;
+}
+
+.silent-card .switch-list {
+  margin-top: 4px;
+}
+
+.silent-card .field {
+  margin-top: 16px;
+}
+
+.silent-card .check-list {
+  margin-top: 6px;
+}
+
+/* 自动签到卡：两种领取时刻来源共用同一块时刻区域，只切换里面的输入行，
+   卡片高度不会因为多出/少掉一行而跳动。 */
+.claim-times {
+  margin-top: 16px;
+}
+
+.claim-times .time-list {
+  margin-top: 0;
+}
+
+.claim-times .list-empty {
+  padding: 0;
+  font-size: 13px;
 }
 
 /* 已清空的流程编号映射：保留格子结构，但内容为占位符。 */

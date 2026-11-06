@@ -1093,6 +1093,112 @@ class ActivityService:
                 raise ActivityError("storage") from None
             return results
 
+    async def claim_one_owner(self, owner_qq: str) -> dict:
+        """用一名所有者自己的凭证领取每日登录积分，不依赖任何已登记小队。
+
+        时序与 `claim_daily` 完全一致：522109 刷新本人角色 → 521971 读资格 →
+        待领时才发 522114 → 复查 521971 确认。区别只在「用谁的凭证」：这里
+        直接按所有者取，不再经过 team 的 activity_order 与 server_team_id。
+
+        只返回固定状态码，绝不回传服务端原文；调用方负责是否发消息。
+        """
+        at = self.clock().astimezone(timeutil.TZ)
+        result: dict[str, object] = {
+            "owner_qq": owner_qq,
+            "status": "no_credential",
+            "checkin": "unknown",
+            "at": at.isoformat(timespec="seconds"),
+        }
+        record = self.credentials.usable(owner_qq)
+        if record is None or record.get("team_id") is None:
+            record = self.credentials.usable_for_initiator(owner_qq)
+        if record is None or record.get("team_id") is None:
+            return result
+        # 同一所有者的个人流程互斥，避免面板与定时任务同时写 522114。
+        async with self._lock(f"owner:{owner_qq}"):
+            try:
+                business = await self._query(record, "team_info")
+                identity = _team_snapshot(business, record)["identity"]
+                if identity is None:
+                    raise ActivityError("missing_role")
+                identity["role"] = await self._claim_role(
+                    record, identity["role"], record["owner_qq"]
+                )
+                updated = self.credentials.update_identity(
+                    record["owner_qq"], expected_headers=record["headers"], **identity
+                )
+                fresh = self.credentials.usable(record["owner_qq"])
+                if not updated or fresh is None:
+                    result["status"] = "no_credential"
+                    return result
+                record = fresh
+                quota = await self._query(record, "quota")
+                state, remaining, qualified = _personal_quota_state(
+                    quota,
+                    at,
+                    record["revision"],
+                    daily_flow=self.flow("daily_checkin"),
+                    gift_flow=self.optional_flow("team_gift"),
+                    reward_flows=self.reward_flows(),
+                )
+                if remaining is None:
+                    result["status"] = "failed"
+                elif remaining == 0:
+                    result["status"] = "already"
+                elif not qualified:
+                    result["status"] = "not_logged_in"
+                else:
+                    daily_flow = self.flow("daily_checkin")
+                    payload = await request_activity(
+                        record["headers"],
+                        daily_flow,
+                        client=self.client,
+                        role=record["role"],
+                        nickname=record.get("nickname", ""),
+                        avatar=record.get("avatar", ""),
+                        scope=self.scope(),
+                    )
+                    result["status"] = claim_outcome(
+                        payload, flow_id=daily_flow, daily_flow_id=daily_flow
+                    )
+                    if result["status"] in {"claimed", "already"}:
+                        # 写响应不能当作结果本身：必须再读一次才敢报成功。
+                        confirmed = await self._query(record, "quota")
+                        state, _, _ = _personal_quota_state(
+                            confirmed,
+                            at,
+                            record["revision"],
+                            daily_flow=self.flow("daily_checkin"),
+                            gift_flow=self.optional_flow("team_gift"),
+                            reward_flows=self.reward_flows(),
+                        )
+                        if state["checkin"] != "done":
+                            result["status"] = (
+                                "unconfirmed"
+                                if result["status"] == "claimed"
+                                else "already"
+                            )
+                result["checkin"] = state["checkin"]
+                self._used(record)
+            except CredentialError as error:
+                if error.category == "network":
+                    result["status"] = "failed"
+                else:
+                    raise ActivityError("storage") from None
+            except ActivityError as error:
+                if error.code == "storage":
+                    raise
+                result["status"] = (
+                    "no_role"
+                    if error.code == "missing_role"
+                    else "invalid_credential"
+                    if error.code == "invalid_credential"
+                    else "failed"
+                )
+                if error.code == "invalid_credential":
+                    result["checkin"] = "unknown"
+            return result
+
     async def run_panel_tasks(
         self,
         team_id: str,

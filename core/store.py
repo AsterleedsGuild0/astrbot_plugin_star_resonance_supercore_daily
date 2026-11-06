@@ -27,6 +27,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "bindings": [],
     "reminder_times": ["10:00", "17:00", "21:00"],
     "claim_before_minutes": 10,
+    # 领取时刻来源：derive 沿用「提醒时刻前 N 分钟」，custom 用下面的独立列表。
+    "claim_time_source": "derive",
+    "claim_times": [],
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
@@ -50,6 +53,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 CARD_THEMES = ("light", "dark")
 WEB_THEMES = ("auto", "light", "dark")
+
+# 群级模式：reminder 沿用小队提醒，silent 只做登录与静默领取。
+GROUP_MODES = ("reminder", "silent")
+DEFAULT_GROUP_MODE = "reminder"
+# 静默群可选的自动领取范围。目前只有每日签到积分通过验收，#13 完成后
+# 再放开档位礼包与小队成行礼；未实现的任务在设置校验阶段就会被拒绝。
+SILENT_TASK_IDS = ("daily_checkin",)
+# 失败提醒的类别；成功与已领永不提醒。
+SILENT_NOTIFY_KINDS = (
+    "not_logged_in",
+    "invalid_credential",
+    "unconfirmed",
+    "failed",
+)
 
 MAX_TEAM_MEMBERS = 5
 MAX_BINDINGS = 50
@@ -107,6 +124,11 @@ def _empty_state(month: str) -> dict[str, Any]:
         "month": month,
         "teams": {},
         "days": {},
+        # 按凭证所有者的领取台账：claims[day][owner][slot] = {...}
+        # 与 team 级 claim_slots 并存，用于跨模式统一去重。
+        "claims": {},
+        # 静默群失败提醒去重：notices[day][owner][kind] = at
+        "notices": {},
     }
 
 
@@ -152,10 +174,36 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         platform_id, group_id = platform_id.strip(), group_id.strip()
         if not group_id.isascii() or not group_id.isdecimal():
             raise SettingsError("group_id 必须是数字字符串")
+        # 老配置没有 mode：默认 reminder，升级后行为完全不变。
+        mode = binding.get("mode", DEFAULT_GROUP_MODE)
+        if mode not in GROUP_MODES:
+            raise SettingsError("群模式只能是 reminder 或 silent")
+        notify = binding.get("silent_notify") or {}
+        if not isinstance(notify, dict):
+            raise SettingsError("静默失败提醒必须是对象")
+        enabled = notify.get("enabled", False)
+        if type(enabled) is not bool:
+            raise SettingsError("静默失败提醒开关必须是布尔值")
+        kinds = notify.get("kinds", [])
+        if not isinstance(kinds, list) or any(
+            not isinstance(kind, str) or kind not in SILENT_NOTIFY_KINDS
+            for kind in kinds
+        ):
+            raise SettingsError("静默失败提醒类别无效")
         pair = (platform_id, group_id)
         if pair not in seen:
             seen.add(pair)
-            normalized.append({"platform_id": platform_id, "group_id": group_id})
+            normalized.append(
+                {
+                    "platform_id": platform_id,
+                    "group_id": group_id,
+                    "mode": mode,
+                    "silent_notify": {
+                        "enabled": enabled,
+                        "kinds": [kind for kind in SILENT_NOTIFY_KINDS if kind in kinds],
+                    },
+                }
+            )
     if len(normalized) > MAX_BINDINGS:
         raise SettingsError(f"最多绑定 {MAX_BINDINGS} 个群")
     merged["bindings"] = normalized
@@ -186,6 +234,32 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError("提醒时刻最多设置 24 个")
     merged["reminder_times"] = valid_times
     merged["claim_before_minutes"] = before_minutes
+
+    source = merged.get("claim_time_source", "derive")
+    if source not in ("derive", "custom"):
+        raise SettingsError("领取时刻来源只能是 derive 或 custom")
+    merged["claim_time_source"] = source
+    custom_times = merged.get("claim_times")
+    if not isinstance(custom_times, list) or not all(
+        isinstance(item, str) for item in custom_times
+    ):
+        raise SettingsError("领取时刻必须是时间字符串列表")
+    stripped_custom = [item.strip() for item in custom_times]
+    parsed_custom = [timeutil.parse_hhmm(item) for item in stripped_custom]
+    if any(parsed is None for parsed in parsed_custom):
+        raise SettingsError("领取时刻格式应为 HH:MM")
+    # 与提醒时刻同一条 00:10 下限：更早的领取时刻没有意义，也不该被静默接受。
+    if any(parsed is not None and parsed <= (0, 10) for parsed in parsed_custom):
+        raise SettingsError("领取时刻必须晚于 00:10")
+    normalized_custom = [
+        f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed_custom))  # type: ignore[misc]
+    ]
+    if len(normalized_custom) != len(stripped_custom):
+        raise SettingsError("领取时刻不能重复")
+    if len(normalized_custom) > 24:
+        raise SettingsError("领取时刻最多设置 24 个")
+    # derive 模式下领取时刻是派生值：写入只会成为过期缓存，一律清空。
+    merged["claim_times"] = normalized_custom if source == "custom" else []
 
     for key, label in (
         ("monthly_summary_time", "月末总结时刻"),
@@ -286,7 +360,11 @@ class Store:
         self.state_path = self.data_dir / "state.json"
 
         loaded_settings = dict(_read_json(self.settings_path) or {})
-        loaded_settings.pop("claim_times", None)
+        # 旧版曾把推算结果写成 claim_times 持久化。derive 模式下它是派生值，
+        # 读进来只会让推算结果覆盖用户改动，所以继续丢弃；切到 custom 后
+        # 这个键才是用户真实设置，必须保留。
+        if loaded_settings.get("claim_time_source") != "custom":
+            loaded_settings.pop("claim_times", None)
         raw_times = loaded_settings.get("reminder_times")
         if isinstance(raw_times, list):
             kept_times: list[str] = []
@@ -308,6 +386,8 @@ class Store:
         self.state.pop("groups", None)
         self.state.setdefault("teams", {})
         self.state.setdefault("days", {})
+        self.state.setdefault("claims", {})
+        self.state.setdefault("notices", {})
         with self._locked():
             if "groups" in self.state:
                 self.state.pop("groups", None)
@@ -467,6 +547,59 @@ class Store:
             self.settings = validate_settings({"bindings": kept}, self.settings)
             self._save_settings()
             return True
+
+    def group_mode(self, platform_id: str, group_id: str) -> str:
+        """返回群模式；未绑定的群按 reminder 处理，调用方仍需自行判绑定。"""
+        with self._locked():
+            for binding in self.settings["bindings"]:
+                if (
+                    binding["platform_id"] == platform_id
+                    and binding["group_id"] == group_id
+                ):
+                    return binding.get("mode", DEFAULT_GROUP_MODE)
+        return DEFAULT_GROUP_MODE
+
+    def is_silent(self, platform_id: str, group_id: str) -> bool:
+        return self.group_mode(platform_id, group_id) == "silent"
+
+    def binding_of(self, platform_id: str, group_id: str) -> dict[str, Any] | None:
+        with self._locked():
+            for binding in self.settings["bindings"]:
+                if (
+                    binding["platform_id"] == platform_id
+                    and binding["group_id"] == group_id
+                ):
+                    return copy.deepcopy(binding)
+        return None
+
+    def silent_bindings(self) -> list[dict[str, Any]]:
+        with self._locked():
+            return [
+                copy.deepcopy(binding)
+                for binding in self.settings["bindings"]
+                if binding.get("mode", DEFAULT_GROUP_MODE) == "silent"
+            ]
+
+    def set_group_mode(self, platform_id: str, group_id: str, mode: str) -> bool:
+        """切换群模式；群未绑定时返回 False。"""
+        if mode not in GROUP_MODES:
+            raise SettingsError("群模式只能是 reminder 或 silent")
+        with self._locked():
+            bindings = copy.deepcopy(self.settings["bindings"])
+            hit = False
+            for binding in bindings:
+                if (
+                    binding["platform_id"] == platform_id
+                    and binding["group_id"] == group_id
+                ):
+                    binding["mode"] = mode
+                    hit = True
+            if not hit:
+                return False
+            self.settings = validate_settings({"bindings": bindings}, self.settings)
+            self._save_settings()
+            return True
+
     # ---- 小队 ----
 
     def teams(self, umo: str | None = None) -> list[dict[str, Any]]:
@@ -1202,6 +1335,96 @@ class Store:
             if slot not in slots:
                 slots.append(slot)
             self._save_state()
+
+    # ---- 按凭证所有者的领取台账（跨提醒 / 静默模式统一去重） ----
+
+    def owner_claim(self, owner_qq: str, slot: str, day: str | None = None) -> dict | None:
+        """返回该所有者当天该时刻的领取记录，没有则为 None。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            entry = (
+                self.state["claims"]
+                .get(day, {})
+                .get(str(owner_qq), {})
+                .get(str(slot))
+            )
+            return copy.deepcopy(entry) if isinstance(entry, dict) else None
+
+    def begin_owner_claim(
+        self, owner_qq: str, slot: str, day: str | None = None
+    ) -> bool:
+        """占位一次领取。已占用时返回 False，调用方必须跳过写请求。
+
+        先占位再发请求：即使进程在请求途中被杀，重启后也不会重放同一个
+        时刻，避免对 522114 造成重复请求。
+        """
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            slots = self.state["claims"].setdefault(day, {}).setdefault(
+                str(owner_qq), {}
+            )
+            if str(slot) in slots:
+                return False
+            slots[str(slot)] = {
+                "status": "pending",
+                "at": self._clock().isoformat(timespec="seconds"),
+            }
+            self._save_state()
+            return True
+
+    def finish_owner_claim(
+        self,
+        owner_qq: str,
+        slot: str,
+        status: str,
+        *,
+        day: str | None = None,
+    ) -> None:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            slots = self.state["claims"].setdefault(day, {}).setdefault(
+                str(owner_qq), {}
+            )
+            slots[str(slot)] = {
+                "status": status,
+                "at": self._clock().isoformat(timespec="seconds"),
+            }
+            self._save_state()
+
+    def owner_claims_today(self, day: str | None = None) -> dict[str, dict]:
+        """当天各所有者的最后一次领取状态，供管理页与凭证列表展示。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            result: dict[str, dict] = {}
+            for owner, slots in self.state["claims"].get(day, {}).items():
+                latest = max(
+                    (entry for entry in slots.values() if isinstance(entry, dict)),
+                    key=lambda entry: str(entry.get("at") or ""),
+                    default=None,
+                )
+                if latest:
+                    result[owner] = copy.deepcopy(latest)
+            return result
+
+    def notice_sent(self, owner_qq: str, kind: str, day: str | None = None) -> bool:
+        """同一天同一种失败只提醒一次。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            return str(kind) in self.state["notices"].get(day, {}).get(
+                str(owner_qq), {}
+            )
+
+    def mark_notice_sent(
+        self, owner_qq: str, kind: str, day: str | None = None
+    ) -> None:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            kinds = self.state["notices"].setdefault(day, {}).setdefault(
+                str(owner_qq), {}
+            )
+            kinds[str(kind)] = self._clock().isoformat(timespec="seconds")
+            self._save_state()
+
     def mark_all_done_sent(self, team_id: str) -> None:
         with self._locked():
             bucket = self._day_bucket(team_id)
