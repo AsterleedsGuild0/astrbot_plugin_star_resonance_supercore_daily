@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.12.1"
+PLUGIN_VERSION = "v0.13.0"
 COMMAND_GROUP = "超核"
 # 静默群只受理这三类用户操作：扫码登录、删除本人凭证、手动签到。
 # 「帮助」「开启」「关闭」「设置链接」是运维入口，由各自处理器单独判定。

@@ -11,7 +11,12 @@ from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
 from . import timeutil
-from .claims import PANEL_TASKS, PANEL_TASK_IDS, claim_outcome
+from .claims import (
+    CONDITIONAL_PANEL_TASKS,
+    PANEL_TASKS,
+    PANEL_TASK_IDS,
+    claim_outcome,
+)
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, activity_scope,
     request_activity, resolve_claim_role, role_from_member,
@@ -1411,14 +1416,33 @@ class ActivityService:
             member_id, mate = found
             # 编号来自本期解析结果；缺项直接报未配置，不回退内置编号。
             allowed = self.scope()["allowed"]
+            at = self.clock().astimezone(timeutil.TZ)
             plan = []
+            # 当前没有可领项的附加任务：不进入执行计划，但要如实回报，
+            # 不能让用户以为点了没反应。
+            skipped: list[str] = []
             for task in tasks:
                 keys = _TASK_KEYS[task]
                 missing = [key for key in keys if not allowed.get(key)]
                 if missing:
                     raise ActivityError("not_configured")
-                plan.append((task, [int(allowed[key]) for key in keys]))
-            at = self.clock().astimezone(timeutil.TZ)
+                if task in CONDITIONAL_PANEL_TASKS:
+                    # 成行礼与档位礼包要按本期小队的开放日和已达档位再筛一遍：
+                    # 编号齐全也不等于能发写请求，未开放或未达成的档位一律不下发。
+                    flows = self._conditional_flows(task, team, at)
+                    if not flows:
+                        skipped.append(task)
+                        continue
+                    plan.append((task, flows))
+                else:
+                    plan.append((task, [int(allowed[key]) for key in keys]))
+            if not plan:
+                # 选中的任务当前都不可领（未开放 / 未达档 / 编号缺项已在上方抛错）：
+                # 不发任何请求，如实回报，避免用户以为点了没反应。
+                return [
+                    self._panel_result(member_id, task, "ineligible", at)
+                    for task in skipped
+                ]
             record = self._panel_record(team, mate.get("uid") or "")
             if record is None:
                 return self._panel_abort(member_id, plan, "no_credential", at)
@@ -1504,7 +1528,27 @@ class ActivityService:
                     )
                     break
             self._panel_persist(team_id, member_id, results, quota, record, at)
+            # 被跳过的附加任务排在后面：它们没发请求，也不参与台账写入。
+            results.extend(
+                self._panel_result(member_id, task, "ineligible", at)
+                for task in skipped
+            )
             return results
+
+    def _conditional_flows(self, task: str, team: dict, at: datetime) -> list[int]:
+        """按本期小队的开放日与已达档位，取这次真正该尝试的流程编号。
+
+        面板手动执行与定时任务共用同一套筛选（`reward_targets`）：
+        成行礼 8 日前、积分未达成的档位都不下发，避免用注定失败的
+        条件去换一个 40006。返回空列表表示当前没有可领取项。
+        """
+        targets = reward_targets(
+            points=self.store.points(team),
+            day=at.day,
+            gift_flow=self.optional_flow("team_gift") if task == "team_gift" else None,
+            tier_flows=self.tier_flows() if task == "team_point_tiers" else {},
+        )
+        return [flow for _, _, flow in targets]
 
     def _panel_record(self, team: dict, owner: str) -> dict | None:
         existing = self.credentials.get(owner) if owner else None
@@ -1661,6 +1705,39 @@ class ActivityService:
         except (CredentialError, OSError, TeamError):
             raise ActivityError("storage") from None
 
+    def _panel_claimed_receipts(
+        self,
+        team: dict,
+        member_id: str,
+        results: list[dict[str, object]],
+        state: dict,
+    ) -> dict[str, list[str]]:
+        """面板代领成功后要记的档位回执；键与提醒的 reward_notices 一致。
+
+        面板任务粒度是「整组」（成行礼一组、五个档位一组），拿不到逐档明细，
+        所以用本次运行算出的 `state` 反推：只有本次结果里有 team_gift /
+        team_point_tiers 且该档状态为 claimed 的，才算本插件代领成功。
+        """
+        claimed_tasks = {
+            str(row["task"])
+            for row in results
+            if row.get("status") == "claimed"
+        }
+        if not claimed_tasks & CONDITIONAL_PANEL_TASKS:
+            return {}
+        mate = (team.get("activity_members") or {}).get(str(member_id), {})
+        qq = mate.get("reminder_qq")
+        if not qq:
+            return {}
+        receipts: dict[str, list[str]] = {}
+        if "team_gift" in claimed_tasks and state.get("status") == "claimed":
+            receipts["gift"] = [str(qq)]
+        if "team_point_tiers" in claimed_tasks:
+            for tier in REWARD_POINT_KEYS:
+                if (state.get("rewards") or {}).get(str(tier)) == "claimed":
+                    receipts[str(tier)] = [str(qq)]
+        return receipts
+
     def _panel_abort(
         self,
         member_id: str,
@@ -1736,6 +1813,16 @@ class ActivityService:
             )[0]
         else:
             state = previous
+        # 面板代领成功后，按档位写当天台账：随后的提醒才能回执「已代为领取」。
+        # 只认 claimed，与定时任务同一口径。用刚算出的 state，不读旧快照。
+        panel_claimed = self._panel_claimed_receipts(team, member_id, results, state)
+        if panel_claimed:
+            try:
+                self.store.mark_auto_claimed(
+                    team_id, panel_claimed, timeutil.today(at)
+                )
+            except (OSError, TeamError):
+                raise ActivityError("storage") from None
         if daily is not None:
             states[member_id] = {
                 **state,

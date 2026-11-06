@@ -8,8 +8,9 @@ import json
 # come from the parsed activity page, so the panel and the scheduled jobs share
 # one mapping without any built-in ids. Order here is display order only: the
 # panel executes tasks in the order the administrator selects them.
-# daily_task sends the share precondition first, then the daily task gift; the
-# team gift and team point tiers stay out of PANEL_TASKS.
+# daily_task sends the share precondition first, then the daily task gift.
+# team_gift and team_point_tiers are conditional: the service checks the 8th-day
+# gate and the reached-tier set before sending anything (see reward_targets).
 PANEL_TASKS = (
     {"id": "daily_checkin", "label": "每日签到", "keys": ("daily_checkin",), "note": "默认"},
     {
@@ -51,9 +52,26 @@ PANEL_TASKS = (
         ),
         "note": "超核专属",
     },
+    {
+        "id": "team_gift",
+        "label": "小队成行礼",
+        "keys": ("team_gift",),
+        "note": "每月 8 日开放后才会领取",
+    },
+    {
+        "id": "team_point_tiers",
+        "label": "小队积分档位礼包",
+        "keys": (
+            "team_points_10", "team_points_50", "team_points_100",
+            "team_points_200", "team_points_300",
+        ),
+        "note": "只领小队积分已达成的档位",
+    },
 )
 DEFAULT_PANEL_TASKS = ("daily_checkin",)
 PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
+# 需要按本期小队的开放日 / 已达档位再筛一遍的任务：编号齐全也不代表能发请求。
+CONDITIONAL_PANEL_TASKS = frozenset({"team_gift", "team_point_tiers"})
 
 CLAIM_MESSAGES = {
     "claimed": "已自动领取今日签到积分",
@@ -110,6 +128,9 @@ def panel_task_message(task: str, status: str) -> str:
     """Return daily sign-in copy for `daily_checkin` and general copy for other tasks."""
     if task == "daily_checkin":
         return CLAIM_MESSAGES.get(status, CLAIM_MESSAGES["failed"])
+    if status == "ineligible" and task in CONDITIONAL_PANEL_TASKS:
+        # 这两个任务的「不可领」有两种含义，分开说清才不会被误当成失败。
+        return "未开放或未达成，当前无可领项"
     return PANEL_REWARD_MESSAGES.get(status, PANEL_REWARD_MESSAGES["failed"])
 
 
