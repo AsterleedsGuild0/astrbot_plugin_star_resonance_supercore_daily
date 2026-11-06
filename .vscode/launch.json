@@ -18,6 +18,16 @@
       "justMyCode": true
     },
     {
+      "name": "解析活动页流程编号（JSON）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/parse_activity_flows.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "env": { "PYTHONIOENCODING": "utf-8" },
+      "args": ["${input:activityUrl}", "--json"]
+    },
+    {
       "name": "生成完整 CHANGELOG",
       "type": "debugpy",
       "request": "launch",
@@ -42,6 +52,14 @@
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": ["--dev-version"]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "activityUrl",
+      "type": "promptString",
+      "description": "超核活动页地址（index.html）",
+      "default": "https://act.supercore.qq.com/supercore/act/ab0922188bc984de4a956f78c6bcd7ce4/index.html"
     }
   ]
 }
