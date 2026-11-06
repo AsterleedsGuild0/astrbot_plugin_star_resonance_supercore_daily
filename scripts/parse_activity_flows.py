@@ -152,6 +152,15 @@ EXTRA_FLOWS: tuple[dict[str, Any], ...] = (
 )
 
 
+# 累充档位：slot 顺序即档位顺序，金额必须与页面文案一致（见 verify_tier_amounts）。
+# 配置里没有任何字段标明金额——六个 slot 的 rewardImg、top、left、name 后缀全都
+# 相同或随机，所以只能拿文案核对。这里记录期望值，仅用于校验，不参与取号。
+TIER_AMOUNTS: tuple[int, ...] = (198, 328, 648, 1280, 1980, 3280)
+
+# 档位说明文案所在组件。各期 id 稳定，落空时退回扫描全部 c-text。
+TIER_TEXT_ID = "2FakHJRCUavH-Y_TTNViZ"
+
+
 class ParseError(RuntimeError):
     """活动页结构不符合预期：判定为本期协议已变，而不是静默复用旧值。"""
 
@@ -352,27 +361,141 @@ def parse_api_host(index_html: str) -> str:
     return match.group(1) if match else ""
 
 
-def parse_route(vendors_js: str, act_info: dict[str, Any]) -> str:
+# 累充档位文案形如「每消费满198元、328元、648元、1280元、1980元、3280元，
+# 即可领取对应档位奖励」。只取这一段，避免把同页「每日消费满100元」「累计
+# 消费满328元抽奖」等其它金额混进来。
+_TIER_LIST = re.compile(r"每消费满\s*([0-9]{2,5}(?:\s*元\s*[、，,]\s*[0-9]{2,5})+\s*元)")
+_TIER_ITEM = re.compile(r"[0-9]{2,5}")
+
+
+def _tier_text_candidates(page: dict[str, Any]) -> list[str]:
+    """按锚点取档位文案；锚点落空时退回全部 c-text，优先用 id 命中那一条。"""
+    anchored: list[str] = []
+    fallback: list[str] = []
+    for component, _slot, _parent in iter_components(page):
+        if component.get("component") != "c-text":
+            continue
+        text = (component.get("configurationData") or {}).get("textContent")
+        if not isinstance(text, str) or not text:
+            continue
+        if component.get("id") == TIER_TEXT_ID:
+            anchored.append(text)
+        fallback.append(text)
+    return anchored + fallback
+
+
+def parse_tier_amounts(page: dict[str, Any]) -> list[int]:
+    """从档位说明文案里取出金额序列，取不到返回空列表。"""
+    for text in _tier_text_candidates(page):
+        found = _TIER_LIST.search(text)
+        if not found:
+            continue
+        return [int(item) for item in _TIER_ITEM.findall(found.group(1))]
+    return []
+
+
+def verify_tier_amounts(
+    page: dict[str, Any], flows: dict[str, int | None]
+) -> tuple[list[int], list[str]]:
+    """校验 Tab slot 顺序对应的档位金额与页面文案一致。
+
+    配置里没有金额字段：六个 slot 的 rewardImg、top、left 完全相同，name 后缀
+    随机。所以 slot 序号到金额的对应关系只能靠文案确认。文案与期望序列不一致
+    时，spend_* 的语义映射可能已经错位，必须让调用方看到。
+    """
+    found = parse_tier_amounts(page)
+    problems: list[str] = []
+    if not found:
+        problems.append("未找到累充档位金额文案，无法校验 spend_* 与档位的对应关系")
+        return found, problems
+    if tuple(found) != TIER_AMOUNTS:
+        problems.append(
+            f"累充档位金额与期望不一致：页面={found}，期望={list(TIER_AMOUNTS)}；"
+            "spend_* 的 slot 映射可能已错位，请人工核对"
+        )
+        return found, problems
+    missing = [key for key in (
+        "spend_198", "spend_328", "spend_648",
+        "spend_1280", "spend_1980", "spend_3280",
+    ) if not flows.get(key)]
+    if missing:
+        problems.append(f"档位金额一致但 flowId 缺失：{', '.join(missing)}")
+    return found, problems
+
+
+WPE_ROUTE = "/amp2.WPESrv/WPEIndex"
+CEIBA_ROUTE = "/ceiba.ActivitySrv/Run"
+
+
+def route_rule_verified(vendors_js: str) -> bool:
+    """确认 chunk-vendors 里仍是那条已知的路由分支。
+
+    SDK 源码形如：
+        let i = "/amp2.WPESrv/WPEIndex";
+        "bb" !== actInfo.ast && 2 === actInfo.flow && (i = "/ceiba.ActivitySrv/Run");
+    两个路径与 "bb" 同时出现即认为规则未变。找不到时下游仍按已知规则给值，
+    但会标记为未验证，避免把假设当成事实。
+    """
+    if not vendors_js:
+        return False
+    return (
+        WPE_ROUTE in vendors_js
+        and CEIBA_ROUTE in vendors_js
+        and '"bb"' in vendors_js
+    )
+
+
+def parse_route(act_info: dict[str, Any]) -> str:
     """按 chunk-vendors 的规则推断请求路径。
 
-    规则：ast != "bb" 且 flow == 2 走 /ceiba.ActivitySrv/Run，否则 /amp2.WPESrv/WPEIndex。
+    规则：ast != "bb" 且 flow == 2 走 /ceiba.ActivitySrv/Run，否则 WPEIndex。
+    五期实测该规则均未变，但规则本身来自 SDK，仍用 route_rule_verified 校验。
     """
     ast = str(act_info.get("ast") or "")
-    flow = act_info.get("flow")
-    if ast != "bb" and flow == 2:
-        return "/ceiba.ActivitySrv/Run"
-    return "/amp2.WPESrv/WPEIndex"
+    if ast != "bb" and act_info.get("flow") == 2:
+        return CEIBA_ROUTE
+    return WPE_ROUTE
+
+
+def parse_html_act_id(index_html: str) -> tuple[int | None, str]:
+    """从 index.html 的 Aegis 配置取 (ext1, ext2)。
+
+    `extField.ext1` 就是 actId、`ext2` 是活动名。它与 app.js 内嵌配置是两条
+    独立来源，可用于交叉校验 actId。
+    """
+    match = re.search(
+        r"extField:\s*\{\s*ext1:\s*(\d+)\s*,\s*ext2:\s*'([^']*)'", index_html
+    )
+    if not match:
+        return None, ""
+    return int(match.group(1)), match.group(2)
+
+
+def report_prefix(config: dict[str, Any]) -> str:
+    """report_config 的键值形如 "<uo_id 去掉 40000 前缀>_<n>"，取其前缀。"""
+    report = config.get("report_config")
+    if not isinstance(report, dict):
+        return ""
+    for value in report.values():
+        if isinstance(value, str) and "_" in value:
+            return value.split("_", 1)[0]
+    return ""
 
 
 def resolve(url: str, *, index_html: str | None = None, app_js: str | None = None,
             vendors_js: str | None = None) -> dict[str, Any]:
-    """解析活动页地址，返回 actId、pageId、语义 flowId 与校验信息。"""
+    """解析活动页地址，返回 actId、pageId、语义 flowId 与校验信息。
+
+    只要 index_html 与 app_js 都给了就走纯离线：不再请求 vendors，也不解析
+    相对脚本地址（离线时没有 base URL，urljoin 会给出无法使用的相对路径）。
+    """
+    offline = index_html is not None and app_js is not None
     if index_html is None:
         index_html = fetch_text(url)
     app_url, vendors_url = find_script_urls(index_html, url)
     if app_js is None:
         app_js = fetch_text(app_url)
-    if vendors_js is None and vendors_url:
+    if vendors_js is None and vendors_url and not offline:
         try:
             vendors_js = fetch_text(vendors_url)
         except (urllib.error.URLError, OSError):
@@ -412,11 +535,26 @@ def resolve(url: str, *, index_html: str | None = None, app_js: str | None = Non
     start, end = parse_activity_period(page)
     act_id = int(config["activity_id"])
     duplicated = _duplicate_flow_ids(flows)
+    html_act_id, html_act_name = parse_html_act_id(index_html)
+
+    warnings: list[str] = []
+    if html_act_id is not None and html_act_id != act_id:
+        warnings.append(
+            f"actId 不一致：index.html ext1={html_act_id}，app.js activity_id={act_id}"
+        )
+    if html_act_id is None:
+        warnings.append("index.html 中未找到 Aegis extField.ext1，actId 缺少交叉校验")
+    if not route_rule_verified(vendors_js or ""):
+        warnings.append("chunk-vendors 中未验证到路由规则，route 按已知规则推断")
+
+    tier_amounts, tier_problems = verify_tier_amounts(page, flows)
+    warnings.extend(tier_problems)
 
     return {
         "activity_url": url,
         "act_id": act_id,
         "activity_name": config.get("activity_name") or "",
+        "act_name_from_html": html_act_name,
         "uo_id": str(config.get("uo_id") or ""),
         "gid": str(config.get("gid") or ""),
         "game_code": str(config.get("game_code") or ""),
@@ -424,14 +562,20 @@ def resolve(url: str, *, index_html: str | None = None, app_js: str | None = Non
         "page_id": page_id,
         "via_source": f"C{act_id}",
         "api_host": parse_api_host(index_html),
-        "route": parse_route(vendors_js or "", config),
+        "route": parse_route(config),
+        "route_verified": route_rule_verified(vendors_js or ""),
         "app_js": app_url,
         "activity_start": start,
         "activity_end": end,
+        "report_prefix": report_prefix(config),
+        "tier_amounts": tier_amounts,
+        "tier_amounts_expected": list(TIER_AMOUNTS),
+        "tier_amounts_verified": not tier_problems,
         "flows": flows,
         "flow_sources": sources,
         "missing": missing,
         "duplicate_flow_ids": duplicated,
+        "warnings": warnings,
         "extras": extras,
         "component_count": len(index),
     }
@@ -477,6 +621,8 @@ def format_report(result: dict[str, Any]) -> str:
         f"页面    pageId={result['page_id']}  组件数={result['component_count']}",
         f"请求    {result['api_host']}{result['route']}",
         f"时间    {result['activity_start']} ~ {result['activity_end']}",
+        f"档位    {'/'.join(str(a) for a in result['tier_amounts']) or '未找到'}"
+        f"  {'已核对' if result['tier_amounts_verified'] else '需人工核对'}",
         "",
         "语义流程编号",
     ]
@@ -491,6 +637,10 @@ def format_report(result: dict[str, Any]) -> str:
         lines.append("")
         for flow, keys in result["duplicate_flow_ids"].items():
             lines.append(f"重复 flowId {flow}: {', '.join(keys)}")
+    if result.get("warnings"):
+        lines.append("")
+        for warning in result["warnings"]:
+            lines.append(f"警告  {warning}")
     extras = {k: v for k, v in result["extras"].items() if v}
     if extras:
         lines.append("")
@@ -500,11 +650,65 @@ def format_report(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_comparison(results: list[dict[str, Any]]) -> str:
+    """多期横向对比：列出一致项、跨期变化项与相邻差值。"""
+    if not results:
+        return "没有可对比的期次"
+    headers = [f"{item['act_id']}" for item in results]
+    lines = ["期次对比（actId 为列名）", ""]
+    head = f"  {'key':<18}" + "".join(f"{h:>9}" for h in headers) + "   相邻差值"
+    lines.append(head)
+    lines.append("  " + "-" * (len(head) - 2))
+    for key in results[0]["flows"]:
+        values = [item["flows"].get(key) for item in results]
+        deltas = [
+            (values[i] - values[i - 1]) if values[i] and values[i - 1] else None
+            for i in range(1, len(values))
+        ]
+        cells = "".join(f"{v!s:>9}" for v in values)
+        lines.append(f"  {key:<18}{cells}   {deltas}")
+
+    stable = [k for k in results[0]["flows"]
+              if len({item["flows"].get(k) for item in results}) == 1]
+    changed = [k for k in results[0]["flows"] if k not in stable]
+    lines.append("")
+    lines.append(f"跨期完全一致的项：{len(stable)} 个")
+    if changed:
+        lines.append(f"跨期变化的项：{', '.join(changed)}")
+    else:
+        lines.append("跨期变化的项：无（所有期次 flowId 相同，请确认不是解析到了同一页面）")
+
+    for label, field in (
+        ("actId", "act_id"), ("uo_id", "uo_id"), ("report 前缀", "report_prefix"),
+        ("pageId", "page_id"), ("组件数", "component_count"),
+    ):
+        row = [str(item.get(field)) for item in results]
+        flag = "" if len(set(row)) == 1 else "  ← 有变化"
+        lines.append(f"{label:<12}{' / '.join(row)}{flag}")
+
+    tiers = [
+        "/".join(str(a) for a in item["tier_amounts"]) or "未找到"
+        for item in results
+    ]
+    tier_flag = "" if len(set(tiers)) == 1 else "  ← 有变化"
+    lines.append(f"{'档位金额':<10}{' / '.join(tiers)}{tier_flag}")
+    for item in results:
+        if not item["tier_amounts_verified"]:
+            lines.append(
+                f"档位核对  actId={item['act_id']}: 未通过，spend_* 映射可能错位"
+            )
+
+    for item in results:
+        if item["missing"]:
+            lines.append(f"缺失  actId={item['act_id']}: {', '.join(item['missing'])}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="只读解析超核活动页，输出 actId、pageId 与各语义 flowId。",
     )
-    parser.add_argument("url", nargs="?", help="活动页 index.html 地址")
+    parser.add_argument("url", nargs="*", help="活动页 index.html 地址（可给多个做对比）")
     parser.add_argument("--html-file", type=Path, help="离线 index.html（跳过网络）")
     parser.add_argument("--js-file", type=Path, help="离线 app.<hash>.js（跳过网络）")
     parser.add_argument("--vendors-file", type=Path, help="离线 chunk-vendors.<hash>.js")
@@ -517,18 +721,37 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.url and not (args.html_file and args.js_file):
         parser.error("需要活动页地址，或同时提供 --html-file 与 --js-file")
+    if args.html_file and len(args.url) > 1:
+        parser.error("--html-file 只能配合单个地址使用")
 
     index_html = args.html_file.read_text(encoding="utf-8") if args.html_file else None
     app_js = args.js_file.read_text(encoding="utf-8") if args.js_file else None
     vendors_js = args.vendors_file.read_text(encoding="utf-8") if args.vendors_file else None
-    url = args.url or ""
+    urls = args.url or [""]
 
-    try:
-        result = resolve(url, index_html=index_html, app_js=app_js, vendors_js=vendors_js)
-    except (ParseError, urllib.error.URLError, OSError) as exc:
-        print(f"解析失败：{exc}", file=sys.stderr)
-        return 2
+    results: list[dict[str, Any]] = []
+    for index, url in enumerate(urls):
+        try:
+            results.append(
+                resolve(
+                    url,
+                    index_html=index_html if index == 0 else None,
+                    app_js=app_js if index == 0 else None,
+                    vendors_js=vendors_js if index == 0 else None,
+                )
+            )
+        except (ParseError, urllib.error.URLError, OSError) as exc:
+            print(f"解析失败（{url or '离线文件'}）：{exc}", file=sys.stderr)
+            return 2
 
+    if len(results) > 1:
+        if args.json:
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+        else:
+            print(format_comparison(results))
+        return 1 if any(item["missing"] for item in results) else 0
+
+    result = results[0]
     if args.patch:
         print(json.dumps(build_settings_patch(result), ensure_ascii=False, indent=2))
     elif args.json:
