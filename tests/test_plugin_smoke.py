@@ -758,6 +758,84 @@ def test_panel_binding_updates_bound_state(tmp_path):
     result = panel_call(module, plugin, "panel_bindings", body={"bindings": [pair]})
     assert result == ("json", {"bindings": [{**pair, "team_count": 0}]})
     assert plugin.store.is_bound("aiocqhttp", "123456")
+def test_panel_save_settings_clears_activity_url_and_flow_map(tmp_path):
+    """清空地址是合法请求：地址与流程编号映射一起清空，不再被 400 拒绝。"""
+    module, plugin, _ = load_plugin(tmp_path)
+    before = plugin.store.settings_snapshot()
+    assert before["activity_url"]
+    assert before["activity_flow_map"]
+
+    result = panel_call(module, plugin, "panel_save_settings", body={
+        "activity_url": "", "activity_flow_map": {},
+    })
+    assert result[0] == "json"
+    saved = plugin.store.settings_snapshot()
+    assert saved["activity_url"] == ""
+    assert saved["activity_flow_map"] == {}
+    # 其余设置不受影响。
+    assert saved["reminder_times"] == before["reminder_times"]
+
+    # 重新设置地址后映射需要显式写回，不会悄悄回填内置编号。
+    assert panel_call(module, plugin, "panel_save_settings", body={
+        "activity_url": "https://act.supercore.qq.com/supercore/act/next/index.html",
+    })[0] == "json"
+    assert plugin.store.settings_snapshot()["activity_flow_map"] == {}
+
+
+def test_panel_save_settings_is_single_field_realtime(tmp_path):
+    """实时保存每次只提交一个字段，其它字段保持原值。"""
+    module, plugin, _ = load_plugin(tmp_path)
+    before = plugin.store.settings_snapshot()
+    assert panel_call(module, plugin, "panel_save_settings", body={
+        "month_end_reset_time": "22:30",
+    })[0] == "json"
+    saved = plugin.store.settings_snapshot()
+    assert saved["month_end_reset_time"] == "22:30"
+    for key in ("reminder_times", "claim_before_minutes", "activity_url", "private_login_enabled"):
+        assert saved[key] == before[key]
+
+
+def test_panel_claim_progress_reports_each_task(tmp_path):
+    """代领进度接口在内存里记录逐项状态，结束后不再返回 running。"""
+    module, plugin, _ = load_plugin(tmp_path)
+    team = make_team(plugin)
+    member_id = "m-1"
+    key = f"{team['team_id']}:{member_id}"
+    assert panel_call(
+        module, plugin, "panel_claim_progress",
+        query={"team_id": team["team_id"], "member_id": member_id},
+    ) == ("json", {"running": False})
+
+    plugin._claim_progress[key] = {
+        "team_id": team["team_id"],
+        "member_id": member_id,
+        "tasks": ["daily_checkin", "daily_login_reward"],
+        "current": "daily_login_reward",
+        "results": [{"task": "daily_checkin", "status": "claimed", "message": "已领取"}],
+        "finished": False,
+    }
+    kind, data = panel_call(
+        module, plugin, "panel_claim_progress",
+        query={"team_id": team["team_id"], "member_id": member_id},
+    )
+    assert kind == "json"
+    assert data["running"] is True
+    assert data["current"] == "daily_login_reward"
+    assert data["tasks"] == ["daily_checkin", "daily_login_reward"]
+    assert data["results"] == [{"task": "daily_checkin", "status": "claimed", "message": "已领取"}]
+    assert panel_call(module, plugin, "panel_claim_progress", query={}) == (
+        "error", "请指定小队与活动成员", 400,
+    )
+
+
+def test_panel_claim_progress_requires_username(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    assert panel_call(
+        module, plugin, "panel_claim_progress",
+        query={"team_id": "t", "member_id": "m"}, username=None,
+    ) == ("error", "未登录 Dashboard", 401)
+
+
 def test_panel_settings_cannot_replace_bindings(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     calls = []

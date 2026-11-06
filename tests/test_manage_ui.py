@@ -18,7 +18,7 @@ def test_reminder_time_controls_derive_claim_without_separate_claim_inputs():
         assert f'id="{element}"' not in html
     assert "claim_times" not in source
     assert 'value <= "00:10"' in source
-    assert 'id="time-list"' in html and "reminder_times: state.times" in source
+    assert 'id="time-list"' in html and 'patchSchedule("reminder_times", state.times)' in source
 
 def test_server_member_and_mapping_rendering():
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
@@ -353,11 +353,16 @@ assert.equal(focused.dataset.member, "m-2");
   const orderedHTML = vm.runInContext('claimTaskPicker(state.overview.teams[0].members[1], state.overview.teams[0])', context);
   assert(visible(orderedHTML).includes("每日签到 → 每日登录礼"));
 
-  // Submit: while in-flight, menu closes and m-2 trigger shows 执行中… + aria-busy="true".
+  // Submit: while in-flight the menu stays open so the per-task status is visible.
   const submitBtn = currentNodes.find((n) => n.kind === "submit");
   const claimPromise = Promise.all(handlers.click.map((fn) => fn({target: submitBtn})));
   const busyHTML = vm.runInContext("renderedHTML", context);
   assert(busyHTML.includes('aria-busy="true"') && visible(busyHTML).includes("执行中…"));
+  // 逐项状态：正在跑的那项显示“执行中…”，其余已勾选任务显示“待执行”。
+  assert(busyHTML.includes('class="claim-status is-running"'));
+  assert(busyHTML.includes('class="claim-status is-idle"'));
+  assert(visible(busyHTML).includes("待执行"));
+  assert.equal((busyHTML.match(/class="claim-status/g) || []).length, 2);
   assert.equal(posted.length, 1);
   assert.equal(posted[0].path, "panel/teams/t-1/claim");
   assert.deepEqual(JSON.parse(JSON.stringify(posted[0].body)), {
@@ -379,10 +384,21 @@ assert.equal(focused.dataset.member, "m-2");
     Array.from(vm.runInContext('claimSelection(state.overview.teams[0].members[1], state.overview.teams[0])', context)),
     ["daily_checkin", "daily_login_reward"],
   );
+  // 执行结束后菜单仍然展开，两项都显示“执行完成”，结果好坏用颜色区分。
+  const doneHTML = vm.runInContext("renderedHTML", context);
+  assert.equal((doneHTML.match(/执行完成/g) || []).length, 2);
+  assert(!doneHTML.includes("执行中…"));
+  assert(doneHTML.includes('class="claim-status is-done"'));
+  assert(doneHTML.includes('class="claim-status is-warn"'));
+  assert(doneHTML.includes('title="仅限超核玩家"'));
 
-  // Re-open and run when all succeed -> toast is "ok" and selection resets to default!
+  // 收起菜单会清掉上一次的执行结果，再展开回到常规说明。
   const triggerAgain = currentNodes.find((n) => n.kind === "trigger" && n.dataset.member === "m-2");
   for (const fn of handlers.click) await fn({target: triggerAgain});
+  const closedHTML = vm.runInContext("renderedHTML", context);
+  assert(!closedHTML.includes('class="claim-status'));
+  const reopenTrigger = currentNodes.find((n) => n.kind === "trigger" && n.dataset.member === "m-2");
+  for (const fn of handlers.click) await fn({target: reopenTrigger});
   const submitAgain = currentNodes.find((n) => n.kind === "submit");
   const okPromise = Promise.all(handlers.click.map((fn) => fn({target: submitAgain})));
   pendingResolve({
@@ -720,3 +736,142 @@ def test_schedule_page_exposes_month_end_reset_and_link_check_times():
     # 6) 巡检时刻可增删，且与提醒时刻互不影响
     assert "state.linkChecks.filter" in source
     assert "state.linkChecks = [...state.linkChecks, value].sort()" in source
+
+
+def test_schedule_and_settings_pages_save_realtime():
+    """定时页与设置页除“提前尝试分钟数”外全部改动即保存，没有整页保存按钮。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+
+    # 1) 两个页面的整页保存按钮都已移除，也不再保留“改动后立即生效”的提示文字。
+    assert 'id="schedule-save"' not in html
+    assert 'id="settings-save"' not in html
+    assert "saveSchedule" not in source
+    assert "saveSettings" not in source
+    assert 'class="autosave-hint"' not in html
+    assert "改动后立即生效" not in html
+
+    # 2) 提前尝试分钟数保留独立保存按钮，且紧跟在输入框右侧。
+    assert 'id="claim-before-save"' in html
+    assert 'class="inline-field"' in html
+    inline = html.split('class="inline-field"', 1)[1].split("</div>", 1)[0]
+    assert 'id="claim-before-minutes"' in inline
+    assert 'id="claim-before-save"' in inline
+    assert inline.index('id="claim-before-minutes"') < inline.index('id="claim-before-save"')
+    assert "本项需点“保存”生效" in html
+    # 保存按钮之外不再提示“其余设置立即生效”，避免同一卡片出现两套说明。
+    assert "其余定时设置" not in html
+
+    # 3) 两个表单不再提交整页数据，只阻止默认行为。
+    assert 'saveClaimBeforeMinutes' in source
+    assert 'patchSchedule("claim_before_minutes"' in source
+    assert '$("schedule-form").addEventListener("submit", (event) => event.preventDefault());' in source
+    assert '$("settings-form").addEventListener("submit", (event) => event.preventDefault());' in source
+
+    # 4) 定时页每个时间字段都映射到一个设置键，改动即保存。
+    for field, key in [
+        ("monthly-summary-time", "monthly_summary_time"),
+        ("month-end-reset-time", "month_end_reset_time"),
+        ("daily-task-time", "daily_task_time"),
+        ("daily-login-reward-time", "daily_login_reward_time"),
+        ("login-streak-reward-time", "login_streak_reward_time"),
+        ("daily-spend-reward-time", "daily_spend_reward_time"),
+        ("spend-streak-reward-time", "spend_streak_reward_time"),
+    ]:
+        assert f'"{field}": "{key}"' in source
+    assert '$("schedule-form").addEventListener("change"' in source
+    assert 'patchSchedule("reminder_times", state.times)' in source
+    assert 'patchSchedule("activity_link_check_times", state.linkChecks)' in source
+
+    # 5) 未保存的提前分钟数与地址不会被其它设置的实时保存冲掉。
+    assert "if (before && !before.dataset.dirty)" in source
+    assert "if (!url.dataset.dirty) url.value" in source
+
+
+def test_settings_page_saves_and_parses_with_clear_confirmation():
+    """设置页“保存并解析”与“清空地址”居中二次确认弹窗。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+    style = (root / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 按钮文案与顺序：保存并解析，右侧追加清空地址。
+    assert 'id="activity-parse"' in html and "保存并解析" in html
+    assert 'id="activity-clear"' in html and "清空地址" in html
+    url_row = html.split('class="url-row"', 1)[1].split("</div>", 1)[0]
+    assert url_row.index('id="activity-url"') < url_row.index('id="activity-parse"')
+    assert url_row.index('id="activity-parse"') < url_row.index('id="activity-clear"')
+    assert 'id="activity-parse">解析<' not in html
+
+    # 2) 居中弹窗：警告文案、白色取消、红色确认。
+    assert 'class="modal"' in html and 'class="modal-scrim"' in html
+    assert 'role="dialog"' in html and 'aria-modal="true"' in html
+    assert 'id="confirm-cancel"' in html and 'id="confirm-ok"' in html
+    assert "modal-cancel" in html and "btn-danger" in html
+    assert "清空超核活动地址后所有功能不可用，流程编号映射也会清空" in source
+    assert "需要 BOT 管理页重新设置地址，是否确认" in source
+    assert ".modal-cancel" in style and "background: #ffffff" in style
+    assert ".modal-actions" in style and ".modal-scrim" in style
+
+    # 3) 清空后地址与流程编号映射一起清空。
+    assert 'activity_url: "", activity_flow_map: {}' in source
+    assert "is-cleared" in source and ".flow-map-item.is-cleared" in style
+
+    # 4) 保存并解析把地址与内置流程编号一起写回。
+    assert "activity_flow_map: BUILTIN_FLOW_MAP" in source
+    assert '$("activity-clear").addEventListener("click"' in source
+    assert "openConfirm({" in source
+
+
+def test_scan_login_modes_use_switches_on_separate_rows():
+    """扫码登录模式改滑动开关，两个开关分两行展示。"""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+    style = (root / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 旧的框体选择卡彻底移除。
+    assert "choice-grid" not in html and "choice-grid" not in style
+    assert "choice-card" not in html and "choice-card" not in style
+
+    # 2) 两个开关都是 role="switch"，各自一行。
+    assert 'class="switch-list"' in html
+    assert 'id="private-login-enabled" role="switch"' in html
+    assert 'id="group-login-enabled" role="switch"' in html
+    assert 'id="private-login-enabled"' in html and 'type="checkbox"' not in html.split('class="switch-list"', 1)[1].split("</fieldset>", 1)[0]
+    assert ".switch-list" in style and "grid" in style
+    assert "私聊扫码" in html and "群聊扫码" in html
+
+    # 3) 取值改成 aria-checked，读写都不再用 .checked。
+    assert 'setSwitch("private-login-enabled"' in source
+    assert 'setSwitch("group-login-enabled"' in source
+    assert 'switchState(id)' in source
+    assert 'getAttribute("aria-checked") === "true"' in source
+    assert '$("private-login-enabled").checked' not in source
+    assert '$("group-login-enabled").checked' not in source
+
+
+def test_logs_layout_stays_readable_on_mobile():
+    """移动端日志：时间只留时:分:秒，正文可横向滚动。"""
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "pages/manage/app.js").read_text(encoding="utf-8")
+    style = (root / "pages/manage/style.css").read_text(encoding="utf-8")
+
+    # 1) 时间拆成日期与时刻两段，窄屏隐藏日期。
+    assert "function logTimeParts(" in source
+    assert 'class="log-date"' in source and 'class="log-clock"' in source
+    assert ".log-date {" in style and "display: none;" in style
+
+    # 2) 移动端时间不再独占宽度，正文独占一行并可横向滚动。
+    mobile = style.split("@media (max-width: 720px)", 1)[1].split("@media (max-width: 420px)", 1)[0]
+    assert ".log-time" in mobile
+    assert ".log-date" in mobile
+    assert ".log-message" in mobile
+    assert "overflow-x: auto" in mobile
+    assert "white-space: pre" in mobile
+    assert "flex: 1 0 100%" in mobile
+    # 3) 桌面端仍然自动换行，保持原有观感。
+    desktop = style.split(".log-message {", 1)[1].split("}", 1)[0]
+    assert "white-space: pre-wrap" in desktop
+    assert "overflow-wrap: anywhere" in desktop
