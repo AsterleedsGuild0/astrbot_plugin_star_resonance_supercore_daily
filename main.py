@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.12.0"
+PLUGIN_VERSION = "v0.12.1"
 COMMAND_GROUP = "超核"
 # 静默群只受理这三类用户操作：扫码登录、删除本人凭证、手动签到。
 # 「帮助」「开启」「关闭」「设置链接」是运维入口，由各自处理器单独判定。
@@ -2282,12 +2282,45 @@ class SupercoreCheckin(Star):
                         result.get("status"),
                         result.get("rewards"),
                     )
+            # 记下真正由本插件代领成功的成员，供下一次提醒回执「已代为领取」。
+            self._record_auto_claimed(team, results, today)
             if any(result.get("status") == "claimed" for result in results):
                 members = await group_members(
                     self.context, team["platform_id"], team["group_id"]
                 )
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team, reuse_today_claim=True)
+
+    def _record_auto_claimed(
+        self, team: dict[str, Any], results: list[dict[str, object]], today: str
+    ) -> None:
+        """把 status=claimed 的成员按档位写入当天台账。
+
+        只有 `claimed` 算代领成功；`unconfirmed`、`already`、`ineligible`
+        都不写入，提醒里也就不会声称「已代为领取」。
+        """
+        claims: dict[str, list[str]] = {}
+        for result in results:
+            rewards_map = result.get("rewards")
+            if not isinstance(rewards_map, dict):
+                continue
+            member_id = result.get("member_id")
+            mate = (team.get("activity_members") or {}).get(str(member_id), {})
+            qq = mate.get("reminder_qq")
+            if not qq:
+                continue
+            for tier_key, status in rewards_map.items():
+                if status != "claimed":
+                    continue
+                bucket = claims.setdefault(str(tier_key), [])
+                if str(qq) not in bucket:
+                    bucket.append(str(qq))
+        if not claims:
+            return
+        try:
+            self.store.mark_auto_claimed(team["team_id"], claims, today)
+        except (OSError, TeamError):
+            logger.info("[超核签到] 代领台账写入失败")
 
     async def _run_silent_claims(self, slot: str, today: str) -> None:
         """静默模式：按凭证所有者领取，全程不发群消息，失败只写日志。
@@ -2701,9 +2734,13 @@ class SupercoreCheckin(Star):
             team = self.store.get_team(team["team_id"]) or team
             day = self.store.day_record(team["team_id"], today)
         reward_notices: list[tuple[str, str, list[str]]] = []
+        auto_claimed_notices: list[tuple[str, str, list[str]]] = []
         if team.get("server_team_id") is not None:
             sent_rewards = day.get("reward_notices_sent") or {}
+            auto_claimed = day.get("auto_claimed") or {}
+            auto_claimed_sent = day.get("auto_claimed_sent") or {}
             eligible_by_tier: dict[str, list[str]] = {}
+            claimed_by_tier: dict[str, list[str]] = {}
             for member_id, mate in team.get("activity_members", {}).items():
                 qq = mate.get("reminder_qq")
                 if (
@@ -2740,22 +2777,62 @@ class SupercoreCheckin(Star):
                         q_list = eligible_by_tier.setdefault(tier_key, [])
                         if qq not in q_list:
                             q_list.append(qq)
+            # 代领回执独立成一行：这些成员的状态已经是 claimed，不会进上面的催促列表。
+            for tier_key, qqs in auto_claimed.items():
+                pending_qqs = [
+                    qq
+                    for qq in qqs
+                    if qq in present_ids
+                    and qq in team["members"]
+                    and qq not in team.get("opted_out", [])
+                    and qq not in (auto_claimed_sent.get(str(tier_key)) or [])
+                ]
+                if pending_qqs:
+                    claimed_by_tier[str(tier_key)] = pending_qqs
+            # 代领回执独立成一行：这些成员的状态已经是 claimed，不会进上面的催促列表。
+            all_claimed_by_tier: dict[str, set[str]] = {}
+            for tier_key, qqs in auto_claimed.items():
+                pending_qqs = [
+                    qq
+                    for qq in qqs
+                    if qq in present_ids
+                    and qq in team["members"]
+                    and qq not in team.get("opted_out", [])
+                    and qq not in (auto_claimed_sent.get(str(tier_key)) or [])
+                ]
+                if pending_qqs:
+                    claimed_by_tier[str(tier_key)] = pending_qqs
+                # 互斥用全量记录：已经代领过的人，无论回执是否已发，
+                # 都不该再被催「请前往活动页领取」。
+                all_claimed_by_tier[str(tier_key)] = {str(qq) for qq in qqs}
             tier_defs = [
                 ("gift", "成行礼"),
                 *((str(tier), f"{tier} 分档礼包") for tier in rewards.TIER_VALUES),
             ]
             for tier_key, tier_label in tier_defs:
-                qqs = eligible_by_tier.get(tier_key)
+                qqs = claimed_by_tier.get(tier_key)
                 if qqs:
-                    reward_notices.append((tier_key, tier_label, qqs))
+                    auto_claimed_notices.append((tier_key, tier_label, qqs))
+            for tier_key, tier_label in tier_defs:
+                qqs = eligible_by_tier.get(tier_key)
+                if not qqs:
+                    continue
+                # 同一时刻里「已代为领取」与「请前往领取」对同一人互斥，
+                # 后者会让回执变成误导。
+                already_claimed = all_claimed_by_tier.get(tier_key) or set()
+                remaining = [qq for qq in qqs if str(qq) not in already_claimed]
+                if remaining:
+                    reward_notices.append((tier_key, tier_label, remaining))
         all_done = bool(rows) and all(row["done"] for row in rows)
         if day["all_done_sent"]:
             if not invalid_owners:
                 return
             reward_notices = []
+            auto_claimed_notices = []
             include_card = False
         elif goal_reached:
-            if not reward_notices:
+            # 达标后仍要发送代领回执与催促，两者都为空的时刻才彻底静默。
+            if not reward_notices and not auto_claimed_notices:
                 return
             include_card = True
         else:
@@ -2784,6 +2861,10 @@ class SupercoreCheckin(Star):
             )
         else:
             chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
+        for _, tier_label, qqs in auto_claimed_notices:
+            self._append_text(chain, "\n")
+            chain.extend(Comp.At(qq=qq) for qq in qqs)
+            chain.append(Comp.Plain(f" {tier_label}已代为领取。"))
         for _, tier_label, qqs in reward_notices:
             self._append_text(chain, "\n")
             chain.extend(Comp.At(qq=qq) for qq in qqs)
@@ -2848,6 +2929,12 @@ class SupercoreCheckin(Star):
                 self.store.mark_reward_notices_sent(
                     team["team_id"],
                     {tier_key: qqs for tier_key, _, qqs in reward_notices},
+                    today,
+                )
+            if auto_claimed_notices:
+                self.store.mark_auto_claimed_sent(
+                    team["team_id"],
+                    {tier_key: qqs for tier_key, _, qqs in auto_claimed_notices},
                     today,
                 )
             if all_done and not goal_reached and not day["all_done_sent"]:

@@ -1474,6 +1474,49 @@ class Store:
                 sent[str(tier_key)] = existing
             self._save_state()
 
+    def mark_auto_claimed(
+        self, team_id: str, claims: dict[str, list[str]], day: str | None = None
+    ) -> None:
+        """记录本插件当天代为领取成功的奖励，供随后提醒回执。
+
+        `claims` 的键与 `reward_notices_sent` 一致（`gift` 或档位字符串），
+        值是提醒 QQ。与 `reward_notices_sent` 分开存：后者记的是「已发过
+        催促」，这里记的是「插件已经替这个人领到了」，两者文案相反。
+        """
+        with self._locked():
+            if team_id not in self.state["teams"] or not claims:
+                return
+            bucket = self._day_bucket(team_id, day)
+            claimed = bucket.setdefault("auto_claimed", {})
+            for tier_key, qqs in claims.items():
+                if not qqs:
+                    continue
+                existing = list(claimed.get(str(tier_key)) or [])
+                for qq in qqs:
+                    if qq and str(qq) not in existing:
+                        existing.append(str(qq))
+                claimed[str(tier_key)] = existing
+            self._save_state()
+
+    def mark_auto_claimed_sent(
+        self, team_id: str, notices: dict[str, list[str]], day: str | None = None
+    ) -> None:
+        """记录代领回执已随提醒发出，同一档位同一人当天只回执一次。"""
+        with self._locked():
+            if team_id not in self.state["teams"] or not notices:
+                return
+            bucket = self._day_bucket(team_id, day)
+            sent = bucket.setdefault("auto_claimed_sent", {})
+            for tier_key, qqs in notices.items():
+                if not qqs:
+                    continue
+                existing = list(sent.get(str(tier_key)) or [])
+                for qq in qqs:
+                    if qq and str(qq) not in existing:
+                        existing.append(str(qq))
+                sent[str(tier_key)] = existing
+            self._save_state()
+
     def member_checkin_days(self, team_id: str) -> dict[str, int]:
         """Count verified activity IDs for server teams; QQ manual days otherwise."""
         with self._locked():
