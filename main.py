@@ -431,6 +431,8 @@ class SupercoreCheckin(Star):
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
             ("user-settings", self.panel_user_settings, "POST"),
+            ("notifications", self.panel_notifications, "GET"),
+            ("notification-queue", self.panel_notification_queue, "POST"),
             ("logs", self.panel_logs, "GET"),
             ("log-level", self.panel_log_level, "GET"),
             ("log-level", self.panel_set_log_level, "POST"),
@@ -4642,6 +4644,245 @@ class SupercoreCheckin(Star):
                 "failure_notify": bool(updated.get("failure_notify", False)),
                 "notify_groups": updated.get("notify_groups"),
                 "notify_card": bool(updated.get("notify_card", False)),
+            }
+        )
+
+    # ------------------------------------------------ 通知页签（#40）
+
+    def _notification_commands(self, umo: str) -> list[dict[str, str]]:
+        """通知相关群命令的当前用法串，与帮助卡片同源。"""
+        registered = self.registered_subcommands()
+        rows: list[dict[str, str]] = []
+        for spec in SUPERCORE_COMMAND_SPECS:
+            if spec["name"] not in notify.NOTIFY_COMMAND_NAMES:
+                continue
+            if spec["name"] not in registered:
+                continue
+            rows.append(
+                {
+                    "name": spec["name"],
+                    "usage": self._cmd(umo, spec["usage_suffix"]),
+                    "summary": spec["summary"],
+                    "category": spec["category"],
+                    "admin_badge": spec["admin_badge"],
+                }
+            )
+        return rows
+
+    async def panel_notifications(self):
+        """「通知」页签的只读快照：全局生效值、投递清单、按群矩阵、按人设置、命令表。"""
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        now = timeutil.now()
+        settings = self._activity_settings(now)
+        claim_times = self._claim_times()
+        next_reminder = timeutil.next_fire(now, settings["reminder_times"])
+        next_claim = timeutil.next_fire(now, claim_times)
+        bindings = self._binding_rows()
+        all_teams = self.store.teams()
+        stored = {
+            (row["platform_id"], row["qq"]): row
+            for row in self.store.all_user_settings()
+        }
+        names = await self._group_names(
+            {(item["platform_id"], item["group_id"]) for item in bindings}
+        )
+
+        # 按「小队 + 队员」收集提醒队列语境：in_queue 与 opted_out 都要能一眼看出。
+        team_context: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for team in all_teams:
+            platform_id = str(team["platform_id"])
+            group_name = names.get((platform_id, str(team["group_id"]))) or ""
+            registered = list(team.get("members") or [])
+            opted_out = {str(qq) for qq in team.get("opted_out") or []}
+            for qq in notify.team_people(team):
+                if not qq:
+                    continue
+                team_context.setdefault((platform_id, qq), []).append(
+                    {
+                        "team_id": team["team_id"],
+                        "name": team.get("name") or "小队",
+                        "group_id": str(team["group_id"]),
+                        "group_name": group_name,
+                        "bound": self.store.is_bound(platform_id, str(team["group_id"])),
+                        "in_queue": qq in registered and qq not in opted_out,
+                        "opted_out": qq in opted_out,
+                    }
+                )
+
+        # 个人路径（只有凭证、没有登记小队）也需要出现在通知页。
+        personal_owners: dict[tuple[str, str], str] = {}
+        for row in self._usable_credential_rows():
+            owner = str(row.get("owner_qq") or "")
+            if not owner:
+                continue
+            for platform_id, _ in (
+                (item["platform_id"], item["group_id"]) for item in bindings
+            ):
+                if (platform_id, owner) in team_context:
+                    continue
+                personal_owners.setdefault((platform_id, owner), "personal")
+
+        people: list[dict[str, Any]] = []
+        for key in sorted(set(team_context) | set(stored) | set(personal_owners)):
+            platform_id, qq = key
+            entry = stored.get(key) or self.store.user_settings(platform_id, qq)
+            teams = team_context.get(key) or []
+            subscribed = notify.clean_groups(entry.get("notify_groups"))
+            if subscribed is None:
+                # 未显式设置时按 default_groups 计算：仍在队列里才默认订阅登记群。
+                effective: list[dict[str, str]] = []
+                for item in teams:
+                    if not item["in_queue"]:
+                        continue
+                    pair = {"platform_id": platform_id, "group_id": item["group_id"]}
+                    if pair not in effective:
+                        effective.append(pair)
+            else:
+                effective = subscribed
+            source = (
+                "team"
+                if teams
+                else "personal"
+                if key in personal_owners
+                else "settings-only"
+            )
+            people.append(
+                {
+                    "platform_id": platform_id,
+                    "qq": qq,
+                    "source": source,
+                    "teams": teams,
+                    "notify_groups": subscribed,
+                    "effective_groups": effective,
+                    "notify_card": bool(entry.get("notify_card", False)),
+                    "reminder_windows": list(entry.get("reminder_windows") or []),
+                    "workday_dnd": bool(entry.get("workday_dnd", False)),
+                    "failure_notify": bool(entry.get("failure_notify", False)),
+                }
+            )
+
+        groups = []
+        for item in bindings:
+            platform_id = str(item["platform_id"])
+            group_id = str(item["group_id"])
+            registered_teams = [
+                team
+                for team in all_teams
+                if str(team["platform_id"]) == platform_id
+                and str(team["group_id"]) == group_id
+            ]
+            subscribers = [
+                person
+                for person in people
+                if person["source"] != "settings-only"
+                and any(
+                    (pair["platform_id"], pair["group_id"]) == (platform_id, group_id)
+                    for pair in person["effective_groups"]
+                )
+            ]
+            groups.append(
+                {
+                    **item,
+                    "group_name": names.get((platform_id, group_id)),
+                    "full_delivery": bool(registered_teams),
+                    "team_count": len(registered_teams),
+                    "subscriber_count": len(subscribers),
+                    # 副群只有在订阅者里有人开卡片时才附图，这里给出计数便于判断。
+                    "card_count": sum(
+                        1 for person in subscribers if person["notify_card"]
+                    ),
+                }
+            )
+
+        kinds = [
+            {
+                **kind,
+                "enabled": (
+                    bool(settings.get(kind["switch"], True))
+                    if kind["switch"]
+                    else True
+                ),
+            }
+            for kind in notify.NOTIFICATION_KINDS
+        ]
+        umo = (
+            f"{bindings[0]['platform_id']}:GroupMessage:{bindings[0]['group_id']}"
+            if bindings
+            else ""
+        )
+        return json_response(
+            {
+                "version": PLUGIN_VERSION,
+                "now": now.isoformat(),
+                "schedule": {
+                    "reminder_times": settings["reminder_times"],
+                    "next_reminder": next_reminder.isoformat() if next_reminder else None,
+                    "claim_times": claim_times,
+                    "next_claim": next_claim.isoformat() if next_claim else None,
+                    "monthly_summary_time": settings.get("monthly_summary_time") or "",
+                    "month_end_reset_time": settings.get("month_end_reset_time") or "",
+                    "activity_link_check_times": settings.get(
+                        "activity_link_check_times"
+                    )
+                    or [],
+                    "card_theme": settings.get("card_theme") or "light",
+                    "activity_url_set": bool(settings.get("activity_url")),
+                    "activity_active": self._activity_active(now, settings),
+                },
+                "switches": {
+                    "notify_all_done": bool(settings.get("notify_all_done", True)),
+                    "notify_rewards": bool(settings.get("notify_rewards", True)),
+                },
+                "kinds": kinds,
+                "groups": groups,
+                "people": people,
+                "commands": self._notification_commands(umo),
+            }
+        )
+
+    async def panel_notification_queue(self):
+        """加入或退出某支小队的提醒队列，与「超核 加入 / 退出提醒队列」同一份存储。"""
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        team_id = str(payload.get("team_id") or "").strip()
+        qq = str(payload.get("qq") or "").strip()
+        action = str(payload.get("action") or "").strip()
+        if not team_id:
+            return error_response("请指定小队", status_code=400)
+        if not qq.isascii() or not qq.isdecimal():
+            return error_response("请填写有效的 QQ 号", status_code=400)
+        if action not in {"join", "leave"}:
+            return error_response("action 只能是 join 或 leave", status_code=400)
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        try:
+            if action == "join":
+                self.store.join_team(team_id, qq)
+            else:
+                self.store.leave_team(team_id, qq)
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        updated = self.store.get_team(team_id) or team
+        opted_out = {str(item) for item in updated.get("opted_out") or []}
+        logger.info(
+            "[超核签到] 面板修改提醒队列 source=panel team=%s qq=%s action=%s",
+            team_id,
+            qq,
+            action,
+        )
+        return json_response(
+            {
+                "team_id": team_id,
+                "qq": qq,
+                "in_queue": qq in (updated.get("members") or []),
+                "opted_out": qq in opted_out,
             }
         )
 

@@ -626,6 +626,24 @@ class Store:
 
     # ---- 个人设置（按平台 + QQ 保存，跨月保留） ----
 
+    def all_user_settings(self) -> list[dict[str, Any]]:
+        """列出全部个人设置，供管理页「通知」页签汇总（#40）。
+
+        只读快照：每个元素是 `user_settings` 的返回结构外加 `platform_id` 与 `qq`，
+        不包含任何凭证内容。
+        """
+        with self._lock:
+            platforms = [
+                (str(platform_id), str(qq))
+                for platform_id, bucket in (self.users.get("users") or {}).items()
+                if isinstance(bucket, dict)
+                for qq in bucket
+            ]
+        return [
+            {"platform_id": platform_id, "qq": qq, **self.user_settings(platform_id, qq)}
+            for platform_id, qq in sorted(platforms)
+        ]
+
     def user_settings(self, platform_id: str, qq: str) -> dict[str, Any]:
         """读取指定平台实例与 QQ 的个人设置；不存在时返回默认值。"""
         clean_platform = str(platform_id or "").strip()
