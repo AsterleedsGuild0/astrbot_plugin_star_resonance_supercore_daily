@@ -1689,7 +1689,15 @@ function notifyGroupsHTML(data) {
     });
     const rows = members.length
       ? members.map((member) => notifyGroupMemberRow(member, group, data)).join("")
-      : '<li class="list-empty">还没有任何成员被对应到小队。</li>';
+      : group.members_known === false
+        ? '<li class="list-empty">群成员名单读取失败，暂时无法确认谁在这个群里。</li>'
+        : '<li class="list-empty">这个群里还没有小队队员。</li>';
+    // #43：老数据里可能存着「人已不在本群」的订阅，投递侧本来就过滤掉了，
+    // 这里标出来，管理员可以直接清掉。
+    const stale = Array.isArray(group.stale_subscribers) ? group.stale_subscribers : [];
+    const staleNote = stale.length
+      ? `<p class="notify-warn">${stale.map((qq) => esc(qq)).join("、")} 已不在本群，之前的订阅不会生效。</p>`
+      : "";
     // #41 群级签到提醒开关：关掉只停本群的 @ 与状态卡片，自动领取照常。
     const checkinMuted = group.checkin_muted === true;
     const checkinKey = `checkin:${group.platform_id}:${group.group_id}`;
@@ -1709,6 +1717,7 @@ function notifyGroupsHTML(data) {
         })}${deliveryBadge(group)}</span>
       </header>
       ${checkinMuted ? `<p class="notify-warn">本群签到提醒已关闭，本群成员收不到 @ 与状态卡片；自动领取照常。</p>` : ""}
+      ${staleNote}
       <ul class="notify-group-members">${rows}</ul>
     </section>`;
   }).join("");

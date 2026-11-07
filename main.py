@@ -53,7 +53,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.19.0"
+PLUGIN_VERSION = "v0.19.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -4227,6 +4227,23 @@ class SupercoreCheckin(Star):
                     names[(platform_id, group_id)] = name
         return names
 
+    async def _group_member_ids(
+        self, pairs: set[tuple[str, str]]
+    ) -> dict[tuple[str, str], set[str] | None]:
+        """按群读取真实成员 QQ 集合；`None` 表示读取失败（未知），区别于空群。"""
+        ids: dict[tuple[str, str], set[str] | None] = {}
+        for pair in sorted(pairs):
+            members = await group_members(self.context, *pair)
+            if members is None:
+                ids[pair] = None
+                continue
+            ids[pair] = {
+                str(member["user_id"])
+                for member in members
+                if isinstance(member, dict) and member.get("user_id") is not None
+            }
+        return ids
+
     async def panel_overview(self):
         denied = self._panel_denied()
         if denied is not None:
@@ -4727,14 +4744,45 @@ class SupercoreCheckin(Star):
             else:
                 platforms = sorted(self._platforms())
                 platform_id = platforms[0] if platforms else "aiocqhttp"
-        return self._apply_panel_user_settings(
+        return await self._apply_panel_user_settings(
             platform_id=platform_id,
             qq=qq,
             payload=payload,
             log_context=f"user={qq}",
         )
 
-    def _apply_panel_user_settings(
+    async def _group_membership_error(
+        self, platform_id: str, group_id: str, qq: str
+    ) -> Any | None:
+        """校验 `qq` 确实在 `platform_id` 的 `group_id` 群里；通过返回 None。
+
+        #43：只校验「群已绑定」不够——那回答的是「这个群是不是我们绑的」，
+        没回答「这个人在不在这个群里」。存下一条群内无人的订阅只会让面板
+        显示「会被 @"，实际永远收不到。名单读不到时不能放行，也不能拒绝：
+        放行会写入无效配置，拒绝会让 OneBot 临时故障期间无法调整设置，
+        所以返回 None 放行并记日志，由面板的 `members_known` 如实告知。
+        """
+        members = await group_members(self.context, platform_id, group_id)
+        if members is None:
+            logger.info(
+                "[超核签到] panel_notify_group_membership_unknown platform=%s group=%s qq=%s",
+                platform_id,
+                group_id,
+                qq,
+            )
+            return None
+        ids = {
+            str(member["user_id"])
+            for member in members
+            if isinstance(member, dict) and member.get("user_id") is not None
+        }
+        if qq in ids:
+            return None
+        return error_response(
+            f"{qq} 不在群 {group_id} 里，无法在那里 @ 他", status_code=400
+        )
+
+    async def _apply_panel_user_settings(
         self,
         *,
         platform_id: str,
@@ -4768,6 +4816,16 @@ class SupercoreCheckin(Star):
                     (str(item["platform_id"]), str(item["group_id"]))
                     for item in self.store.settings_snapshot().get("bindings") or []
                 }
+                # #43：只校验「这次新加进来的群」，已存在的订阅原样放行。
+                # 否则人退群后残留的旧订阅会让整份设置（含时段、免打扰）都改不动，
+                # 管理员也就没法通过重新保存来顺手清掉它。
+                existing = {
+                    (pair["platform_id"], pair["group_id"])
+                    for pair in notify.clean_groups(
+                        self.store.notify_groups(platform_id, qq)
+                    )
+                    or []
+                }
                 for item in raw_groups:
                     if not isinstance(item, dict):
                         return error_response(
@@ -4781,6 +4839,12 @@ class SupercoreCheckin(Star):
                         return error_response(
                             "通知群必须来自已绑定的群", status_code=400
                         )
+                    if pair in existing:
+                        continue
+                    # #43：订阅的是「在本群 @ 他」，人在群里才有意义。
+                    denied = await self._group_membership_error(pair[0], pair[1], qq)
+                    if denied is not None:
+                        return denied
             kwargs["notify_groups"] = raw_groups
         if "notify_card" in payload:
             if type(payload["notify_card"]) is not bool:
@@ -4835,9 +4899,13 @@ class SupercoreCheckin(Star):
             (row["platform_id"], row["qq"]): row
             for row in self.store.all_user_settings()
         }
-        names = await self._group_names(
-            {(item["platform_id"], item["group_id"]) for item in bindings}
-        )
+        bound_pairs = {
+            (str(item["platform_id"]), str(item["group_id"])) for item in bindings
+        }
+        names = await self._group_names(bound_pairs)
+        # #43：群视图只列「真的在这个群里」的人，所以必须先读一次真实成员名单。
+        # 读取失败的群记为 None（未知），不能当成空群，也不能当成「谁都在」。
+        member_ids = await self._group_member_ids(bound_pairs)
 
         # 按「小队 + 队员」收集提醒队列语境：in_queue 与 opted_out 都要能一眼看出。
         team_context: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -4936,20 +5004,42 @@ class SupercoreCheckin(Star):
                 if str(team["platform_id"]) == platform_id
                 and str(team["group_id"]) == group_id
             ]
-            subscriber_rows = [
+            subscribers = [
                 person
                 for person in people
                 if person["source"] != "settings-only"
+                and person["platform_id"] == platform_id
                 and any(
                     (pair["platform_id"], pair["group_id"]) == (platform_id, group_id)
                     for pair in person["effective_groups"]
                 )
             ]
+            # #43：订阅数只算「真的在本群里」的人，否则面板会报一个永远收不到的订阅数。
+            # 名单读不到时无法判断，退回旧口径并标 members_known=false，让页面如实说明。
+            present = member_ids.get((platform_id, group_id))
+            if present is None:
+                subscriber_rows = subscribers
+                stale_subscribers: list[str] = []
+            else:
+                subscriber_rows = [
+                    person for person in subscribers if person["qq"] in present
+                ]
+                # 老数据里可能存着跨群订阅，投递侧本来就会过滤；这里只标出来便于清理。
+                stale_subscribers = [
+                    person["qq"] for person in subscribers if person["qq"] not in present
+                ]
             # 群视图要能直接勾选「谁在这个群被 @」，所以把候选人一并列出来：
-            # 订阅了本群的（已勾选）与在同一 Bot 下、可能订阅本群的（未勾选）。
+            # 订阅了本群的（已勾选）与在同一 Bot 下、真的在这个群里的（未勾选）。
+            # #43：候选人必须是「同一平台 + 该群真实成员」。以前只跳过 settings-only，
+            # 于是 A 群的人会出现在 B 群的列表里，面板还会说他「会被 @」。
             members = []
             for person in people:
                 if person["source"] == "settings-only":
+                    continue
+                if person["platform_id"] != platform_id:
+                    continue
+                # 名单读不到（None）时无法判断谁在群里，不猜也不把所有人列出来。
+                if present is None or person["qq"] not in present:
                     continue
                 members.append(
                     {
@@ -4982,6 +5072,10 @@ class SupercoreCheckin(Star):
                     ),
                     # #41 群级签到提醒开关：默认开启，只有显式关闭才为 True。
                     "checkin_muted": self.store.checkin_muted(platform_id, group_id),
+                    # #43：成员名单读不到时页面要说明「无法确认谁在群里」，
+                    # 而不是显示一个空列表让人以为群里真没人。
+                    "members_known": present is not None,
+                    "stale_subscribers": stale_subscribers,
                     "members": members,
                 }
             )
@@ -5088,7 +5182,7 @@ class SupercoreCheckin(Star):
         if target not in {"team", "group"}:
             return error_response("target 只能是 team 或 group", status_code=400)
         if target == "group":
-            return self._toggle_notify_group(
+            return await self._toggle_notify_group(
                 platform_id=str(payload.get("platform_id") or "").strip(),
                 group_id=str(payload.get("group_id") or "").strip(),
                 qq=qq,
@@ -5124,7 +5218,7 @@ class SupercoreCheckin(Star):
             }
         )
 
-    def _toggle_notify_group(
+    async def _toggle_notify_group(
         self, *, platform_id: str, group_id: str, qq: str, join: bool
     ):
         """把群加入或移出某人的通知群，与群命令写同一份 users.json。"""
@@ -5136,6 +5230,12 @@ class SupercoreCheckin(Star):
         }
         if (platform_id, group_id) not in allowed:
             return error_response("通知群必须来自已绑定的群", status_code=400)
+        # #43：只允许给「真的在这个群里」的人加订阅。移出不受限制，
+        # 否则人已经退群后就再也清不掉那条订阅了。
+        if join:
+            denied = await self._group_membership_error(platform_id, group_id, qq)
+            if denied is not None:
+                return denied
         # 未显式设置时先按默认值展开，避免「勾一个群」把默认订阅整个覆盖掉。
         stored = notify.clean_groups(self.store.notify_groups(platform_id, qq))
         if stored is None:
