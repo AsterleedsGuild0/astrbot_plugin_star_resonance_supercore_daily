@@ -280,7 +280,7 @@ def test_unbound_group_subscription_is_ignored(tmp_path, monkeypatch):
 
 
 def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
-    """退出提醒队列后默认不订阅任何群，群 A 也不再 @。"""
+    """待签的人全部退出提醒队列时，这一轮不发签到提醒；领奖提示、代领回执、凭证失效提示照常发。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A)
 
@@ -290,9 +290,28 @@ def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
         context.sent.clear()
         await plugin._run_reminders()
 
-        chain = sent_to(context, GROUP_A)[0]
-        assert OWNER not in mentions(module, chain)
+        # 待签的人只有 OWNER 且已退出提醒队列：这一轮不发签到提醒（无消息、无卡片）。
+        assert sent_to(context, GROUP_A) == []
 
+        # 但若有领奖提示、代领回执或凭证失效提示，照常发送（不含签到提醒 @ 与状态卡片）。
+        plugin._reward_notice_targets = lambda **kwargs: (
+            [("10", "10 分档礼包", [CAPTAIN])],
+            [("gift", "成行礼", [CAPTAIN])],
+        )
+        plugin.store.mark_credential_invalid(team["team_id"], CAPTAIN)
+        context.sent.clear()
+        await plugin._run_reminders()
+        chains = sent_to(context, GROUP_A)
+        assert len(chains) == 1
+        text = texts(module, chains[0])
+        assert "今天尚未签到" not in text
+        assert "今天仍有队员尚未签到" not in text
+        assert "成行礼已代为领取" in text
+        assert "10 分档礼包已满足条件且尚未领取" in text
+        assert "活动凭证已失效" in text
+        assert CAPTAIN in mentions(module, chains[0])
+        assert OWNER not in mentions(module, chains[0])
+        assert not any(isinstance(seg, module.Comp.Image) for seg in chains[0].chain)
     asyncio.run(scenario())
 
 

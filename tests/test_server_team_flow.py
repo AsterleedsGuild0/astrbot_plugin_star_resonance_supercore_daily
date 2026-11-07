@@ -2768,6 +2768,11 @@ def test_reminder_outside_window_sends_card_without_mentions_and_retries_rewards
         assert len(context.sent) == 1
         morning_chain = context.sent[-1][1]
         assert mentions(module, morning_chain) == []
+        morning_text = texts(module, morning_chain)
+        assert (
+            "今天仍有队员尚未签到（当前不在他们的可提醒时段内，暂不 @），完成后发送"
+            in morning_text
+        )
         assert any(isinstance(seg, module.Comp.Image) for seg in morning_chain.chain)
         assert (
             plugin.store.day_record(team["team_id"], "2026-11-09").get(

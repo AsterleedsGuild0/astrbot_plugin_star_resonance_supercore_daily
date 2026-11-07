@@ -3513,14 +3513,16 @@ class SupercoreCheckin(Star):
         queue = self._reminder_queue(team)
         platform_id = str(team["platform_id"])
         all_pending = [qq for qq in self._pending_qqs(rows) if qq in present_ids]
+        queued_pending = [qq for qq in all_pending if qq in queue]
         allow_here = self._group_mention_filter(
             team, queue, str(team["group_id"]), now_dt
         )
-        pending = [qq for qq in all_pending if allow_here(qq)]
-        # 区分「时段外暂不 @」与「未订阅本群」，两种情况的文案不同。
+        pending = [qq for qq in queued_pending if allow_here(qq)]
+        # 区分「当前不在他们的可提醒时段内，暂不 @」与「已改为在其他通知群提醒，本群不 @」。
         mentionable_here = [
-            qq for qq in all_pending if self._can_mention(platform_id, qq, now_dt)
+            qq for qq in queued_pending if self._can_mention(platform_id, qq, now_dt)
         ]
+        all_pending_opted_out = bool(all_pending) and not queued_pending
         points = self.store.points(team)
         goal_points = (
             int(team.get("goal_points") or 100)
@@ -3602,6 +3604,13 @@ class SupercoreCheckin(Star):
             # 达标后仍要发送代领回执与催促，两者都为空的时刻群 A 才彻底静默。
             send_group_a = bool(reward_notices or auto_claimed_notices)
             include_card = True
+        elif all_pending_opted_out:
+            # 待签的人全部退出了提醒队列：这一轮不发签到提醒与状态卡片，
+            # 但领奖提示、代领回执与凭证失效提示照常发。
+            send_group_a = bool(
+                reward_notices or auto_claimed_notices or invalid_owners
+            )
+            include_card = False
         else:
             include_card = True
         if not send_group_a:
@@ -3647,12 +3656,12 @@ class SupercoreCheckin(Star):
                     "\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"
                 )
             )
-        elif all_pending:
-            # 有未签的人但一个都没 @：区分「时段外暂不 @」与「已改到其他通知群」。
+        elif queued_pending:
+            # 有未签且在提醒队列里的人但一个都没 @：区分「个人提醒时段外暂不 @」与「已改到其他通知群」。
             reason = (
                 "已改为在其他通知群提醒，本群不 @"
                 if mentionable_here
-                else "当前在免打扰时段外，暂不 @"
+                else "当前不在他们的可提醒时段内，暂不 @"
             )
             chain.append(
                 Comp.Plain(
