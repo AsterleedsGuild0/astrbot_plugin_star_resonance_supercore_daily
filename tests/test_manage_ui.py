@@ -1511,10 +1511,15 @@ const viewTab = (view) => {
 };
 assert(viewTab("groups").includes('aria-selected="true"'));
 assert(viewTab("people").includes('aria-selected="false"'));
-// 两个群各一张卡；登记群是完整模式，副群是简易模式，细节收进问号悬浮框。
+// 两个群各一张卡；登记群是完整模式，副群是简易模式。
 assert(groupVisible.includes("完整模式") && groupVisible.includes("简易模式"));
 assert(groupHTML.includes("notify-mode-full") && groupHTML.includes("notify-mode-light"));
+// 细节收进问号悬浮框，头部不再堆小字。
+assert(!groupVisible.includes("没有小队登记在本群"));
 assert.equal((groupHTML.match(/data-action="notify-mode-help"/g) || []).length, 2);
+assert(groupHTML.includes('role="tooltip"'));
+assert(groupHTML.includes("登记群：本群有小队登记"));
+assert(groupHTML.includes("副群：本群没有小队登记"));
 // 群内逐人列出，已订阅与未订阅都能看到，且带勾选开关。
 assert(groupVisible.includes("1001") && groupVisible.includes("1002"));
 assert.equal((groupHTML.match(/data-action="notify-toggle-group-sub"/g) || []).length, 3);
@@ -1978,3 +1983,107 @@ assert(context.noteText.includes("自动领取照常"), context.noteText);
         errors="replace",
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_notify_mode_badge_uses_only_two_labels_with_help_tooltip():
+    """群卡片的投递模式只露绿/橙两个标签，细节放问号悬浮框，头部才对齐。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: () => stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+const base = {
+  platform_id: "aiocqhttp", group_id: "123456", group_name: "测试群",
+  team_count: 1, subscriber_count: 1, card_count: 0, members: [],
+};
+this.fullBadge = deliveryBadge({...base, full_delivery: true});
+this.lightBadge = deliveryBadge({...base, full_delivery: false});
+this.fullText = deliveryBadge({...base, full_delivery: true}).replace(/<[^>]*>/g, " ");
+this.lightText = deliveryBadge({...base, full_delivery: false}).replace(/<[^>]*>/g, " ");
+`, context);
+
+// 只有两个模式名，不再出现「完整提醒 / 仅文字提醒」这类含糊说法。
+assert(context.fullText.includes("完整模式"), context.fullText);
+assert(context.lightText.includes("简易模式"), context.lightText);
+assert(!context.fullText.includes("完整提醒"));
+assert(!context.lightText.includes("仅文字提醒"));
+// 绿 / 橙两套配色由类名决定。
+assert(context.fullBadge.includes("notify-mode-full"));
+assert(context.lightBadge.includes("notify-mode-light"));
+
+// 问号按钮带 tooltip 关联，说明文字里写清「发不发」和卡片规则。
+for (const [badge, mode] of [[context.fullBadge, "full"], [context.lightBadge, "light"]]) {
+  assert(badge.includes('data-action="notify-mode-help"'), mode);
+  assert(badge.includes('role="tooltip"'), mode);
+  const describedBy = (badge.match(/aria-describedby="([^"]+)"/) || [])[1];
+  assert(describedBy, mode);
+  assert(badge.includes(`id="${describedBy}"`), `${mode} tooltip id must match aria-describedby`);
+  assert(badge.includes('aria-label="'), mode);
+}
+assert(context.fullBadge.includes("只 @ 下面勾选了本群的成员"));
+assert(context.lightBadge.includes("没有小队登记"));
+assert(context.lightBadge.includes("不会发送任何消息"));
+// 说明里的换行保留给 CSS 的 pre-line，而不是塞进 <br>。
+assert(context.fullBadge.includes("&#39;") || !context.fullBadge.includes("<br>"));
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_notify_mode_tooltip_is_not_clipped_by_card():
+    """悬浮框要能出卡片：自身绝对定位，且卡片与页签容器都不裁切溢出。"""
+    root = Path(__file__).resolve().parents[1] / "pages/manage"
+    css = (root / "style.css").read_text(encoding="utf-8")
+
+    def block(selector):
+        start = css.index(selector + " {")
+        end = css.index("}", start)
+        return css[start:end]
+
+    # 悬浮框本身是绝对定位，才能相对问号定位并溢出卡片。
+    tip = block(".notify-mode-tip")
+    assert "position: absolute" in tip
+    assert "z-index" in tip
+    # 宽度用 min() 兜住窄屏，不会顶出视口。
+    assert "min(340px" in tip
+
+    # 从问号到卡片这一串祖先都不能有 overflow 裁切；`.panel` 本身没有样式定义，
+    # 天然不会裁切，所以只在它有定义时才检查。
+    for selector in (".notify-mode", ".notify-group-flags", ".notify-group-head",
+                     ".notify-block", ".notify-group-card"):
+        body = block(selector)
+        assert "overflow: hidden" not in body, f"{selector} must not clip the tooltip"
+    if ".panel {" in css:
+        assert "overflow: hidden" not in block(".panel"), ".panel must not clip the tooltip"
+
+    # 交互方式：hover 与键盘 focus 都要能展开，不能只靠鼠标。
+    assert ".notify-mode-help:hover .notify-mode-tip" in css
+    assert ".notify-mode-help:focus-visible .notify-mode-tip" in css
+    # 绿 / 橙两色分别用 --signed / --warn。
+    assert "--signed" in block(".notify-mode-full .notify-mode-label")
+    assert "--warn" in block(".notify-mode-light .notify-mode-label")
