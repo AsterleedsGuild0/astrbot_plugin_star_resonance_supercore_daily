@@ -24,7 +24,6 @@ const state = {
   // 面板代领的逐项进度：key 为 team:member，value 为 { current, done: Map<task, row> }
   claimProgress: new Map(),
   mapping: null,
-  memberPrefs: null,
   times: [],
   claimTimes: [],
   linkChecks: [],
@@ -724,112 +723,11 @@ function checkinControl(member, team) {
   return `<button class="btn btn-quiet btn-small" type="button" data-action="member-checkin" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-done="${marked ? "false" : "true"}" ${busy ? "disabled" : ""}>${marked ? "撤销" : "今日已签"}</button>`;
 }
 
-function memberPrefsSummary(member) {
-  const windows = Array.isArray(member.reminder_windows) ? member.reminder_windows : [];
-  const parts = [];
-  if (windows.length) parts.push(`时段 ${windows.join(", ")}`);
-  if (member.workday_dnd === true) parts.push("工作日免打扰");
-  return parts.length ? parts.join(" · ") : "全天可 @";
-}
-
-function memberPrefsControl(member, team) {
-  if (!member.mapped || !member.qq) return "";
-  const editor = state.memberPrefs;
-  const memberKey = String(member.member_id || member.qq || "");
-  const selected = editor?.team === team.team_id && editor.member === memberKey;
-  const summary = memberPrefsSummary(member);
-  const hasCustom = (Array.isArray(member.reminder_windows) && member.reminder_windows.length > 0) || member.workday_dnd === true;
-  return `<button class="btn btn-quiet btn-small member-prefs-trigger${hasCustom ? " is-configured" : ""}" type="button" data-action="member-prefs" data-team="${esc(team.team_id)}" data-member="${esc(memberKey)}" aria-expanded="${selected}" aria-controls="member-prefs-${esc(team.team_id)}">提醒时段：${esc(summary)}</button>`;
-}
-
-function notifyGroupLabel(pair) {
-  const group = (state.overview?.bindings || []).find(
-    (item) => String(item.platform_id) === String(pair.platform_id) && String(item.group_id) === String(pair.group_id)
-  );
-  const name = group?.group_name || "";
-  return name ? `${name}（${pair.group_id}）` : String(pair.group_id);
-}
-
-function notifyGroupsEditor(team, editor) {
-  const current = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
-  const registered = String(team.group_id || "");
-  const chips = current.length
-    ? current.map((pair) => {
-      const key = `${pair.platform_id}:${pair.group_id}`;
-      const mark = String(pair.group_id) === registered ? '<span class="mapping-auto">登记群</span>' : "";
-      return `<li class="time-chip"><span class="num">${esc(notifyGroupLabel(pair))}</span>${mark}<button type="button" class="time-remove" data-action="remove-notify-group" data-pair="${esc(key)}" aria-label="移出 ${esc(pair.group_id)}" ${editor.saving ? "disabled" : ""}>${ICONS.close}</button></li>`;
-    }).join("")
-    : '<li class="list-empty">一个通知群都没有订阅：卡片里仍显示名字，但不会被 @</li>';
-  const candidates = (state.overview?.bindings || []).filter(
-    (item) => !current.some((pair) => String(pair.platform_id) === String(item.platform_id) && String(pair.group_id) === String(item.group_id))
-  );
-  const options = candidates
-    .map((item) => `<option value="${esc(`${item.platform_id}:${item.group_id}`)}">${esc(item.group_name ? `${item.group_name}（${item.group_id}）` : item.group_id)}</option>`)
-    .join("");
-  return `<div class="notify-groups-block">
-    <div class="member-prefs-head"><strong>通知群</strong>
-      <small>与群内指令「超核 在此通知」「超核 此处不通知」共用同一份跨月设置；可多选，也可以一个都不订阅。</small></div>
-    <ul class="time-list member-window-list">${chips}</ul>
-    <div class="member-prefs-controls">
-      <label class="field"><span>添加通知群（仅列已绑定的群）</span>
-        <select name="notify_group" ${editor.saving || !candidates.length ? "disabled" : ""}>${options || '<option value="">没有可添加的已绑定群</option>'}</select></label>
-      <button class="btn btn-quiet btn-small" type="button" data-action="add-notify-group" data-team="${esc(team.team_id)}" ${editor.saving || !candidates.length ? "disabled" : ""}>添加</button>
-    </div>
-    <div class="member-prefs-switches">
-      <button class="switch" type="button" data-action="toggle-notify-card" role="switch" aria-checked="${editor.notifyCard ? "true" : "false"}" ${editor.saving ? "disabled" : ""}>
-        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-        <span class="switch-label">通知卡片</span>
-        <span class="switch-note">在登记群以外的通知群也附上小队卡片；登记群始终附卡片</span>
-      </button>
-    </div>
-  </div>`;
-}
-
-function memberPrefsEditor(team) {
-  const editor = state.memberPrefs;
-  if (editor?.team !== team.team_id) return "";
-  const member = team.members.find((item) => String(item.member_id || item.qq || "") === editor.member);
-  if (!member) return "";
-  const displayName = member.mapped ? member.group_label || member.label || "队员" : member.label || "队员";
-  const windows = Array.isArray(editor.windows) ? editor.windows : [];
-  const chips = windows.length
-    ? windows.map((win) => `<li class="time-chip"><span class="num">${esc(win)}</span><button type="button" class="time-remove" data-action="remove-member-window" data-window="${esc(win)}" aria-label="删除 ${esc(win)}" ${editor.saving ? "disabled" : ""}>${ICONS.close}</button></li>`).join("")
-    : '<li class="list-empty">未限制时段（全天可 @）</li>';
-  return `<div class="mapping-surface member-prefs-surface" id="member-prefs-${esc(team.team_id)}" aria-label="队员提醒时段设置">
-    <form class="member-prefs-form" data-team="${esc(team.team_id)}" data-member="${esc(editor.member)}" novalidate>
-      <div class="member-prefs-head">
-        <strong>${esc(member.number ? `序号 ${member.number}（${displayName}）` : displayName)}的个人提醒设置</strong>
-        <small>与群内指令「超核 提醒时段」「超核 工作日免打扰」共用同一份跨月设置；时段外状态卡片照常发送，只是不 @ 该队员。</small>
-      </div>
-      <ul class="time-list member-window-list">${chips}</ul>
-      <div class="member-prefs-controls">
-        <label class="field"><span>开始时刻</span><input type="text" id="member-win-start-${esc(team.team_id)}" value="${esc(editor.startInput || "18:00")}" ${editor.saving ? "disabled" : ""} /></label>
-        <label class="field"><span>结束时刻（支持 24:00）</span><input type="text" id="member-win-end-${esc(team.team_id)}" value="${esc(editor.endInput || "24:00")}" data-allow-24="true" ${editor.saving ? "disabled" : ""} /></label>
-        <button class="btn btn-quiet btn-small" type="button" data-action="add-member-window" data-team="${esc(team.team_id)}" ${editor.saving ? "disabled" : ""}>添加时段</button>
-        <label class="field member-window-raw"><span>或直接填写时段（多个用英文逗号分隔）</span><input type="text" name="raw_windows" autocomplete="off" spellcheck="false" placeholder="例如 12:00-13:00,19:00-24:00；留空表示全天可 @" value="${esc(windows.join(","))}" ${editor.saving ? "disabled" : ""} /></label>
-      </div>
-      <div class="member-prefs-switches">
-        <button class="switch" type="button" data-action="toggle-member-dnd" role="switch" aria-checked="${editor.workdayDnd ? "true" : "false"}" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">工作日免打扰</span>
-          <span class="switch-note">法定工作日（含调休上班日）08:00–18:00 不 @，休息日照常提醒</span>
-        </button>
-      </div>
-      ${notifyGroupsEditor(team, editor)}
-      <div class="member-prefs-actions">
-        <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
-        <button class="btn btn-quiet btn-small" type="button" data-action="clear-member-windows" ${editor.saving ? "disabled" : ""}>恢复全天可 @</button>
-        <button class="btn btn-quiet btn-small" type="button" data-action="cancel-member-prefs" ${editor.saving ? "disabled" : ""}>关闭</button>
-        ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
-      </div>
-    </form>
-  </div>`;
-}
 function mappingControl(member, team) {
   const editor = state.mapping;
   const selected = editor?.team === team.team_id && editor.member === member.member_id;
   const autoBadge = member.mapping_source === "auto" ? '<span class="mapping-auto">自动对应</span>' : "";
-  return `${autoBadge}<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>${memberPrefsControl(member, team)}${checkinControl(member, team)}`;
+  return `${autoBadge}<button class="btn btn-quiet btn-small" type="button" data-action="map" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-expanded="${selected}" aria-controls="mapping-${esc(team.team_id)}" ${selected ? "disabled" : ""}>${member.mapped ? "更改对应" : "对应群成员"}</button>${checkinControl(member, team)}`;
 }
 
 function mappingEditor(team) {
@@ -854,7 +752,7 @@ function memberRow(member, team) {
   const name = member.label || "队员";
   if (!team.server_team_id) {
     return `<li class="member ${member.done ? "is-signed" : "is-pending"}">${avatar(qqAvatar(member.qq), name)}
-      <span class="member-name">${esc(name)}</span><span class="member-state">${member.done ? ICONS.check + "已签" : ICONS.dot + "未签"}${memberPrefsControl({ ...member, mapped: Boolean(member.qq) }, team)}</span></li>`;
+      <span class="member-name">${esc(name)}</span><span class="member-state">${member.done ? ICONS.check + "已签" : ICONS.dot + "未签"}</span></li>`;
   }
   const groupName = member.group_label || "群成员";
   const primaryName = member.mapped ? groupName : name;
@@ -924,7 +822,6 @@ function renderTeam(team) {
         <p class="block-label">今日签到 ${esc(team.done_today)}/${esc(team.member_count)}</p>
         <ul class="roster" style="--member-count: ${team.members.length || 1}">${team.members.map((member) => memberRow(member, team)).join("")}</ul>
         ${mappingEditor(team)}
-        ${memberPrefsEditor(team)}
       </div>
       <div class="progress-block">
         <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>
@@ -1248,7 +1145,7 @@ function currentBindings() {
 
 /* ------------------------------------------------------------------ 凭证 */
 
-const credentials = { rows: null, consent: "", loading: false, saving: false, deleting: false, confirming: null, editing: null };
+const credentials = { rows: null, consent: "", loading: false, saving: false, deleting: false, confirming: null };
 
 function clearCredentialInput() {
   $("credential-content").value = "";
@@ -1283,63 +1180,6 @@ function claimModeCell(row) {
     return `<span class="status status-personal">按个人领取</span>${sub}`;
   }
   return '<span class="status status-warn">未满足前提</span>';
-}
-
-function failureNotifyCell(row) {
-  const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : "inactive");
-  const owner = String(row.owner_qq || "");
-  const initiator = String(row.initiator_qq || owner);
-  const platform = String(row.delivery_platform_id || row.origin_platform_id || state.overview?.bindings?.[0]?.platform_id || "aiocqhttp");
-  const windows = Array.isArray(row.reminder_windows) ? row.reminder_windows : [];
-  const dnd = row.workday_dnd === true;
-  const winSummary = [
-    windows.length ? `时段 ${windows.join(", ")}` : "全天可 @",
-    dnd ? "工作日免打扰" : "",
-  ].filter(Boolean).join(" · ");
-  const editBtn = `<button class="btn btn-quiet btn-small credential-prefs-btn" type="button" data-credential-action="edit-prefs" data-owner="${esc(owner)}" data-qq="${esc(initiator)}" data-platform="${esc(platform)}">${esc(winSummary)}</button>`;
-  if (mode === "team") {
-    return `<span class="cell-sub">随小队提醒</span>${editBtn}`;
-  }
-  const checked = row.failure_notify === true;
-  const statusSpan = checked
-    ? '<span class="status status-ok">已开启</span>'
-    : '<span class="cell-sub">未开启（仅失效提醒）</span>';
-  const toggle = `<button class="switch credential-failure-switch" type="button" role="switch" aria-checked="${checked}" aria-label="切换 ${esc(initiator)} 的个人失败提醒" data-credential-action="toggle-failure-notify" data-owner="${esc(owner)}" data-qq="${esc(initiator)}" data-platform="${esc(platform)}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>`;
-  return `<div class="credential-notify-wrap">${toggle}${statusSpan}</div>${editBtn}`;
-}
-
-function credentialPrefsRow(row) {
-  const owner = String(row.owner_qq || "");
-  const editor = credentials.editing;
-  if (!editor || editor.owner !== owner) return "";
-  const initiator = String(row.initiator_qq || owner);
-  const name = String(row.initiator_label || row.nickname || initiator);
-  return `<tr class="credential-prefs-row" data-owner-prefs="${esc(owner)}"><td colspan="9">
-    <form class="credential-prefs-form" data-owner="${esc(owner)}" data-qq="${esc(editor.qq)}" data-platform="${esc(editor.platform)}" novalidate>
-      <div class="member-prefs-head">
-        <strong>${esc(name)}（<span class="num">${esc(editor.qq)}</span>）的个人提醒设置</strong>
-        <small>修改提醒时段、工作日免打扰与失败提醒开关，立即写入跨月个人设置。</small>
-      </div>
-      <div class="member-prefs-controls">
-        <label class="field member-window-raw"><span>可被 @ 的时段（HH:MM-HH:MM，多个用英文逗号分隔，留空为全天可 @）</span>
-          <input type="text" name="raw_windows" autocomplete="off" spellcheck="false" placeholder="例如 18:00-24:00 或 12:00-13:00,19:00-24:00" value="${esc(editor.rawWindows)}" ${editor.saving ? "disabled" : ""} /></label>
-        <button class="switch" type="button" data-credential-action="toggle-edit-dnd" data-owner="${esc(owner)}" role="switch" aria-checked="${editor.workdayDnd ? "true" : "false"}" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">工作日免打扰（08:00–18:00 不 @）</span>
-        </button>
-        <button class="switch" type="button" data-credential-action="toggle-edit-failure" data-owner="${esc(owner)}" role="switch" aria-checked="${editor.failureNotify ? "true" : "false"}" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">个人自动领取失败提醒</span>
-        </button>
-      </div>
-      <div class="member-prefs-actions">
-        <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
-        <button class="btn btn-quiet btn-small" type="button" data-credential-action="clear-prefs" data-owner="${esc(owner)}" ${editor.saving ? "disabled" : ""}>清除时段</button>
-        <button class="btn btn-quiet btn-small" type="button" data-credential-action="close-prefs" data-owner="${esc(owner)}" ${editor.saving ? "disabled" : ""}>取消</button>
-        ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
-      </div>
-    </form>
-  </td></tr>`;
 }
 
 function claimEntryFor(rowOrOwner) {
@@ -1404,7 +1244,7 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">失败提醒</th><th scope="col">今日领取</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">今日领取</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq || "");
           const initiator = String(row.initiator_qq || owner);
@@ -1417,7 +1257,6 @@ function renderCredentials() {
             <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
             <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
             <td class="credential-mode">${claimModeCell(row)}</td>
-            <td class="credential-notify">${failureNotifyCell(row)}</td>
             <td><span class="${claimStatusClass(row)}">${esc(claimStatusText(row))}</span></td>
             <td>${row.verified === true ? "已核对" : "未核对"}</td>
             <td class="num">${esc(credentialTime(row.last_used_at))}</td>
@@ -1427,7 +1266,7 @@ function renderCredentials() {
                 <button class="btn btn-danger" type="button" data-credential-action="confirm" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>${credentials.deleting ? "删除中…" : "确认删除"}</button>
                 <button class="btn btn-quiet" type="button" data-credential-action="cancel" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>取消</button></div>`
               : `<button class="btn btn-danger-quiet" type="button" data-credential-action="delete" data-owner="${esc(owner)}" ${credentials.saving || credentials.deleting || credentials.loading || !credentials.consent ? "disabled" : ""}>删除</button>`}</td>
-          </tr>${credentialPrefsRow(row)}`;
+          </tr>`;
         }).join("")}</tbody>
       </table></div></section>`;
   }).join("");
@@ -1541,77 +1380,6 @@ $("credentials-list").addEventListener("click", async (event) => {
   if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
   const owner = button.dataset.owner;
   const action = button.dataset.credentialAction;
-  if (action === "toggle-failure-notify") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
-    const qq = button.dataset.qq || owner;
-    const platform = button.dataset.platform || "aiocqhttp";
-    const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
-    const next = !(row?.failure_notify === true);
-    try {
-      const res = await bridge.apiPost("panel/user-settings", {
-        platform_id: platform,
-        qq,
-        failure_notify: next,
-      });
-      if (row) row.failure_notify = Boolean(res?.failure_notify);
-      await loadOverview();
-      renderCredentials();
-      renderTeams();
-      showToast(next ? "已开启个人失败提醒" : "已关闭个人失败提醒");
-    } catch (error) {
-      showToast(error.message || "保存失败", "bad");
-      renderCredentials();
-    }
-    return;
-  }
-  if (action === "edit-prefs") {
-    const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
-    if (!row) return;
-    if (credentials.editing?.owner === owner) {
-      credentials.editing = null;
-    } else {
-      credentials.editing = {
-        owner,
-        qq: button.dataset.qq || String(row.initiator_qq || owner),
-        platform: button.dataset.platform || String(row.delivery_platform_id || row.origin_platform_id || "aiocqhttp"),
-        rawWindows: Array.isArray(row.reminder_windows) ? row.reminder_windows.join(",") : "",
-        workdayDnd: row.workday_dnd === true,
-        failureNotify: row.failure_notify === true,
-        saving: false,
-        error: "",
-      };
-    }
-    renderCredentials();
-    return;
-  }
-  if (action === "close-prefs") {
-    credentials.editing = null;
-    renderCredentials();
-    return;
-  }
-  if (action === "clear-prefs") {
-    if (credentials.editing?.owner === owner) {
-      credentials.editing.rawWindows = "";
-      credentials.editing.error = "";
-      renderCredentials();
-    }
-    return;
-  }
-  if (action === "toggle-edit-dnd" || action === "toggle-edit-failure") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
-    if (credentials.editing?.owner !== owner) return;
-    const form = button.closest(".credential-prefs-form");
-    if (form) {
-      const input = form.querySelector('input[name="raw_windows"]');
-      if (input) credentials.editing.rawWindows = input.value;
-    }
-    if (action === "toggle-edit-dnd") credentials.editing.workdayDnd = !credentials.editing.workdayDnd;
-    else credentials.editing.failureNotify = !credentials.editing.failureNotify;
-    renderCredentials();
-    return;
-  }
   if (action === "delete" || action === "cancel") {
     closeCredentialForm();
     credentials.confirming = action === "delete" ? owner : null;
@@ -1683,14 +1451,9 @@ async function loadNotifications({ initial = false } = {}) {
     notifications.data = data;
     // #41 定时页的「哪些群关了签到提醒」提示依赖这份清单。
     state.checkinMutedGroups = data.muted_checkin_groups || [];
-    if (status) {
-      const people = data.people.length;
-      const groups = data.groups.length;
-      const muted = (data.people || []).filter((row) => !row.teams?.some((t) => t.in_queue)).length;
-      status.textContent = muted
-        ? `${groups} 个群、${people} 名成员；其中 ${muted} 人不在提醒队列，不会被 @。`
-        : `${groups} 个群、${people} 名成员；全部在提醒队列中。`;
-    }
+    // 成功后清空状态行：群数、成员数与「全部在提醒队列中」这类汇总已由下方
+    // 页签计数与每张卡片的结论表达，再写一行只会重复。
+    if (status) status.textContent = "";
   } catch (error) {
     notifications.error = error?.message || "加载失败";
     if (status) {
@@ -1959,7 +1722,7 @@ function notifyPersonEditorHTML(person, data) {
       <fieldset class="notify-fieldset">
         <legend>打扰控制</legend>
         <p class="section-note">时段外不 @ 他，状态卡片照常发送；凭证失效提示不受这些设置限制。</p>
-        <label class="field member-window-raw"><span>可被 @ 的时段（HH:MM-HH:MM，多个用英文逗号分隔，留空为全天可 @）</span>
+        <label class="field notify-window-raw"><span>可被 @ 的时段（HH:MM-HH:MM，多个用英文逗号分隔，留空为全天可 @）</span>
           <input type="text" name="raw_windows" autocomplete="off" spellcheck="false"
             placeholder="例如 18:00-24:00 或 12:00-13:00,19:00-24:00"
             value="${esc(editor.rawWindows)}" ${editor.saving ? "disabled" : ""} /></label>
@@ -1988,7 +1751,7 @@ function notifyPersonEditorHTML(person, data) {
           })}
         </div>
       </fieldset>
-      <div class="member-prefs-actions">
+      <div class="notify-actions">
         <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
         <button class="btn btn-quiet btn-small" type="button" data-action="notify-clear-windows" ${editor.saving ? "disabled" : ""}>恢复全天可 @</button>
         <button class="btn btn-quiet btn-small" type="button" data-action="notify-cancel-person" ${editor.saving ? "disabled" : ""}>取消</button>
@@ -2733,6 +2496,8 @@ function createTimePicker(input, label) {
   updateTrigger();
 }
 
+/* ------------------------------------------------------------------ 定时与设置 */
+
 function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
   enhanceSelect($("web-theme"));
@@ -2751,14 +2516,6 @@ function setupCustomSettingsControls() {
     ["spend-streak-reward-time", "消费累充礼执行时间"],
   ]) createTimePicker($(id), label);
 }
-function enhanceMemberPrefsPickers(teamId) {
-  const startInput = $(`member-win-start-${teamId}`);
-  const endInput = $(`member-win-end-${teamId}`);
-  if (startInput) createTimePicker(startInput, "开始时刻");
-  if (endInput) createTimePicker(endInput, "结束时刻");
-}
-
-/* ------------------------------------------------------------------ 定时与设置 */
 
 /* 流程编号按用途分组展示，组内顺序即页面顺序；一组一块四列网格。 */
 const FLOW_GROUPS = [
@@ -3213,127 +2970,6 @@ document.addEventListener("click", async (event) => {
     if (state.mapping?.saving) return;
     state.mapping = null;
     renderTeams();
-  } else if (action === "member-prefs") {
-    if (state.memberPrefs?.saving) return;
-    const teamId = target.dataset.team;
-    const memberKey = target.dataset.member;
-    if (state.memberPrefs?.team === teamId && state.memberPrefs?.member === memberKey) {
-      state.memberPrefs = null;
-      renderTeams();
-      return;
-    }
-    const team = state.overview?.teams?.find((item) => item.team_id === teamId);
-    const member = team?.members?.find((item) => String(item.member_id || item.qq || "") === memberKey);
-    if (!team || !member) return;
-    state.mapping = null;
-    state.memberPrefs = {
-      team: teamId,
-      member: memberKey,
-      windows: Array.isArray(member.reminder_windows) ? [...member.reminder_windows] : [],
-      workdayDnd: member.workday_dnd === true,
-      notifyGroups: Array.isArray(member.notify_groups) ? member.notify_groups.map((pair) => ({...pair})) : [],
-      notifyCard: member.notify_card === true,
-      startInput: "18:00",
-      endInput: "24:00",
-      saving: false,
-      error: "",
-    };
-    renderTeams();
-    enhanceMemberPrefsPickers(teamId);
-  } else if (action === "cancel-member-prefs") {
-    if (state.memberPrefs?.saving) return;
-    state.memberPrefs = null;
-    renderTeams();
-  } else if (action === "add-member-window") {
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    const startEl = $(`member-win-start-${editor.team}`);
-    const endEl = $(`member-win-end-${editor.team}`);
-    const start = (startEl?.value || editor.startInput || "").trim();
-    const end = (endEl?.value || editor.endInput || "").trim();
-    editor.startInput = start || "18:00";
-    editor.endInput = end || "24:00";
-    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
-      editor.error = "请选择完整的开始时刻与结束时刻";
-      renderTeams();
-      enhanceMemberPrefsPickers(editor.team);
-      return;
-    }
-    if (start >= end) {
-      editor.error = start > end
-        ? `不支持跨午夜时段 ${start}-${end}，请拆成两段（如 ${start}-24:00 与 00:00-${end}）`
-        : "时段开始时刻必须早于结束时刻";
-      renderTeams();
-      enhanceMemberPrefsPickers(editor.team);
-      return;
-    }
-    const win = `${start}-${end}`;
-    if (!editor.windows.includes(win)) {
-      editor.windows = [...editor.windows, win].sort();
-    }
-    editor.error = "";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "remove-member-window") {
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    const win = target.dataset.window;
-    editor.windows = editor.windows.filter((item) => item !== win);
-    editor.error = "";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "clear-member-windows") {
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    editor.windows = [];
-    editor.error = "";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "toggle-member-dnd") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    const form = target.closest(".member-prefs-form");
-    const rawInput = form?.querySelector('input[name="raw_windows"]');
-    if (rawInput) {
-      editor.windows = rawInput.value.split(",").map((s) => s.trim()).filter(Boolean);
-    }
-    editor.workdayDnd = !editor.workdayDnd;
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "add-notify-group") {
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    const form = target.closest(".member-prefs-form");
-    const select = form?.querySelector('select[name="notify_group"]');
-    const value = String(select?.value || "");
-    if (!value.includes(":")) return;
-    const [platformId, groupId] = value.split(":");
-    editor.notifyGroups = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
-    if (!editor.notifyGroups.some((pair) => String(pair.platform_id) === platformId && String(pair.group_id) === groupId)) {
-      editor.notifyGroups = [...editor.notifyGroups, {platform_id: platformId, group_id: groupId}];
-    }
-    editor.error = "";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "remove-notify-group") {
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    const pair = String(target.dataset.pair || "");
-    editor.notifyGroups = (Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [])
-      .filter((item) => `${item.platform_id}:${item.group_id}` !== pair);
-    editor.error = "";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  } else if (action === "toggle-notify-card") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
-    const editor = state.memberPrefs;
-    if (!editor || editor.saving) return;
-    editor.notifyCard = !editor.notifyCard;
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
   } else if (action === "member-checkin") {
     const id = target.dataset.team;
     const memberId = target.dataset.member;
@@ -3768,79 +3404,6 @@ document.addEventListener("submit", async (event) => {
   editor.saving = false;
   renderTeams();
 });
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest(".member-prefs-form");
-  if (!form) return;
-  event.preventDefault();
-  const editor = state.memberPrefs;
-  if (!editor || editor.saving) return;
-  const rawText = String(new FormData(form).get("raw_windows") ?? "").trim();
-  editor.windows = rawText ? rawText.split(",").map((s) => s.trim()).filter(Boolean) : [];
-  editor.error = "";
-  editor.saving = true;
-  renderTeams();
-  enhanceMemberPrefsPickers(editor.team);
-  const team = state.overview?.teams?.find((item) => item.team_id === editor.team);
-  const member = team?.members?.find((item) => String(item.member_id || item.qq || "") === editor.member);
-  try {
-    await bridge.apiPost(`panel/teams/${encodeURIComponent(editor.team)}/member-settings`, {
-      member_id: member?.member_id ? String(member.member_id) : "",
-      qq: member?.qq ? String(member.qq) : "",
-      reminder_windows: rawText,
-      workday_dnd: Boolean(editor.workdayDnd),
-      notify_groups: Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [],
-      notify_card: Boolean(editor.notifyCard),
-    });
-    state.memberPrefs = null;
-    await loadOverview();
-    if (credentials.rows !== null) await loadCredentials().catch(() => {});
-    renderAll();
-    showToast("队员个人提醒设置已保存");
-  } catch (error) {
-    editor.saving = false;
-    editor.error = error.message || "保存失败，请检查时段格式";
-    renderTeams();
-    enhanceMemberPrefsPickers(editor.team);
-  }
-});
-
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest(".credential-prefs-form");
-  if (!form) return;
-  event.preventDefault();
-  const editor = credentials.editing;
-  if (!editor || editor.saving) return;
-  const rawText = String(new FormData(form).get("raw_windows") ?? "").trim();
-  editor.rawWindows = rawText;
-  editor.error = "";
-  editor.saving = true;
-  renderCredentials();
-  try {
-    const res = await bridge.apiPost("panel/user-settings", {
-      platform_id: editor.platform,
-      qq: editor.qq,
-      reminder_windows: rawText,
-      workday_dnd: Boolean(editor.workdayDnd),
-      failure_notify: Boolean(editor.failureNotify),
-    });
-    const row = (credentials.rows || []).find((item) => String(item.owner_qq) === editor.owner);
-    if (row && res) {
-      row.reminder_windows = Array.isArray(res.reminder_windows) ? res.reminder_windows : [];
-      row.workday_dnd = Boolean(res.workday_dnd);
-      row.failure_notify = Boolean(res.failure_notify);
-    }
-    credentials.editing = null;
-    await loadOverview();
-    renderAll();
-    renderCredentials();
-    showToast("个人提醒设置已保存");
-  } catch (error) {
-    editor.saving = false;
-    editor.error = error.message || "保存失败，请检查时段格式";
-    renderCredentials();
-  }
-});
-
 
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest(".sync-form");

@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.18.0"
+PLUGIN_VERSION = "v0.18.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -425,7 +425,6 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
-            ("teams/<team_id>/member-settings", self.panel_member_settings, "POST"),
             ("claim-progress", self.panel_claim_progress, "GET"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
@@ -4583,55 +4582,6 @@ class SupercoreCheckin(Star):
             return json_response({"done": False, "unmarked": self.store.unmark_done(team_id, qq)})
         except TeamError as exc:
             return error_response(str(exc), status_code=400)
-
-    async def panel_member_settings(self, team_id: str):
-        denied = self._panel_denied()
-        if denied is not None:
-            return denied
-        team = self.store.get_team(team_id)
-        if team is None:
-            return error_response("小队不存在", status_code=404)
-        payload = await request.json(default={})
-        if not isinstance(payload, dict):
-            return error_response("请求体必须是 JSON 对象", status_code=400)
-        target_qq = ""
-        member_label = ""
-        member_id = str(payload.get("member_id") or "").strip()
-        raw_qq = str(payload.get("qq") or "").strip()
-        if team.get("server_team_id") is not None:
-            if member_id:
-                mate = (team.get("activity_members") or {}).get(member_id)
-                if mate is None:
-                    return error_response("活动队员不存在", status_code=404)
-                target_qq = str(mate.get("reminder_qq") or "").strip()
-                member_label = str(mate.get("name") or member_id).strip()
-            elif raw_qq:
-                mate = next(
-                    (
-                        item
-                        for item in (team.get("activity_members") or {}).values()
-                        if str(item.get("reminder_qq") or "") == raw_qq
-                    ),
-                    None,
-                )
-                if mate is None:
-                    return error_response("该群成员未对应到本小队队员", status_code=404)
-                target_qq = raw_qq
-                member_id = str(mate.get("member_id") or "")
-                member_label = str(mate.get("name") or raw_qq).strip()
-            if not target_qq:
-                return error_response("请先将活动队员对应到群成员后再设置提醒时段", status_code=400)
-        else:
-            if raw_qq not in (team.get("members") or []):
-                return error_response("队员不存在", status_code=404)
-            target_qq = raw_qq
-            member_label = str((team.get("member_labels") or {}).get(raw_qq) or raw_qq)
-        return self._apply_panel_user_settings(
-            platform_id=str(team["platform_id"]),
-            qq=target_qq,
-            payload=payload,
-            log_context=f"team={team_id} member={member_id or target_qq} label={member_label}",
-        )
 
     async def panel_user_settings(self):
         denied = self._panel_denied()
