@@ -1638,6 +1638,7 @@ const notifications = {
   data: null,
   loading: false,
   saving: new Set(),
+  view: "groups",
   editing: null,
   error: "",
 };
@@ -1651,23 +1652,28 @@ async function loadNotifications({ initial = false } = {}) {
   const status = $("notify-status");
   if (status) {
     status.textContent = notifications.data === null
-      ? "正在加载通知设置…"
+      ? "正在加载通知状态…"
       : "正在刷新，以下为上次加载的数据。";
   }
   try {
     const data = await bridge.apiGet("panel/notifications");
-    if (!data || !Array.isArray(data.kinds) || !Array.isArray(data.people)) {
+    if (!data || !Array.isArray(data.groups) || !Array.isArray(data.people)) {
       throw new Error("通知数据格式异常");
     }
     notifications.data = data;
     if (status) {
-      status.textContent = `共 ${data.people.length} 名相关成员、${data.groups.length} 个已绑定群、${data.kinds.length} 类通知。`;
+      const people = data.people.length;
+      const groups = data.groups.length;
+      const muted = (data.people || []).filter((row) => !row.teams?.some((t) => t.in_queue)).length;
+      status.textContent = muted
+        ? `${groups} 个群、${people} 名成员；其中 ${muted} 人不在提醒队列，不会被 @。`
+        : `${groups} 个群、${people} 名成员；全部在提醒队列中。`;
     }
   } catch (error) {
     notifications.error = error?.message || "加载失败";
     if (status) {
       status.textContent = notifications.data === null
-        ? "通知设置加载失败，请点击“刷新”重试。"
+        ? "通知状态加载失败，请点击「刷新」重试。"
         : "刷新失败，以下为上次加载的数据。";
     }
     if (initial && notifications.data === null) showToast(notifications.error, "bad");
@@ -1684,223 +1690,168 @@ const NOTIFY_SOURCE_LABEL = {
   "settings-only": "仅个人设置",
 };
 
-const NOTIFY_SOURCE_CLASS = {
-  team: "status",
-  personal: "status status-personal",
-  "settings-only": "status status-warn",
-};
+/** 一个成员当前的「会不会被 @」结论，用一句话说明，避免逐列比对。 */
+function notifyVerdict(person) {
+  const teams = Array.isArray(person.teams) ? person.teams : [];
+  const groups = Array.isArray(person.effective_groups) ? person.effective_groups : [];
+  if (teams.length && !teams.some((team) => team.in_queue)) {
+    return { tone: "off", text: "不会被 @（已退出提醒队列）" };
+  }
+  if (!groups.length) {
+    return { tone: "off", text: "不会被 @（一个通知群都没订阅）" };
+  }
+  if (person.workday_dnd === true || (person.reminder_windows || []).length) {
+    return { tone: "warn", text: `会被 @，但受时段限制（订阅 ${groups.length} 个群）` };
+  }
+  return { tone: "on", text: `会被 @（订阅 ${groups.length} 个群）` };
+}
 
-function notifySwitchRow(id, label, note, checked, enabled) {
-  const busy = notifications.saving.has(id);
-  return `<button class="switch" type="button" role="switch" aria-checked="${checked ? "true" : "false"}"
-    data-action="notify-toggle-switch" data-switch="${esc(id)}" ${busy || !enabled ? "disabled" : ""}>
+function notifyPairLabel(pair, data) {
+  const group = (data?.groups || []).find(
+    (item) => String(item.platform_id) === String(pair.platform_id)
+      && String(item.group_id) === String(pair.group_id),
+  );
+  return group?.group_name ? `${group.group_name}（${pair.group_id}）` : String(pair.group_id);
+}
+
+function notifySummaryChips(person) {
+  const windows = Array.isArray(person.reminder_windows) ? person.reminder_windows : [];
+  const chips = [];
+  chips.push(windows.length
+    ? `<span class="notify-tag">时段 ${esc(windows.join("、"))}</span>`
+    : '<span class="notify-tag is-off">全天可 @</span>');
+  chips.push(person.workday_dnd === true
+    ? '<span class="notify-tag is-off">工作日免打扰</span>'
+    : '<span class="notify-tag is-off">无工作日免打扰</span>');
+  chips.push(person.failure_notify === true
+    ? '<span class="notify-tag">失败提醒开</span>'
+    : '<span class="notify-tag is-off">失败提醒关</span>');
+  if (person.notify_card === true) chips.push('<span class="notify-tag">附小队卡片</span>');
+  return chips.join("");
+}
+
+function notifySwitch({ id, label, note, checked, busy, action, dataset = "" }) {
+  return `<button class="switch notify-switch" type="button" role="switch"
+    aria-checked="${checked ? "true" : "false"}" data-action="${esc(action)}" data-switch-id="${esc(id)}" ${dataset} ${busy ? "disabled" : ""}>
     <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
     <span class="switch-label">${esc(label)}</span>
-    <span class="switch-note">${esc(note)}</span>
+    ${note ? `<span class="switch-note">${esc(note)}</span>` : ""}
   </button>`;
 }
 
-function notifyScheduleRow(label, value, goto, gotoLabel) {
-  return `<div class="notify-vital">
-    <dt>${esc(label)}</dt>
-    <dd><span class="num">${esc(value)}</span></dd>
-    <button class="btn btn-quiet btn-small" type="button" data-goto="${esc(goto)}">${esc(gotoLabel)}</button>
+/* ---------------------------------------------------------- 视图切换与全局 */
+
+function notifyViewTabsHTML(data) {
+  const groups = (data.groups || []).length;
+  const people = (data.people || []).length;
+  const tab = (id, label, count) => `<button class="notify-view-tab" type="button"
+    role="tab" aria-selected="${notifications.view === id ? "true" : "false"}"
+    data-action="notify-view" data-view="${id}">${esc(label)}<span class="num">${count}</span></button>`;
+  return `<div class="notify-view-tabs" role="tablist" aria-label="通知视图">
+    ${tab("groups", "按群", groups)}
+    ${tab("people", "按成员", people)}
   </div>`;
 }
 
-function notifyOverviewHTML(data) {
-  const schedule = data.schedule || {};
+function notifyGlobalHTML(data) {
   const switches = data.switches || {};
-  const nextReminder = schedule.next_reminder
-    ? relativeDay(schedule.next_reminder, data.now)
-    : null;
-  const nextClaim = schedule.next_claim ? relativeDay(schedule.next_claim, data.now) : null;
-  const times = Array.isArray(schedule.reminder_times) ? schedule.reminder_times : [];
-  const claimTimes = Array.isArray(schedule.claim_times) ? schedule.claim_times : [];
-  const checks = Array.isArray(schedule.activity_link_check_times)
-    ? schedule.activity_link_check_times
-    : [];
+  const busyAllDone = notifications.saving.has("notify_all_done");
+  const busyRewards = notifications.saving.has("notify_rewards");
   return `<section class="notify-block">
-    <h3 class="notify-block-title">全局通知</h3>
-    <dl class="notify-vitals">
-      ${notifyScheduleRow(
-        "下一次提醒",
-        nextReminder ? `${nextReminder.day} ${nextReminder.time}` : "不会提醒",
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "下一次自动领取",
-        nextClaim ? `${nextClaim.day} ${nextClaim.time}` : "不会领取",
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "提醒时刻",
-        times.length ? times.join(" / ") : "未设置",
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "领取时刻",
-        claimTimes.length ? claimTimes.join(" / ") : "未设置",
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "月末总结 / 失效",
-        [schedule.monthly_summary_time || "不发送", schedule.month_end_reset_time || "不重置"].join(" / "),
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "地址巡检",
-        checks.length ? checks.join(" / ") : "不巡检",
-        "schedule",
-        "去定时页",
-      )}
-      ${notifyScheduleRow(
-        "活动地址",
-        schedule.activity_url_set ? (schedule.activity_active ? "已设置并生效" : "已设置但不在活动期") : "未设置",
-        "settings",
-        "去设置页",
-      )}
-      ${notifyScheduleRow(
-        "群卡片配色",
-        schedule.card_theme === "dark" ? "黑曜（深色）" : "晴空（浅色）",
-        "settings",
-        "去设置页",
-      )}
-    </dl>
-    <div class="switch-list notify-switches">
-      ${notifySwitchRow(
-        "notify_all_done",
-        "全员已签提示",
-        "全员签到时发送一次完成提示与卡片；关闭后该时刻不再发送，凭证失效提示照常",
-        switches.notify_all_done !== false,
-        true,
-      )}
-      ${notifySwitchRow(
-        "notify_rewards",
-        "领奖提示与代领回执",
-        "催促未领取的档位奖励并回执已代领的奖励；关闭后签到提醒与凭证失效提示不受影响",
-        switches.notify_rewards !== false,
-        true,
-      )}
+    <h3 class="notify-block-title">全局开关</h3>
+    <p class="section-note">影响所有群与所有人。关闭后只是不发这类消息，领取与去重台账照旧，重新打开当天仍可补发。</p>
+    <div class="switch-list notify-switch-list">
+      ${notifySwitch({
+        id: "notify_all_done",
+        label: "全员已签提示",
+        note: "全员签到时发一次完成提示与卡片；关闭后该时刻不再发送，凭证失效提示照常",
+        checked: switches.notify_all_done !== false,
+        busy: busyAllDone,
+        action: "notify-toggle-global",
+      })}
+      ${notifySwitch({
+        id: "notify_rewards",
+        label: "领奖提示与代领回执",
+        note: "催促未领取的奖励并回执已代领的奖励；关闭后签到提醒与凭证失效提示不受影响",
+        checked: switches.notify_rewards !== false,
+        busy: busyRewards,
+        action: "notify-toggle-global",
+      })}
     </div>
   </section>`;
 }
 
-function notifyKindsHTML(data) {
-  const rows = (data.kinds || []).map((kind) => {
-    const enabled = kind.enabled !== false;
-    const switchNote = kind.switch
-      ? `<span class="cell-sub">受「${esc(kind.switch === "notify_all_done" ? "全员已签提示" : "领奖提示")}」控制</span>`
-      : "";
-    return `<tr class="${enabled ? "" : "is-off"}">
-      <td><span class="cell-title">${esc(kind.label)}</span>${switchNote}</td>
-      <td>${esc(kind.when)}</td>
-      <td>${esc(kind.audience)}</td>
-      <td>${esc(kind.dedupe)}</td>
-      <td>${kind.window_limited ? '<span class="status">遵守个人时段</span>' : '<span class="status status-warn">不受时段限制</span>'}</td>
-      <td>${kind.command ? `<code>${esc(kind.command)}</code>` : '<span class="cell-sub">—</span>'}</td>
-    </tr>`;
-  }).join("");
-  return `<section class="notify-block">
-    <h3 class="notify-block-title">通知类型</h3>
-    <p class="section-note">插件会发出的全部通知。被关闭的类型整行置灰，但其去重台账仍按原逻辑记录。</p>
-    <div class="notify-table-wrap"><table class="bindings notify-table">
-      <thead><tr>
-        <th scope="col">类型</th><th scope="col">什么时候发</th><th scope="col">发给谁</th>
-        <th scope="col">去重</th><th scope="col">个人时段</th><th scope="col">关联命令</th>
-      </tr></thead>
-      <tbody>${rows}</tbody></table></div>
-  </section>`;
+/* ---------------------------------------------------------------- 按群视图 */
+
+function notifyGroupMemberRow(member, group, data) {
+  const key = `${group.platform_id}:${group.group_id}:${member.qq}`;
+  const busy = notifications.saving.has(key);
+  const verdict = member.subscribed
+    ? (member.in_queue ? "会被 @" : "在队列外，不会 @")
+    : "未订阅本群，不会 @";
+  const tone = member.subscribed && member.in_queue ? "on" : "off";
+  return `<li class="notify-group-member">
+    <span class="notify-group-member-id">
+      ${avatar(qqAvatar(member.qq), member.qq, "avatar-small")}
+      <span class="num">${esc(member.qq)}</span>
+      <span class="notify-tag is-${tone}">${esc(verdict)}</span>
+    </span>
+    <span class="notify-group-member-meta">${notifySummaryChips(member)}</span>
+    ${notifySwitch({
+      id: `sub:${key}`,
+      label: "在本群 @ 他",
+      note: "",
+      checked: member.subscribed,
+      busy,
+      action: "notify-toggle-group-sub",
+      dataset: `data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}" data-qq="${esc(member.qq)}"`,
+    })}
+  </li>`;
 }
 
 function notifyGroupsHTML(data) {
   const groups = data.groups || [];
   if (!groups.length) {
     return `<section class="notify-block">
-      <h3 class="notify-block-title">投递群</h3>
-      <p class="list-empty">还没有绑定任何群，插件不会发送任何通知。</p>
+      <p class="list-empty">还没有绑定任何群。先在「绑定」页添加群，通知才会生效。</p>
     </section>`;
   }
-  const rows = groups.map((group) => {
+  return groups.map((group) => {
     const name = group.group_name
       ? `${esc(group.group_name)}<span class="cell-sub num">${esc(group.group_id)}</span>`
       : `<span class="num">${esc(group.group_id)}</span>`;
     const delivery = group.full_delivery
-      ? '<span class="status status-ok">完整提醒</span><span class="cell-sub">卡片、名单、领奖提示、活动链接</span>'
-      : '<span class="status">仅文字提醒</span><span class="cell-sub">没有小队登记在本群，只在有人订阅时发送合并提醒</span>';
-    return `<tr>
-      <td><span class="cell-group">${avatar(groupAvatar(group.group_id), group.group_name || group.group_id, "avatar-square")}
-        <span><span class="cell-title">${name}</span></span></span></td>
-      <td>${esc(group.platform_id)}</td>
-      <td class="cell-num num">${group.team_count}</td>
-      <td class="cell-num num">${group.subscriber_count}</td>
-      <td class="cell-num num">${group.card_count}</td>
-      <td>${delivery}</td>
-    </tr>`;
-  }).join("");
-  return `<section class="notify-block">
-    <h3 class="notify-block-title">投递群</h3>
-    <p class="section-note">登记群始终发完整提醒，但只 @ 订阅了本群的队员；其他已绑定群按「群 + 小队 + 时刻」合并成一条文字提醒，有订阅者开启通知卡片时才附图。</p>
-    <div class="notify-table-wrap"><table class="bindings notify-table">
-      <thead><tr>
-        <th scope="col">群</th><th scope="col">Bot</th><th scope="col" class="cell-num">小队</th>
-        <th scope="col" class="cell-num">订阅者</th><th scope="col" class="cell-num">开卡片</th>
-        <th scope="col">投递方式</th>
-      </tr></thead>
-      <tbody>${rows}</tbody></table></div>
-  </section>`;
-}
-
-function notifyPersonSummary(person) {
-  const windows = Array.isArray(person.reminder_windows) ? person.reminder_windows : [];
-  const parts = [windows.length ? `时段 ${windows.join(", ")}` : "全天可 @"];
-  if (person.workday_dnd === true) parts.push("工作日免打扰");
-  if (person.failure_notify === true) parts.push("失败提醒");
-  return parts.join(" · ");
-}
-
-function notifyGroupsText(person, data) {
-  const groups = Array.isArray(person.effective_groups) ? person.effective_groups : [];
-  if (!groups.length) return "一个都不订阅";
-  const names = new Map(
-    (data.groups || []).map((group) => [`${group.platform_id}:${group.group_id}`, group]),
-  );
-  return groups
-    .map((pair) => {
-      const group = names.get(`${pair.platform_id}:${pair.group_id}`);
-      return group?.group_name ? `${group.group_name}（${pair.group_id}）` : String(pair.group_id);
-    })
-    .join("、");
-}
-
-function notifyQueueCell(person) {
-  const teams = Array.isArray(person.teams) ? person.teams : [];
-  if (!teams.length) return '<span class="cell-sub">不在任何小队</span>';
-  return teams.map((team) => {
-    const key = `${team.team_id}:${person.qq}`;
-    const busy = notifications.saving.has(key);
-    const label = team.in_queue ? "退出提醒队列" : "加入提醒队列";
-    const action = team.in_queue ? "leave" : "join";
-    const badge = team.in_queue
-      ? '<span class="status status-ok">在队列</span>'
-      : team.opted_out
-        ? '<span class="status status-warn">已退出</span>'
-        : '<span class="status status-warn">未加入</span>';
-    return `<div class="notify-queue-row">
-      <span class="cell-sub">${esc(team.name)}</span>${badge}
-      <button class="btn btn-quiet btn-small" type="button" data-action="notify-queue"
-        data-team="${esc(team.team_id)}" data-qq="${esc(person.qq)}" data-queue-action="${action}"
-        ${busy ? "disabled" : ""}>${label}</button>
-    </div>`;
+      ? '<span class="status status-ok">完整提醒</span>'
+      : '<span class="status">仅文字提醒</span>';
+    const members = (group.members || []).slice().sort((a, b) => {
+      if (a.subscribed !== b.subscribed) return a.subscribed ? -1 : 1;
+      return String(a.qq).localeCompare(String(b.qq));
+    });
+    const rows = members.length
+      ? members.map((member) => notifyGroupMemberRow(member, group, data)).join("")
+      : '<li class="list-empty">还没有任何成员被对应到小队。</li>';
+    return `<section class="notify-block notify-group-card">
+      <header class="notify-group-head">
+        <span class="cell-group">${avatar(groupAvatar(group.group_id), group.group_name || group.group_id, "avatar-square")}
+          <span><span class="cell-title">${name}</span>
+          <span class="cell-sub">${esc(group.platform_id)} · ${group.team_count} 支小队 · ${group.subscriber_count} 人订阅</span></span></span>
+        <span class="notify-group-flags">${delivery}${
+          group.full_delivery ? "" : '<span class="cell-sub">没有小队登记在本群</span>'
+        }</span>
+      </header>
+      <p class="section-note">${
+        group.full_delivery
+          ? "登记群：始终发送完整提醒（卡片、未签名单、领奖提示、活动链接），但只 @ 下面勾选了本群的成员。"
+          : "副群：没有小队登记在本群，只在有成员勾选本群时发送合并文字提醒；有人开了通知卡片才附图。"
+      }</p>
+      <ul class="notify-group-members">${rows}</ul>
+    </section>`;
   }).join("");
 }
 
-function notifyPersonEditor(person, data) {
+/* -------------------------------------------------------------- 按成员视图 */
+
+function notifyPersonEditorHTML(person, data) {
   const editor = notifications.editing;
   if (!editor || editor.qq !== person.qq || editor.platform !== person.platform_id) return "";
   const groups = data.groups || [];
@@ -1917,39 +1868,74 @@ function notifyPersonEditor(person, data) {
       </button>`;
     }).join("")
     : '<p class="list-empty">没有已绑定的群可订阅。</p>';
-  return `<tr class="notify-editor-row"><td colspan="6">
+  const teams = Array.isArray(person.teams) ? person.teams : [];
+  const queue = teams.length
+    ? teams.map((team) => {
+      const key = `${team.team_id}:${person.qq}`;
+      return `<div class="notify-queue-row">
+        <span class="cell-sub">${esc(team.name)}</span>
+        <span class="status ${team.in_queue ? "status-ok" : "status-warn"}">${team.in_queue ? "在队列" : "已退出"}</span>
+        <button class="btn btn-quiet btn-small" type="button" data-action="notify-queue"
+          data-team="${esc(team.team_id)}" data-qq="${esc(person.qq)}"
+          data-queue-action="${team.in_queue ? "leave" : "join"}"
+          ${notifications.saving.has(key) ? "disabled" : ""}>${team.in_queue ? "退出提醒队列" : "加入提醒队列"}</button>
+      </div>`;
+    }).join("")
+    : '<span class="cell-sub">不在任何小队，提醒队列不适用</span>';
+  return `<div class="notify-editor" data-editor-for="${esc(person.qq)}">
     <form class="notify-person-form" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}" novalidate>
-      <div class="member-prefs-head">
-        <strong><span class="num">${esc(person.qq)}</span> 的通知设置</strong>
-        <small>与群内「超核 在此通知 / 此处不通知 / 提醒时段 / 工作日免打扰 / 失败提醒」写同一份跨月设置。</small>
-      </div>
-      <div class="notify-chip-list">${chips}</div>
-      <div class="member-prefs-controls">
+      <fieldset class="notify-fieldset">
+        <legend>提醒队列</legend>
+        <p class="section-note">决定是否 @ 他。退出后状态卡片与名单里仍会显示名字。</p>
+        <div class="notify-queue-list">${queue}</div>
+      </fieldset>
+      <fieldset class="notify-fieldset">
+        <legend>投递范围</legend>
+        <p class="section-note">决定在哪些群 @ 他。一个都不选时，他在任何群都不会被 @。</p>
+        <div class="notify-chip-list">${chips}</div>
+        <div class="notify-fieldset-row">
+          ${notifySwitch({
+            id: "notify_card",
+            label: "通知卡片",
+            note: "在登记群以外的通知群也附上小队卡片",
+            checked: editor.notifyCard,
+            busy: editor.saving,
+            action: "notify-toggle-card",
+          })}
+        </div>
+      </fieldset>
+      <fieldset class="notify-fieldset">
+        <legend>打扰控制</legend>
+        <p class="section-note">时段外不 @ 他，状态卡片照常发送；凭证失效提示不受这些设置限制。</p>
         <label class="field member-window-raw"><span>可被 @ 的时段（HH:MM-HH:MM，多个用英文逗号分隔，留空为全天可 @）</span>
           <input type="text" name="raw_windows" autocomplete="off" spellcheck="false"
             placeholder="例如 18:00-24:00 或 12:00-13:00,19:00-24:00"
             value="${esc(editor.rawWindows)}" ${editor.saving ? "disabled" : ""} /></label>
-      </div>
-      <div class="member-prefs-switches">
-        <button class="switch" type="button" role="switch" aria-checked="${editor.workdayDnd ? "true" : "false"}"
-          data-action="notify-toggle-dnd" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">工作日免打扰</span>
-          <span class="switch-note">法定工作日 08:00–18:00 不 @</span>
-        </button>
-        <button class="switch" type="button" role="switch" aria-checked="${editor.failureNotify ? "true" : "false"}"
-          data-action="notify-toggle-failure" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">个人自动领取失败提醒</span>
-          <span class="switch-note">未登录游戏、结果未确认或领取失败时 @ 本人</span>
-        </button>
-        <button class="switch" type="button" role="switch" aria-checked="${editor.notifyCard ? "true" : "false"}"
-          data-action="notify-toggle-card" ${editor.saving ? "disabled" : ""}>
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">通知卡片</span>
-          <span class="switch-note">在登记群以外的通知群也附上小队卡片</span>
-        </button>
-      </div>
+        <div class="notify-fieldset-row">
+          ${notifySwitch({
+            id: "workday_dnd",
+            label: "工作日免打扰",
+            note: "法定工作日 08:00–18:00 不 @",
+            checked: editor.workdayDnd,
+            busy: editor.saving,
+            action: "notify-toggle-dnd",
+          })}
+        </div>
+      </fieldset>
+      <fieldset class="notify-fieldset">
+        <legend>失败提醒</legend>
+        <p class="section-note">只对没有登记小队、由插件单独代领的人生效；领取成功与已领保持静默。</p>
+        <div class="notify-fieldset-row">
+          ${notifySwitch({
+            id: "failure_notify",
+            label: "自动领取失败提醒",
+            note: "未登录游戏、结果未确认或领取失败时 @ 本人",
+            checked: editor.failureNotify,
+            busy: editor.saving,
+            action: "notify-toggle-failure",
+          })}
+        </div>
+      </fieldset>
       <div class="member-prefs-actions">
         <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
         <button class="btn btn-quiet btn-small" type="button" data-action="notify-clear-windows" ${editor.saving ? "disabled" : ""}>恢复全天可 @</button>
@@ -1957,46 +1943,51 @@ function notifyPersonEditor(person, data) {
         ${editor.error ? `<span class="form-error" role="alert">${esc(editor.error)}</span>` : ""}
       </div>
     </form>
-  </td></tr>`;
+  </div>`;
 }
 
 function notifyPeopleHTML(data) {
   const people = data.people || [];
   if (!people.length) {
     return `<section class="notify-block">
-      <h3 class="notify-block-title">个人通知设置</h3>
-      <p class="list-empty">还没有队员被对应到群成员，也没有保存任何个人通知设置。</p>
+      <p class="list-empty">还没有成员被对应到小队，也没有保存任何个人通知设置。</p>
     </section>`;
   }
-  const rows = people.map((person) => {
+  const cards = people.map((person) => {
     const key = `${person.platform_id}:${person.qq}`;
     const editing = notifications.editing?.qq === person.qq
       && notifications.editing?.platform === person.platform_id;
-    const groups = notifyGroupsText(person, data);
-    const summary = notifyPersonSummary(person);
-    return `<tr class="notify-person-row" data-person="${esc(key)}">
-      <td><span class="cell-group">${avatar(qqAvatar(person.qq), person.qq, "avatar-small")}
-        <span><span class="cell-title num">${esc(person.qq)}</span>
-        <span class="${NOTIFY_SOURCE_CLASS[person.source] || "status"}">${esc(NOTIFY_SOURCE_LABEL[person.source] || person.source)}</span></span></span></td>
-      <td>${notifyQueueCell(person)}</td>
-      <td>${esc(groups)}${person.notify_card ? '<span class="cell-sub">附小队卡片</span>' : ""}</td>
-      <td>${esc(summary)}</td>
-      <td class="cell-action"><button class="btn btn-quiet btn-small" type="button"
-        data-action="notify-edit-person" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}"
-        aria-expanded="${editing ? "true" : "false"}">${editing ? "收起" : "编辑"}</button></td>
-    </tr>${editing ? notifyPersonEditor(person, data) : ""}`;
+    const verdict = notifyVerdict(person);
+    const groups = Array.isArray(person.effective_groups) ? person.effective_groups : [];
+    const groupText = groups.length
+      ? groups.map((pair) => notifyPairLabel(pair, data)).join("、")
+      : "一个都不订阅";
+    return `<article class="notify-person${editing ? " is-editing" : ""}" data-person="${esc(key)}">
+      <header class="notify-person-head">
+        ${avatar(qqAvatar(person.qq), person.qq, "avatar-small")}
+        <div class="notify-person-id">
+          <span class="cell-title num">${esc(person.qq)}</span>
+          <span class="status">${esc(NOTIFY_SOURCE_LABEL[person.source] || person.source)}</span>
+        </div>
+        <span class="notify-verdict is-${esc(verdict.tone)}">${esc(verdict.text)}</span>
+        <button class="btn btn-quiet btn-small" type="button"
+          data-action="notify-edit-person" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}"
+          aria-expanded="${editing ? "true" : "false"}">${editing ? "收起" : "编辑"}</button>
+      </header>
+      <dl class="notify-person-facts">
+        <div><dt>通知群</dt><dd>${esc(groupText)}</dd></div>
+        <div><dt>个人设置</dt><dd class="notify-tags">${notifySummaryChips(person)}</dd></div>
+      </dl>
+      ${editing ? notifyPersonEditorHTML(person, data) : ""}
+    </article>`;
   }).join("");
-  return `<section class="notify-block">
-    <h3 class="notify-block-title">个人通知设置</h3>
-    <p class="section-note">每名队员的通知群、通知卡片、提醒时段、工作日免打扰与失败提醒。这些设置按「平台 + QQ」跨月保留，与群命令写同一份数据。</p>
-    <div class="notify-table-wrap"><table class="bindings notify-table">
-      <thead><tr>
-        <th scope="col">成员</th><th scope="col">提醒队列</th><th scope="col">通知群</th>
-        <th scope="col">个人设置</th><th scope="col"><span class="visually-hidden">操作</span></th>
-      </tr></thead>
-      <tbody>${rows}</tbody></table></div>
+  return `<section class="notify-block notify-people">
+    <p class="section-note">每个开关都与群内命令写同一份数据。展开「编辑」后按分类修改，保存后立即生效。</p>
+    ${cards}
   </section>`;
 }
+
+/* ---------------------------------------------------------------- 命令对照 */
 
 function notifyCommandsHTML(data) {
   const commands = data.commands || [];
@@ -2004,15 +1995,14 @@ function notifyCommandsHTML(data) {
   const rows = commands.map((row) => `<tr>
     <td><code>${esc(row.usage)}</code></td>
     <td>${esc(row.summary)}${row.admin_badge ? `<span class="cell-sub">${esc(row.admin_badge)}</span>` : ""}</td>
-    <td>${esc(row.category)}</td>
   </tr>`).join("");
-  return `<section class="notify-block">
-    <h3 class="notify-block-title">群命令对照</h3>
-    <p class="section-note">上面所有设置都可以在群里直接改，效果与本页完全相同。用法串按当前唤醒词生成。</p>
+  return `<details class="notify-block notify-details">
+    <summary>群内等价命令（成员也可以自己在群里改）</summary>
+    <p class="section-note">上面的每一项都能在群里直接改，效果与本页完全相同。用法串按当前唤醒词生成。</p>
     <div class="notify-table-wrap"><table class="bindings notify-table">
-      <thead><tr><th scope="col">命令</th><th scope="col">作用</th><th scope="col">分组</th></tr></thead>
+      <thead><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-  </section>`;
+  </details>`;
 }
 
 function renderNotifications() {
@@ -2025,11 +2015,13 @@ function renderNotifications() {
       : "";
     return;
   }
+  const body = notifications.view === "people"
+    ? notifyPeopleHTML(data)
+    : notifyGroupsHTML(data);
   container.innerHTML = [
-    notifyOverviewHTML(data),
-    notifyKindsHTML(data),
-    notifyGroupsHTML(data),
-    notifyPeopleHTML(data),
+    notifyViewTabsHTML(data),
+    notifyGlobalHTML(data),
+    body,
     notifyCommandsHTML(data),
   ].join("");
 }
@@ -2078,7 +2070,7 @@ async function saveNotifyPerson(form) {
     notifications.editing = null;
     await Promise.all([loadNotifications(), loadOverview().catch(() => {})]);
     renderAll();
-    showToast("个人通知设置已保存");
+    showToast("通知设置已保存");
   } catch (error) {
     editor.saving = false;
     editor.error = error?.message || "保存失败，请检查时段格式";
@@ -2086,8 +2078,8 @@ async function saveNotifyPerson(form) {
   }
 }
 
-async function toggleNotifySwitch(button) {
-  const key = button.dataset.switch;
+async function toggleNotifyGlobal(button) {
+  const key = button.dataset.switchId;
   if (!key || notifications.saving.has(key)) return;
   const current = notifications.data?.switches?.[key] !== false;
   const next = !current;
@@ -2107,6 +2099,39 @@ async function toggleNotifySwitch(button) {
   }
 }
 
+async function toggleGroupSubscription(button) {
+  const platform = button.dataset.platform || "";
+  const group = button.dataset.group || "";
+  const qq = button.dataset.qq || "";
+  if (!platform || !group || !qq) return;
+  const key = `${platform}:${group}:${qq}`;
+  if (notifications.saving.has(key)) return;
+  const person = (notifications.data?.people || []).find(
+    (row) => row.qq === qq && row.platform_id === platform,
+  );
+  const subscribed = (person?.effective_groups || []).some(
+    (pair) => String(pair.platform_id) === platform && String(pair.group_id) === group,
+  );
+  notifications.saving.add(key);
+  renderNotifications();
+  try {
+    await bridge.apiPost("panel/notification-queue", {
+      target: "group",
+      platform_id: platform,
+      group_id: group,
+      qq,
+      action: subscribed ? "leave" : "join",
+    });
+    await loadNotifications();
+    showToast(subscribed ? "已取消在本群 @ 他" : "已在本群 @ 他");
+  } catch (error) {
+    showToast(error?.message || "操作失败", "bad");
+  } finally {
+    notifications.saving.delete(key);
+    renderNotifications();
+  }
+}
+
 async function changeNotifyQueue(button) {
   const teamId = button.dataset.team;
   const qq = button.dataset.qq;
@@ -2118,6 +2143,7 @@ async function changeNotifyQueue(button) {
   renderNotifications();
   try {
     const res = await bridge.apiPost("panel/notification-queue", {
+      target: "team",
       team_id: teamId,
       qq,
       action,
@@ -2140,10 +2166,22 @@ $("notify-content")?.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action]");
   if (!target || target.disabled) return;
   const action = target.dataset.action;
-  if (action === "notify-toggle-switch") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
-    await toggleNotifySwitch(target);
+  const fromKeyboard = event.detail === 0;
+  const onSwitch = (name) => fromKeyboard || Boolean(event.target.closest(".switch-track"));
+
+  if (action === "notify-view") {
+    notifications.view = target.dataset.view === "people" ? "people" : "groups";
+    renderNotifications();
+    return;
+  }
+  if (action === "notify-toggle-global") {
+    if (!onSwitch("global")) return;
+    await toggleNotifyGlobal(target);
+    return;
+  }
+  if (action === "notify-toggle-group-sub") {
+    if (!onSwitch("group-sub")) return;
+    await toggleGroupSubscription(target);
     return;
   }
   if (action === "notify-queue") {
@@ -2196,8 +2234,7 @@ $("notify-content")?.addEventListener("click", async (event) => {
     return;
   }
   if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-card") {
-    const fromKeyboard = event.detail === 0;
-    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
+    if (!onSwitch("person")) return;
     const editor = notifications.editing;
     if (!editor || editor.saving) return;
     if (action === "notify-toggle-dnd") editor.workdayDnd = !editor.workdayDnd;
@@ -2899,7 +2936,7 @@ async function clearActivityUrl() {
 /* ------------------------------------------------------------------ 标签页 */
 
 // Legacy tab order: const TABS = ["teams", "bindings", "settings", "credentials", "logs"];
-const TABS = ["teams", "bindings", "schedule", "credentials", "notifications", "logs", "settings"];
+const TABS = ["teams", "bindings", "schedule", "notifications", "credentials", "logs", "settings"];
 
 function selectTab(name, focus = false) {
   state.activeTab = name;
