@@ -69,9 +69,15 @@ PANEL_TASKS = (
     },
 )
 DEFAULT_PANEL_TASKS = ("daily_checkin",)
+# Team rewards and personal claims share this ordered reward selection.
+AUTOMATIC_REWARD_TASKS = ("team_gift", "team_point_tiers")
+# Personal claims additionally include paid check-in; team behavior stays unchanged.
+AUTOMATIC_CLAIM_TASKS = (
+    "daily_checkin", "paid_checkin", *AUTOMATIC_REWARD_TASKS,
+)
 PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
 # 需要按本期小队的开放日 / 已达档位再筛一遍的任务：编号齐全也不代表能发请求。
-CONDITIONAL_PANEL_TASKS = frozenset({"team_gift", "team_point_tiers"})
+CONDITIONAL_PANEL_TASKS = frozenset(AUTOMATIC_REWARD_TASKS)
 
 CLAIM_MESSAGES = {
     "claimed": "已自动领取今日签到积分",

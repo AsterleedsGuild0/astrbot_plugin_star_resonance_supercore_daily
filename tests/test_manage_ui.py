@@ -121,16 +121,11 @@ assert(context.flowHTML.includes("flow-map-item is-cleared\"><span>成行礼</sp
     reason="Node.js is needed to exercise the shipped static UI",
 )
 def test_credentials_page_renders_personal_mode_failure_notify_and_consent_scope():
-    """验证凭证页标出按个人领取的所有者、今日领取状态，且页面说明包含成行礼与档位礼包（M5）。
+    """验证凭证页标出按个人领取的所有者和今日领取状态。
 
     失败提醒与提醒时段已统一到「通知」页签，凭证页只保留凭证本身的信息。
     """
     root = Path(__file__).resolve().parents[1]
-    html_doc = (root / "pages/manage/index.html").read_text(encoding="utf-8")
-    cred_section = html_doc.split('id="panel-credentials"', 1)[1].split("</section>", 1)[0]
-    assert "小队成行礼" in cred_section
-    assert "积分档位礼包" in cred_section
-
     app = root / "pages/manage/app.js"
     script = r"""
 const fs = require("fs");

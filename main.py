@@ -28,6 +28,7 @@ from .core.binding import (
     CredentialMessageFilter,
 )
 from .core.claims import (
+    AUTOMATIC_CLAIM_TASKS,
     CLAIM_MESSAGES,
     DEFAULT_PANEL_TASKS,
     PANEL_TASK_IDS,
@@ -52,7 +53,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.18.1"
+PLUGIN_VERSION = "v0.19.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -183,7 +184,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_status",
         "category": "签到",
         "usage_suffix": "状态",
-        "summary": "查看本小队今日签到状态与奖品进度卡片",
+        "summary": "小队成员查看状态卡片；独立成员查每日签到、消费签到、8 日起成行礼及已达成档位的文字结果（关闭自动领取范围后只自动领每日签到）",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -425,6 +426,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
+            ("personal/<owner_qq>/claim", self.panel_claim_personal, "POST"),
             ("claim-progress", self.panel_claim_progress, "GET"),
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
@@ -2038,7 +2040,8 @@ class SupercoreCheckin(Star):
         if status not in CLAIM_MESSAGES:
             status = "failed"
         self.store.finish_owner_claim(
-            actual_owner, manual_slot, status, day=today
+            actual_owner, manual_slot, status, day=today,
+            tasks=result.get("tasks"), rewards=result.get("rewards"),
         )
         message = CLAIM_MESSAGES[status]
         if status in {"claimed", "already"}:
@@ -2404,6 +2407,53 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result("已撤销今天的手动标记")
 
+    async def _personal_status(self, umo: str, sender: str) -> str:
+        rows = [
+            row for row in self.credentials.rows()
+            if str(row.get("owner_qq")) == sender
+            or str(row.get("initiator_qq")) == sender
+        ]
+        if not rows:
+            return f"请先{self._login_prompt(umo)}"
+        routing = await self._resolve_credential_routing(rows)
+        claims = self.store.owner_claims_today()
+        sections = []
+        for row in rows:
+            owner = str(row["owner_qq"])
+            route = routing.get(owner, {})
+            if route.get("claim_mode") == "team":
+                continue
+            entry = claims.get(owner, {})
+            lines = [
+                f"{row.get('nickname') or owner} · "
+                + ("按个人领取" if route.get("claim_mode") == "personal" else "暂未满足自动领取前提"),
+            ]
+            task_results = {
+                item["task"]: item["status"] for item in entry.get("tasks", [])
+            }
+            if not task_results and entry.get("status"):
+                task_results["daily_checkin"] = entry["status"]
+            for task in PANEL_TASKS:
+                if task["id"] not in {
+                    "daily_checkin", "paid_checkin", "team_gift", "team_point_tiers"
+                } and task["id"] not in task_results:
+                    continue
+                status = task_results.get(task["id"])
+                message = panel_task_message(task["id"], status) if status else "今日未尝试"
+                lines.append(f"{task['label']}：{message}")
+            for tier, status in entry.get("rewards", {}).items():
+                if tier.isdigit():
+                    lines.append(f"{tier} 分档：{panel_task_message('team_point_tiers', status)}")
+            lines.append(f"失败提醒：{'开启' if route.get('failure_notify') else '关闭'}")
+            windows = route.get("reminder_windows") or []
+            lines.append("提醒时段：" + ("、".join(windows) if windows else "全天"))
+            if route.get("workday_dnd"):
+                lines.append("工作日免打扰：开启")
+            if row.get("invalid"):
+                lines.append(f"活动凭证已失效，请{self._login_prompt(umo, relogin=True)}")
+            sections.append("\n".join(lines))
+        return "\n\n".join(sections) or f"请在已登记小队所在群查询状态；如需登录，请{self._login_prompt(umo)}"
+
     @_register_supercore_subcommand(
         supercore, "状态", priority=HANDLER_PRIORITY
     )
@@ -2416,7 +2466,7 @@ class SupercoreCheckin(Star):
         self._log_command(event, "状态")
         team = self._team_for(umo, sender)
         if team is None:
-            yield event.plain_result("仅超核小队成员可用")
+            yield event.plain_result(await self._personal_status(umo, sender))
             return
         members = await group_members(
             self.context, team["platform_id"], team["group_id"]
@@ -2912,16 +2962,22 @@ class SupercoreCheckin(Star):
         return sorted(targets, key=lambda item: item[0])
 
     async def _run_personal_claims(self, slot: str, today: str) -> None:
-        """个人路径：对未在已绑定群登记小队、且满足前提的可用凭证所有者静默领取每日积分。"""
+        """按个人路径领取与小队相同的签到及符合资格的奖励。"""
         now_dt = timeutil.now()
         targets = await self._personal_claim_targets()
         if not targets:
             return
+        tasks = list(AUTOMATIC_CLAIM_TASKS) if self.store.settings_snapshot().get(
+            "auto_team_rewards"
+        ) else ["daily_checkin"]
+        points_cache: dict[str, int] = {}
         for owner, notify_qq, platform_id, group_id in targets:
             if not self.store.begin_owner_claim(owner, slot, day=today):
                 continue
             try:
-                result = await self.activity.claim_one_owner(owner)
+                result = await self.activity.claim_one_owner(
+                    owner, tasks=tasks, points_cache=points_cache
+                )
             except ActivityError as error:
                 self.store.finish_owner_claim(owner, slot, "failed", day=today)
                 logger.info(
@@ -2941,12 +2997,18 @@ class SupercoreCheckin(Star):
                 )
                 continue
             status = str(result.get("status") or "failed")
-            self.store.finish_owner_claim(owner, slot, status, day=today)
+            self.store.finish_owner_claim(
+                owner, slot, status, day=today,
+                tasks=result.get("tasks"), rewards=result.get("rewards"),
+            )
             logger.info(
                 "[超核签到] 个人自动领取 owner=%s slot=%s status=%s",
                 owner,
                 slot,
                 status,
+            )
+            await self._notify_personal_rewards(
+                owner, notify_qq, platform_id, group_id, today, now_dt
             )
             if status == "invalid_credential" or status in store_module.PERSONAL_FAILURE_KINDS:
                 await self._notify_personal_failure(
@@ -2983,6 +3045,43 @@ class SupercoreCheckin(Star):
                     today,
                     now_dt=now_dt,
                 )
+            await self._notify_personal_rewards(
+                owner, notify_qq, platform_id, group_id, today, now_dt
+            )
+
+    async def _notify_personal_rewards(
+        self, owner: str, notify_qq: str, platform_id: str,
+        group_id: str, today: str, now_dt: datetime,
+    ) -> None:
+        if not self.store.is_bound(platform_id, group_id):
+            return
+        if not self.store.settings_snapshot().get("notify_rewards", True):
+            return
+        prefs = self.store.user_settings(platform_id, notify_qq)
+        owner_prefs = self.store.user_settings(platform_id, owner)
+        if not (prefs.get("failure_notify") or owner_prefs.get("failure_notify")):
+            return
+        effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
+        if not timeutil.can_mention_member(now_dt, effective):
+            return
+        entry = self.store.owner_claims_today(today).get(owner, {})
+        claimed = [
+            key for key, status in entry.get("rewards", {}).items()
+            if status == "claimed"
+            and (key == "gift" or key in {str(tier) for tier in rewards.TIER_VALUES})
+            and not self.store.notice_sent(owner, f"reward:{key}", day=today)
+        ]
+        if not claimed:
+            return
+        names = ["小队成行礼" if key == "gift" else f"{key} 分档礼包" for key in claimed]
+        sent = await self._send_chain(
+            f"{platform_id}:GroupMessage:{group_id}",
+            [Comp.At(qq=notify_qq), Comp.Plain(" 已代为领取：" + "、".join(names))],
+        )
+        if sent:
+            for key in claimed:
+                self.store.mark_notice_sent(owner, f"reward:{key}", day=today)
+
     def _usable_credential_rows(self) -> list[dict[str, Any]]:
         try:
             return [
@@ -4268,8 +4367,35 @@ class SupercoreCheckin(Star):
                     "claiming": self.activity._lock(team["team_id"]).locked(),
                 }
             )
+        credential_rows = self.credentials.rows()
+        routing = await self._resolve_credential_routing(credential_rows)
+        today_claims = self.store.owner_claims_today(today)
+        personal_by_pair: dict[tuple[str, str], list[dict]] = {}
+        for row in credential_rows:
+            owner = str(row["owner_qq"])
+            route = routing.get(owner, {})
+            if route.get("claim_mode") != "personal":
+                continue
+            pair = (route["platform_id"], route["group_id"])
+            personal_by_pair.setdefault(pair, []).append({
+                "owner_qq": owner,
+                "notify_qq": route["notify_qq"],
+                "label": row.get("nickname") or owner,
+                "avatar": row.get("avatar") or "",
+                "team_id": row.get("team_id"),
+                "team_name": row.get("team_name") or "活动小队",
+                "last_used_at": row.get("last_used_at"),
+                "failure_notify": route["failure_notify"],
+                "reminder_windows": route.get("reminder_windows") or [],
+                "workday_dnd": route.get("workday_dnd", False),
+                "has_usable_credential": not row.get("invalid", False),
+                "today_claim": today_claims.get(owner),
+            })
         for item in bindings:
             item["group_name"] = names.get((item["platform_id"], item["group_id"]))
+            item["personal_members"] = personal_by_pair.get(
+                (item["platform_id"], item["group_id"]), []
+            )
         return json_response({
             "version": PLUGIN_VERSION, "now": now.isoformat(),
             "activity": {
@@ -5072,6 +5198,68 @@ class SupercoreCheckin(Star):
         return groups
 
 
+    def _begin_panel_progress(self, key: str, tasks: list[str], **identity):
+        self._claim_progress[key] = {
+            **identity, "tasks": list(tasks), "current": tasks[0], "results": [],
+        }
+
+        def report(task: str, status: str | None) -> None:
+            row = self._claim_progress.get(key)
+            if row is None:
+                return
+            if status is None:
+                row["current"] = task
+            else:
+                row["results"].append({
+                    "task": task, "status": status,
+                    "message": panel_task_message(task, status),
+                })
+                row["current"] = ""
+        return report
+
+    async def panel_claim_personal(self, owner_qq: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        rows = [row for row in self.credentials.rows() if row["owner_qq"] == owner_qq]
+        route = (await self._resolve_credential_routing(rows)).get(owner_qq, {})
+        if route.get("claim_mode") != "personal":
+            return error_response("独立成员不存在或投递群已解绑", status_code=404)
+        if not self.credentials.usable(owner_qq):
+            return error_response(CLAIM_MESSAGES["no_credential"], status_code=400)
+        payload = await request.json(default={})
+        tasks = self._panel_tasks(payload.get("tasks")) if isinstance(payload, dict) else None
+        if tasks is None:
+            return error_response("请选择签到任务", status_code=400)
+        if self.activity._lock(f"owner:{owner_qq}").locked():
+            return error_response("该成员正在领取，请稍后再试", status_code=409)
+        now = timeutil.now()
+        today = timeutil.today(now)
+        minute = now.strftime("%H:%M")
+        slot = minute if minute in self._claim_times() else f"panel:{now.isoformat()}"
+        if not self.store.begin_owner_claim(owner_qq, slot, day=today):
+            return error_response("该领取时刻已执行，请稍后再试", status_code=409)
+        key = f"personal:{owner_qq}"
+        report = self._begin_panel_progress(key, tasks, owner_qq=owner_qq)
+        try:
+            result = await self.activity.claim_one_owner(
+                owner_qq, tasks=tasks, points_cache={}, on_progress=report
+            )
+            self.store.finish_owner_claim(
+                owner_qq, slot, str(result["status"]), day=today,
+                tasks=result.get("tasks"), rewards=result.get("rewards"),
+            )
+        except ActivityError:
+            self.store.finish_owner_claim(owner_qq, slot, "failed", day=today)
+            return error_response("签到执行失败，请稍后重试", status_code=502)
+        finally:
+            self._claim_progress.pop(key, None)
+        return json_response({"results": [
+            {"task": row["task"], "status": row["status"],
+             "message": panel_task_message(row["task"], row["status"])}
+            for row in result.get("tasks", [])
+        ]})
+
     async def panel_claim_member(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:
@@ -5111,26 +5299,9 @@ class SupercoreCheckin(Star):
             ",".join(tasks),
         )
         progress_key = f"{team_id}:{member_id}"
-        self._claim_progress[progress_key] = {
-            "team_id": team_id,
-            "member_id": member_id,
-            "tasks": list(tasks),
-            "current": tasks[0],
-            "results": [],
-            "finished": False,
-        }
-
-        def report(task: str, status: str | None) -> None:
-            row = self._claim_progress.get(progress_key)
-            if row is None:
-                return
-            if status is None:
-                row["current"] = task
-                return
-            row["results"].append(
-                {"task": task, "status": status, "message": panel_task_message(task, status)}
-            )
-            row["current"] = ""
+        report = self._begin_panel_progress(
+            progress_key, tasks, team_id=team_id, member_id=member_id
+        )
 
         try:
             results = await self.activity.run_panel_tasks(
@@ -5180,16 +5351,17 @@ class SupercoreCheckin(Star):
             return denied
         team_id = str(request.query.get("team_id", "") or "")
         member_id = str(request.query.get("member_id", "") or "")
-        if not team_id or not member_id:
-            return error_response("请指定小队与活动成员", status_code=400)
-        row = self._claim_progress.get(f"{team_id}:{member_id}")
+        owner_qq = str(request.query.get("owner_qq", "") or "")
+        if not owner_qq and (not team_id or not member_id):
+            return error_response("请指定小队成员或独立成员", status_code=400)
+        key = f"personal:{owner_qq}" if owner_qq else f"{team_id}:{member_id}"
+        row = self._claim_progress.get(key)
         if row is None:
             return json_response({"running": False})
         return json_response(
             {
                 "running": True,
-                "team_id": row["team_id"],
-                "member_id": row["member_id"],
+                **{key: row[key] for key in ("team_id", "member_id", "owner_qq") if key in row},
                 "tasks": row["tasks"],
                 "current": row["current"],
                 "results": list(row["results"]),

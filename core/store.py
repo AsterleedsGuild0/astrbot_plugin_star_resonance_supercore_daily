@@ -1649,6 +1649,8 @@ class Store:
         status: str,
         *,
         day: str | None = None,
+        tasks: list[dict] | None = None,
+        rewards: dict[str, str] | None = None,
     ) -> None:
         with self._locked():
             day = day or timeutil.today(self._clock())
@@ -1659,6 +1661,13 @@ class Store:
                 "status": status,
                 "at": self._clock().isoformat(timespec="seconds"),
             }
+            if tasks is not None:
+                slots[str(slot)]["tasks"] = [
+                    {"task": row["task"], "status": row["status"]}
+                    for row in tasks
+                ]
+            if rewards is not None:
+                slots[str(slot)]["rewards"] = dict(rewards)
             self._save_state()
 
     def owner_claims_today(self, day: str | None = None) -> dict[str, dict]:
@@ -1667,13 +1676,28 @@ class Store:
             day = day or timeutil.today(self._clock())
             result: dict[str, dict] = {}
             for owner, slots in self.state["claims"].get(day, {}).items():
-                latest = max(
+                entries = sorted(
                     (entry for entry in slots.values() if isinstance(entry, dict)),
                     key=lambda entry: str(entry.get("at") or ""),
-                    default=None,
                 )
-                if latest:
-                    result[owner] = copy.deepcopy(latest)
+                if not entries:
+                    continue
+                latest = copy.deepcopy(entries[-1])
+                tasks: dict[str, dict] = {}
+                rewards: dict[str, str] = {}
+                for entry in entries:
+                    for row in entry.get("tasks", []):
+                        tasks[row["task"]] = dict(row)
+                    for key, status in entry.get("rewards", {}).items():
+                        # 后续资格查询的 already 不抹掉今天确实代领成功的回执。
+                        if status == "already" and rewards.get(key) == "claimed":
+                            continue
+                        rewards[key] = status
+                if tasks:
+                    latest["tasks"] = list(tasks.values())
+                if rewards:
+                    latest["rewards"] = rewards
+                result[owner] = latest
             return result
 
     def notice_sent(self, owner_qq: str, kind: str, day: str | None = None) -> bool:

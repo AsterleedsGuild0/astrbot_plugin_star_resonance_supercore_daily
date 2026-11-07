@@ -4306,3 +4306,22 @@ h1 {
   width: 100%;
   margin-right: 0;
 }
+
+/* Personal owners retain the existing member-card surface and claim picker. */
+.personal-section { padding: 24px; border-top: 1px solid var(--line-neutral); }
+.personal-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.personal-heading h3 { margin: 0; font-size: 18px; color: var(--ink); }
+.personal-heading h3 .num { margin-left: 8px; font-size: 14px; color: var(--ink-2); }
+.personal-note { margin: 8px 0 20px; font-size: 13px; color: var(--ink-2); }
+.personal-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.personal-member .activity-identity { grid-template-columns: auto minmax(0, 1fr); }
+.personal-member .activity-identity > .member-name { grid-column: 2; grid-row: 1; }
+.personal-facts { margin: 16px 0 0; font-size: 12px; line-height: 1.6; }
+.personal-facts > div { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 8px; margin-top: 6px; }
+.personal-facts dt { color: var(--ink-2); }
+.personal-facts dd { margin: 0; overflow-wrap: anywhere; }
+.personal-results { margin: 12px 0; padding-left: 18px; font-size: 12px; line-height: 1.8; color: var(--ink-2); overflow-wrap: anywhere; }
+.personal-member .member-facts { margin-top: auto; padding-top: 16px; }
+@media (max-width: 600px) {
+  .personal-section { padding: 20px 16px; }
+}

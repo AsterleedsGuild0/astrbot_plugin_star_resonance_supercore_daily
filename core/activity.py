@@ -12,6 +12,7 @@ from astrbot.api import logger
 
 from . import timeutil
 from .claims import (
+    AUTOMATIC_REWARD_TASKS,
     CONDITIONAL_PANEL_TASKS,
     PANEL_TASKS,
     PANEL_TASK_IDS,
@@ -64,11 +65,14 @@ def reward_targets(
     的档位不下发，避免用注定失败的条件去换一个 40006。
     """
     targets: list[tuple[str, int, int]] = []
-    if gift_flow and day >= GIFT_OPEN_DAY:
-        targets.append(("gift", 0, gift_flow))
-    for tier in sorted(tier_flows):
-        if points >= tier:
-            targets.append(("tier", tier, tier_flows[tier]))
+    for task in AUTOMATIC_REWARD_TASKS:
+        if task == "team_gift":
+            if gift_flow and day >= GIFT_OPEN_DAY:
+                targets.append(("gift", 0, gift_flow))
+        elif task == "team_point_tiers":
+            for tier in sorted(tier_flows):
+                if points >= tier:
+                    targets.append(("tier", tier, tier_flows[tier]))
     return targets
 
 
@@ -1286,111 +1290,162 @@ class ActivityService:
                 raise ActivityError("storage") from None
             return results
 
-    async def claim_one_owner(self, owner_qq: str) -> dict:
-        """用一名所有者自己的凭证领取每日登录积分，不依赖任何已登记小队。
+    async def claim_one_owner(
+        self,
+        owner_qq: str,
+        *,
+        tasks: list[str] | tuple[str, ...] | None = None,
+        points_cache: dict[str, int] | None = None,
+        interval: float = 1.0,
+        sleep=None,
+        on_progress=None,
+    ) -> dict:
+        """Run selected panel tasks with the owner's own credential and owner lock.
 
-        时序与 `claim_daily` 完全一致：522109 刷新本人角色 → 521971 读资格 →
-        待领时才发 522114 → 复查 521971 确认。区别只在「用谁的凭证」：这里
-        直接按所有者取，不再经过 team 的 activity_order 与 server_team_id。
-
-        只返回固定状态码，绝不回传服务端原文；调用方负责是否发消息。
+        The command default remains daily-only. Callers share a fresh points cache
+        per scheduling invocation, keyed by real server team id, never local team.
+        Returned task/reward statuses contain no server messages; callers own the
+        owner ledger and notification delivery.
         """
+        selected = ["daily_checkin"] if tasks is None else list(tasks)
+        if not selected or any(task not in PANEL_TASK_IDS for task in selected):
+            raise ActivityError("invalid_task")
+        allowed = self.scope()["allowed"]
+        if any(not allowed.get(key) for task in selected for key in _TASK_KEYS[task]):
+            raise ActivityError("not_configured")
         at = self.clock().astimezone(timeutil.TZ)
-        result: dict[str, object] = {
+        result = {
             "owner_qq": owner_qq,
             "status": "no_credential",
             "checkin": "unknown",
             "at": at.isoformat(timespec="seconds"),
+            "tasks": [],
+            "rewards": {},
         }
+
+        def finish(task: str, status: str) -> None:
+            result["tasks"].append({
+                "owner_qq": result["owner_qq"], "task": task,
+                "status": status, "at": result["at"],
+            })
+            if on_progress is not None:
+                on_progress(task, status)
+
+        def failure(error: Exception) -> str:
+            if isinstance(error, CredentialError):
+                if error.category not in {"network", "activity"}:
+                    raise ActivityError("storage") from None
+                return "failed"
+            if error.code == "storage":
+                raise error
+            return {
+                "no_credential": "no_credential",
+                "missing_role": "no_role",
+                "invalid_credential": "invalid_credential",
+            }.get(error.code, "failed")
+
         record = self.credentials.usable(owner_qq)
         if record is None or record.get("team_id") is None:
             record = self.credentials.usable_for_initiator(owner_qq)
         if record is None or record.get("team_id") is None:
+            for task in selected:
+                finish(task, "no_credential")
             return result
         actual_owner = str(record["owner_qq"])
         result["owner_qq"] = actual_owner
-        # 同一所有者的个人流程与小队流程按真实所有者互斥，避免并发写 522114。
+        wait = self._sleep if sleep is None else sleep
+        cache = {} if points_cache is None else points_cache
         async with self._lock(f"owner:{actual_owner}"):
             try:
-                business = await self._query(record, "team_info")
-                identity = _team_snapshot(business, record)["identity"]
-                if identity is None:
-                    raise ActivityError("missing_role")
-                identity["role"] = await self._claim_role(
-                    record, identity["role"]
+                # Re-read after waiting: another run may have invalidated it.
+                record = self.credentials.usable(actual_owner)
+                if record is None:
+                    raise ActivityError("no_credential")
+                record, quota = await self._panel_prepare(record, None)
+                if not isinstance(quota.get("holdList"), dict):
+                    raise ActivityError("format")
+            except (CredentialError, ActivityError) as error:
+                result["status"] = failure(error)
+                for task in selected:
+                    finish(task, result["status"])
+                return result
+            wrote = False
+
+            async def send_write(active_record, flow, *, daily_flow_id=None):
+                nonlocal wrote
+                if wrote:
+                    await wait(interval)
+                wrote = True
+                return await self._write_outcome(
+                    active_record, flow, daily_flow_id=daily_flow_id
                 )
-                updated = self.credentials.update_identity(
-                    actual_owner, expected_headers=record["headers"], **identity
-                )
-                fresh = self.credentials.usable(actual_owner)
-                if not updated or fresh is None:
-                    result["status"] = "no_credential"
-                    return result
-                record = fresh
-                quota = await self._query(record, "quota")
-                state, remaining, qualified = _personal_quota_state(
-                    quota,
-                    at,
-                    record["revision"],
-                    daily_flow=self.flow("daily_checkin"),
-                    gift_flow=self.optional_flow("team_gift"),
-                    reward_flows=self.reward_flows(),
-                )
-                if remaining is None:
-                    result["status"] = "failed"
-                elif remaining == 0:
-                    result["status"] = "already"
-                elif not qualified:
-                    result["status"] = "not_logged_in"
-                else:
-                    daily_flow = self.flow("daily_checkin")
-                    result["status"] = await self._write_outcome(
-                        record,
-                        daily_flow,
-                        daily_flow_id=daily_flow,
-                    )
-                    if result["status"] == "invalid_credential":
+
+            for index, task in enumerate(selected):
+                if on_progress is not None:
+                    on_progress(task, None)
+                try:
+                    flows = [int(allowed[key]) for key in _TASK_KEYS[task]]
+                    if task in CONDITIONAL_PANEL_TASKS:
+                        points = 0
+                        if task == "team_point_tiers":
+                            server_id = str(record["team_id"])
+                            async with self._lock(f"points:{server_id}"):
+                                if server_id not in cache:
+                                    business = await self._query(record, "team_points")
+                                    cache[server_id] = _integer(business.get("totalPoint"))
+                                points = cache[server_id]
+                        targets = reward_targets(
+                            points=points, day=at.day,
+                            gift_flow=self.optional_flow("team_gift")
+                            if task == "team_gift" else None,
+                            tier_flows=self.tier_flows()
+                            if task == "team_point_tiers" else {},
+                        )
+                        flows = [flow for _, _, flow in targets]
+                    if not flows:
+                        status = "ineligible"
+                    elif task == "daily_checkin":
+                        status, quota = await self._panel_daily(
+                            record, quota, None, send_write
+                        )
+                    elif task == "daily_task":
+                        status, quota = await self._panel_share(
+                            record, quota, None, flows, send_write
+                        )
+                    else:
+                        details = {}
                         try:
-                            self.credentials.mark_invalid(
-                                actual_owner, expected_headers=record["headers"]
+                            status, quota = await self._panel_rewards(
+                                record, quota, None, flows, send_write,
+                                details=details,
                             )
-                        except (CredentialError, OSError):
-                            raise ActivityError("storage") from None
-                        raise ActivityError("invalid_credential")
-                    if result["status"] in {"claimed", "already"}:
-                        # 写响应不能当作结果本身：必须再读一次才敢报成功。
-                        confirmed = await self._query(record, "quota")
-                        state, _, _ = _personal_quota_state(
-                            confirmed,
-                            at,
-                            record["revision"],
-                            daily_flow=self.flow("daily_checkin"),
-                            gift_flow=self.optional_flow("team_gift"),
-                            reward_flows=self.reward_flows(),
-                        )
-                        result["status"] = _confirm_daily_status(
-                            result["status"],
-                            done=state["checkin"] == "done",
-                        )
-                result["checkin"] = state["checkin"]
-                self._used(record)
-            except CredentialError as error:
-                if error.category == "network":
-                    result["status"] = "failed"
-                else:
-                    raise ActivityError("storage") from None
-            except ActivityError as error:
-                if error.code == "storage":
-                    raise
-                result["status"] = (
-                    "no_role"
-                    if error.code == "missing_role"
-                    else "invalid_credential"
-                    if error.code == "invalid_credential"
-                    else "failed"
+                        finally:
+                            if task in CONDITIONAL_PANEL_TASKS:
+                                result["rewards"].update({
+                                    "gift" if kind == "gift" else str(tier): details[flow]
+                                    for kind, tier, flow in targets if flow in details
+                                })
+                except (CredentialError, ActivityError) as error:
+                    status = failure(error)
+                finish(task, status)
+                if status == "invalid_credential":
+                    for rest in selected[index + 1:]:
+                        finish(rest, status)
+                    break
+            daily = next(
+                (row for row in result["tasks"] if row["task"] == "daily_checkin"), None
+            )
+            if any(row["status"] == "invalid_credential" for row in result["tasks"]):
+                result["status"] = "invalid_credential"
+            else:
+                result["status"] = daily["status"] if daily else _rollup_reward_status({
+                    row["task"]: row["status"] for row in result["tasks"]
+                })
+                remaining = _hold_remain(quota, self.flow("daily_checkin"))
+                result["checkin"] = (
+                    "unknown" if remaining is None else "done" if remaining == 0 else "pending"
                 )
-                if error.code == "invalid_credential":
-                    result["checkin"] = "unknown"
+                self._used(record)
             return result
 
     async def claim_team_rewards(
@@ -1432,6 +1487,14 @@ class ActivityService:
             # 全队共用：任意两次写请求之间都至少间隔 interval 秒，而不是按队员
             # 各自计算。5 人小队最多 6 次写请求时也不会连续打服务器。
             wrote = False
+
+            async def send_write(active_record, flow):
+                nonlocal wrote
+                if wrote:
+                    await wait(interval)
+                wrote = True
+                return await self._write_outcome(active_record, flow)
+
             for member_id in team.get("activity_order", []):
                 member = (team.get("activity_members") or {}).get(member_id, {})
                 owner = member.get("uid")
@@ -1446,37 +1509,15 @@ class ActivityService:
                 if record is not None:
                     try:
                         record, quota = await self._panel_prepare(record, team_id)
-                        claimed: dict[str, str] = {}
-                        for kind, tier, flow in targets:
-                            key = "gift" if kind == "gift" else str(tier)
-                            remaining = _hold_remain(quota, flow)
-                            if remaining is None:
-                                claimed[key] = "failed"
-                                continue
-                            if remaining == 0:
-                                claimed[key] = "already"
-                                continue
-                            if not _hold_qualified(quota, flow):
-                                claimed[key] = "ineligible"
-                                continue
-                            if wrote:
-                                await wait(interval)
-                            wrote = True
-                            claimed[key] = await self._write_outcome(record, flow)
-                            if claimed[key] == "invalid_credential":
-                                self._panel_invalidate(record, team_id)
-                                raise ActivityError("invalid_credential")
-                        # 只有真的发过写请求才复查，纯读的运行不额外消耗请求。
-                        if any(item == "claimed" for item in claimed.values()):
-                            confirmed = await self._query(record, "quota", team_id)
-                            for kind, tier, flow in targets:
-                                key = "gift" if kind == "gift" else str(tier)
-                                if claimed[key] != "claimed":
-                                    continue
-                                if _hold_remain(confirmed, flow) == 0:
-                                    continue
-                                claimed[key] = "unconfirmed"
-                            quota = confirmed
+                        outcomes, quota, _ = await self._claim_reward_flows(
+                            record, quota, team_id,
+                            [flow for _, _, flow in targets], send_write,
+                            confirm_already=False,
+                        )
+                        claimed = {
+                            "gift" if kind == "gift" else str(tier): outcomes[flow]
+                            for kind, tier, flow in targets
+                        }
                         row["rewards"] = claimed
                         row["status"] = _rollup_reward_status(claimed)
                         self._used(record)
@@ -1499,6 +1540,18 @@ class ActivityService:
                         )
                 results.append(row)
             return results
+
+    def _panel_owner_lock(self, team_id: str, target_qq: str) -> asyncio.Lock:
+        team = self._team(team_id)
+        owner = next(
+            (
+                mate.get("uid")
+                for mate in (team.get("activity_members") or {}).values()
+                if mate.get("reminder_qq") == target_qq or mate.get("uid") == target_qq
+            ),
+            target_qq,
+        )
+        return self._lock(f"owner:{owner}")
 
     async def run_panel_tasks(
         self,
@@ -1523,7 +1576,7 @@ class ActivityService:
         if not tasks or any(task not in PANEL_TASK_IDS for task in tasks):
             raise ActivityError("invalid_task")
         wait = self._sleep if sleep is None else sleep
-        async with self._lock(team_id):
+        async with self._lock(team_id), self._panel_owner_lock(team_id, target_qq):
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 raise ActivityError("missing_team")
@@ -1694,7 +1747,7 @@ class ActivityService:
             existing = None
         return existing if existing and not existing.get("invalid") else None
 
-    async def _panel_prepare(self, record: dict, team_id: str) -> tuple[dict, dict]:
+    async def _panel_prepare(self, record: dict, team_id: str | None) -> tuple[dict, dict]:
         """Correct the role once, then read the shared quota table once."""
         owner = record["owner_qq"]
         business = await self._query(record, "team_info", team_id)
@@ -1709,11 +1762,12 @@ class ActivityService:
         if not updated or fresh is None:
             raise ActivityError("no_credential")
         quota = await self._query(fresh, "quota", team_id)
-        self._used(fresh)
+        if team_id is not None:
+            self._used(fresh)
         return fresh, quota
 
     async def _panel_daily(
-        self, record: dict, quota: dict, team_id: str, send_write
+        self, record: dict, quota: dict, team_id: str | None, send_write
     ) -> tuple[str, dict]:
         """daily_checkin keeps the command path's pre-check and post-check semantics."""
         flow = self.flow("daily_checkin")
@@ -1739,7 +1793,7 @@ class ActivityService:
         )
 
     async def _panel_share(
-        self, record: dict, quota: dict, team_id: str, flow_ids: list[int], send_write
+        self, record: dict, quota: dict, team_id: str | None, flow_ids: list[int], send_write
     ) -> tuple[str, dict]:
         """Share precondition, then the daily task gift.
 
@@ -1769,74 +1823,99 @@ class ActivityService:
         if outcome not in {"claimed", "already"}:
             return outcome, quota
         confirmed = await self._query(record, "quota", team_id)
-        if outcome == "claimed" and _hold_remain(confirmed, claim_flow) != 0:
+        if (outcome == "claimed" or team_id is None) and _hold_remain(confirmed, claim_flow) != 0:
             return "unconfirmed", confirmed
         return outcome, confirmed
+
+    async def _claim_reward_flows(
+        self,
+        record: dict,
+        quota: dict,
+        team_id: str | None,
+        flow_ids: list[int],
+        send_write,
+        *,
+        details: dict[int, str] | None = None,
+        confirm_already: bool = True,
+    ) -> tuple[dict[int, str], dict, list[int]]:
+        """Shared qualification, safe write classification and quota confirmation."""
+        outcomes = {} if details is None else details
+        sent = []
+        receipt_statuses = {"claimed", "already"} if team_id is None else {"claimed"}
+        for flow in flow_ids:
+            remaining = _hold_remain(quota, flow)
+            if remaining is None:
+                outcomes[flow] = "failed"
+            elif remaining == 0:
+                outcomes[flow] = "already"
+            elif not _hold_qualified(quota, flow):
+                outcomes[flow] = "ineligible"
+            else:
+                sent.append(flow)
+                outcomes[flow] = "failed"
+                try:
+                    outcomes[flow] = await send_write(record, flow)
+                    if outcomes[flow] == "invalid_credential":
+                        self._panel_invalidate(record, team_id)
+                        raise ActivityError("invalid_credential")
+                except (ActivityError, CredentialError):
+                    for previous in sent:
+                        if outcomes[previous] in receipt_statuses:
+                            outcomes[previous] = "unconfirmed"
+                    raise
+        confirmed_statuses = {"claimed", "already"} if confirm_already else {"claimed"}
+        if any(outcomes[flow] in confirmed_statuses for flow in sent):
+            awaiting_receipt = {
+                flow: outcomes[flow] for flow in sent if outcomes[flow] in receipt_statuses
+            }
+            # Until a readable receipt arrives, no successful write is confirmed.
+            for flow in awaiting_receipt:
+                outcomes[flow] = "unconfirmed"
+            quota = await self._query(record, "quota", team_id)
+            for flow, status in awaiting_receipt.items():
+                outcomes[flow] = _confirm_daily_status(
+                    status, done=_hold_remain(quota, flow) == 0
+                )
+        return outcomes, quota, sent
 
     async def _panel_rewards(
         self,
         record: dict,
         quota: dict,
-        team_id: str,
+        team_id: str | None,
         flow_ids: list[int],
         send_write,
+        *,
+        details: dict[int, str] | None = None,
     ) -> tuple[str, dict]:
-        """Reward tasks: skip already-claimed or explicitly disqualified flows.
-
-        An absent `remain` is unknown, not claimable, so it is never sent. A flow
-        whose `giftQualified` is explicitly false is reported as ineligible rather
-        than as already claimed.
-        """
-        claimed_flows, ineligible, sent = [], [], []
-        for flow in flow_ids:
-            remaining = _hold_remain(quota, flow)
-            if remaining is None:
-                continue
-            if remaining == 0:
-                claimed_flows.append(flow)
-            elif not _hold_qualified(quota, flow):
-                ineligible.append(flow)
-            else:
-                sent.append(flow)
+        """Keep panel rollups while sharing per-flow outcomes with automatic claims."""
+        outcomes, quota, sent = await self._claim_reward_flows(
+            record, quota, team_id, flow_ids, send_write, details=details
+        )
         if not sent:
-            if claimed_flows and not ineligible:
-                return "already", quota
-            if ineligible and not claimed_flows:
+            statuses = set(outcomes.values())
+            if "ineligible" in statuses:
                 return "ineligible", quota
-            return "ineligible" if ineligible else "failed", quota
-        outcomes: list[tuple[int, str]] = []
-        for flow in sent:
-            outcome = await send_write(record, flow)
-            if outcome == "invalid_credential":
-                self._panel_invalidate(record, team_id)
-                raise ActivityError("invalid_credential")
-            outcomes.append((flow, outcome))
-        statuses = [outcome for _, outcome in outcomes]
-        if not any(item in {"claimed", "already"} for item in statuses):
-            for kind in ("not_supercore", "no_role", "failed"):
-                if kind in statuses:
-                    return kind, quota
-            return statuses[0], quota
-        confirmed = await self._query(record, "quota", team_id)
-        claimed_now = [flow for flow, outcome in outcomes if outcome == "claimed"]
-        if claimed_now:
-            # Only flows whose write returned `claimed` must flip to remain=0;
-            # higher tiers returning `ineligible` do not downgrade a claimed tier.
-            if all(_hold_remain(confirmed, flow) == 0 for flow in claimed_now):
-                return "claimed", confirmed
-            return "unconfirmed", confirmed
-        if all(item == "already" for item in statuses):
-            return "already", confirmed
+            return "already" if "already" in statuses else "failed", quota
+        statuses = [outcomes[flow] for flow in sent]
+        # Higher tiers rejected as ineligible do not downgrade a confirmed tier.
+        if "unconfirmed" in statuses:
+            return "unconfirmed", quota
+        if "claimed" in statuses:
+            return "claimed", quota
+        if all(status == "already" for status in statuses):
+            return "already", quota
         for kind in ("not_supercore", "no_role", "failed"):
             if kind in statuses:
-                return kind, confirmed
-        return next(item for item in statuses if item != "already"), confirmed
-    def _panel_invalidate(self, record: dict, team_id: str) -> None:
+                return kind, quota
+        return next(status for status in statuses if status != "already"), quota
+
+    def _panel_invalidate(self, record: dict, team_id: str | None) -> None:
         try:
             invalidated = self.credentials.mark_invalid(
                 record["owner_qq"], expected_headers=record["headers"]
             )
-            if invalidated:
+            if invalidated and team_id is not None:
                 self.store.mark_credential_invalid(team_id, record["owner_qq"])
         except (CredentialError, OSError, TeamError):
             raise ActivityError("storage") from None

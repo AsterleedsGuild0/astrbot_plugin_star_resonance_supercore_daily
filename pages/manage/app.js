@@ -604,6 +604,23 @@ function defaultClaimTasks() {
   return selected.length ? selected : ["daily_checkin"];
 }
 
+// Personal owners share the picker state machine, but never use their game team
+// as a panel team ID or their activity UID as a notification QQ.
+function personalClaimTarget(member) {
+  const owner = String(member.owner_qq);
+  return { team: { team_id: `personal/${owner}`, owner_qq: owner }, member: { ...member, member_id: owner } };
+}
+
+function resolveClaimTarget(id, memberId) {
+  for (const binding of state.overview?.bindings || []) {
+    const personal = (binding.personal_members || []).find((row) =>
+      String(row.owner_qq) === memberId && id === `personal/${row.owner_qq}`);
+    if (personal) return personalClaimTarget(personal);
+  }
+  const team = state.overview?.teams?.find((item) => item.team_id === id);
+  return { team, member: team?.members?.find((item) => item.member_id === memberId) };
+}
+
 function claimSelection(member, team) {
   const key = `${team.team_id}:${member.member_id}`;
   const stored = state.claimTasks.get(key);
@@ -620,16 +637,15 @@ function claimProgressFor(team, member) {
 }
 
 /** 代领请求进行中时轮询逐项进度；返回停止函数，调用方在结束时清理。 */
-function pollClaimProgress(teamId, memberId, key) {
+function pollClaimProgress(teamId, memberId, key, owner = null) {
   let stopped = false;
   let timer = null;
   const tick = async () => {
     if (stopped) return;
     try {
-      const data = await bridge.apiGet("panel/claim-progress", {
-        team_id: teamId,
-        member_id: memberId,
-      });
+      const data = await bridge.apiGet("panel/claim-progress", owner
+        ? { owner_qq: owner }
+        : { team_id: teamId, member_id: memberId });
       const progress = state.claimProgress.get(key);
       if (stopped || !progress) return;
       if (data?.running) {
@@ -687,7 +703,7 @@ function claimTaskPicker(member, team) {
     : "请选择任务";
   const menuId = `claim-menu-${esc(team.team_id)}-${esc(member.member_id)}`;
   return `<div class="claim-picker${open ? " is-open" : ""}">
-    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? SPINNER : ""}${active ? "执行中…" : "签到"} <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
+    <button class="btn btn-quiet btn-small claim-trigger" type="button" data-action="toggle-claim-menu" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="${menuId}" ${busy ? 'disabled aria-busy="true"' : ""}>${active ? SPINNER : ""}${active ? "执行中…" : team.owner_qq ? "代领" : "签到"} <span class="claim-summary">${esc(summary)}</span><span class="select-chevron" aria-hidden="true"></span></button>
     ${open ? `<div class="claim-menu" id="${menuId}" role="listbox" aria-multiselectable="true" aria-label="签到任务（按勾选顺序执行）"><ul class="claim-options" role="presentation">${items}</ul>
       <div class="claim-actions"><small>按勾选顺序执行，任务间隔 1 秒</small><button class="btn btn-primary btn-small" type="button" data-action="member-claim" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" ${busy || !selected.length ? "disabled" : ""}>${busy ? SPINNER : ""}${busy ? "执行中…" : "执行"}</button></div></div>` : ""}
   </div>`;
@@ -768,6 +784,38 @@ function memberRow(member, team) {
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
   </li>`;
+}
+
+function personalMemberRow(member) {
+  const name = member.label || "群成员";
+  const target = personalClaimTarget(member);
+  const entry = member.today_claim;
+  const taskLabels = new Map(claimTasks().map((task) => [task.id, task.label]));
+  const details = (entry?.tasks || []).map((row) =>
+    `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`);
+  for (const [reward, status] of Object.entries(entry?.rewards || {})) {
+    details.push(`<li>${esc(reward === "gift" ? "成行礼" : `${reward} 分档位`)}：${esc(claimStatusText({ today_claim: { status } }))}</li>`);
+  }
+  return `<li class="member activity-member personal-member">
+    <div class="activity-identity"><span class="identity-avatars">${avatar(member.avatar || qqAvatar(member.notify_qq), name, "identity-front")}</span>
+      <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">游戏小队：${esc(member.team_name || member.team_id || "尚未加入小队")}</span></span></div>
+    <dl class="personal-facts"><div><dt>今日领取</dt><dd class="${claimStatusClass(member)}">${esc(claimStatusText(member))}${entry?.at ? `<span class="activity-nickname">${esc(credentialTime(entry.at))}（北京时间）</span>` : ""}</dd></div>
+      <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
+      <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div></dl>
+    ${details.length ? `<ul class="personal-results" aria-label="今日领取明细">${details.join("")}</ul>` : ""}
+    <div class="member-facts">${member.has_usable_credential
+      ? claimTaskPicker(target.member, target.team)
+      : '<span>无可用凭证，请重新登录</span><button class="btn btn-quiet btn-small" type="button" disabled>代领</button>'}</div>
+  </li>`;
+}
+
+function renderPersonalMembers(members) {
+  if (!members?.length) return "";
+  return `<section class="personal-section server-team" aria-label="个人领取">
+    <div class="personal-heading"><h3>个人领取 <span class="num">${members.length}</span></h3><button class="btn btn-quiet btn-small" type="button" data-goto="notifications">通知设置</button></div>
+    <p class="personal-note">失败提醒与提醒时段可在「通知」页签修改。</p>
+    <ul class="members personal-members">${members.map(personalMemberRow).join("")}</ul>
+  </section>`;
 }
 
 function teamActions(team) {
@@ -862,13 +910,14 @@ function groupHeading(platformId, groupId, name, stats, extra) {
 }
 
 /** 群统计：小队数量与今日签到进度，让折叠状态也保留关键信息。 */
-function groupStats(teams) {
+function groupStats(teams, personalMembers = []) {
   const total = teams.reduce((sum, team) => sum + team.member_count, 0);
   const signed = teams.reduce((sum, team) => sum + team.done_today, 0);
   const allDone = total > 0 && signed >= total;
   return `<p class="group-stats">
     <span class="group-stat"><span class="num">${teams.length}</span> 支小队</span>
-    <span class="group-stat${allDone ? " is-done" : ""}">今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签</span>
+    ${teams.length || !personalMembers.length ? `<span class="group-stat${allDone ? " is-done" : ""}">${personalMembers.length ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签</span>` : ""}
+    ${personalMembers.length ? `<span class="group-stat"><span class="num">${personalMembers.length}</span> 人按个人领取</span>` : ""}
   </p>`;
 }
 /* 折叠：群卡片与小队卡片各自独立收起，状态只在本次会话内保留。 */
@@ -902,6 +951,7 @@ function groupSections() {
     platform_id: binding.platform_id,
     group_id: binding.group_id,
     name: binding.group_name,
+    personal_members: binding.personal_members || [],
     teams: teams.filter((team) => team.platform_id === binding.platform_id && team.group_id === binding.group_id),
   }));
   const orphans = teams.filter((team) => !team.bound);
@@ -917,7 +967,7 @@ function groupSections() {
 function syncCollapse() {
   if (!state.overview) return;
   const sections = groupSections();
-  const anchorIndex = sections.findIndex((section) => section.teams.length);
+  const anchorIndex = sections.findIndex((section) => section.teams.length || section.personal_members?.length);
   const anchorGroup = anchorIndex >= 0 ? sections[anchorIndex].key : null;
   const anchorTeam = anchorIndex >= 0 ? sections[anchorIndex].teams[0]?.team_id : null;
   const first = !state.collapseSeeded;
@@ -982,20 +1032,20 @@ function renderTeams() {
       <div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${section.teams.map(renderTeam).join("")}</div>
     </section>`;
     }
-    const body = section.teams.length
-      ? section.teams.map(renderTeam).join("")
-      : `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
-    return `<section class="group${collapsed ? " is-collapsed" : ""}">${groupHeading(section.platform_id, section.group_id, section.name, groupStats(section.teams), extra)}<div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${body}</div></section>`;
+    const body = section.teams.map(renderTeam).join("") + renderPersonalMembers(section.personal_members)
+      || `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
+    return `<section class="group${collapsed ? " is-collapsed" : ""}">${groupHeading(section.platform_id, section.group_id, section.name, groupStats(section.teams, section.personal_members), extra)}<div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${body}</div></section>`;
   });
   const groupCount = groups.length;
   const teamCount = teams.filter((team) => team.bound).length;
+  const personalCount = groups.reduce((count, section) => count + (section.personal_members?.length || 0), 0);
   const allTeams = groups.flatMap((section) => section.teams);
   const allExpanded = !groups.some((section) => state.collapsed.groups.has(section.key))
     && !allTeams.some((team) => state.collapsed.teams.has(team.team_id));
   const allCollapsed = groups.every((section) => state.collapsed.groups.has(section.key))
     && allTeams.every((team) => state.collapsed.teams.has(team.team_id));
   container.innerHTML = `<div class="teams-bar">
-    <p class="summary">今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队</p>
+    <p class="summary">${personalCount ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队${personalCount ? ` · <span class="num">${personalCount}</span> 人按个人领取` : ""}</p>
     <div class="collapse-actions" role="group" aria-label="群与小队折叠">
       <button class="btn btn-quiet btn-small" type="button" data-action="expand-all"${allExpanded ? " disabled" : ""}>一键展开全部</button>
       <button class="btn btn-quiet btn-small" type="button" data-action="collapse-all"${allCollapsed ? " disabled" : ""}>一键折叠全部</button>
@@ -3002,9 +3052,8 @@ document.addEventListener("click", async (event) => {
     }
   } else if (action === "toggle-claim-task") {
     const { team: id, member: memberId, task } = target.dataset;
-    const team = state.overview?.teams?.find((item) => item.team_id === id);
-    const member = team?.members?.find((item) => item.member_id === memberId);
-    if (!id || !memberId || !task || !member || state.claiming.has(id) || team?.claiming) return;
+    const { team, member } = resolveClaimTarget(id, memberId);
+    if (!id || !memberId || !task || !member || (team.owner_qq && !member.has_usable_credential) || state.claiming.has(id) || team?.claiming) return;
     const key = `${id}:${memberId}`;
     const selected = claimSelection(member, team);
     // Selection order is execution order: unchecking keeps the rest, re-checking appends.
@@ -3020,9 +3069,8 @@ document.addEventListener("click", async (event) => {
   } else if (action === "member-claim") {
     const id = target.dataset.team;
     const memberId = target.dataset.member;
-    const team = state.overview?.teams?.find((item) => item.team_id === id);
-    const member = team?.members?.find((item) => item.member_id === memberId);
-    if (!id || !memberId || !member || state.claiming.has(id) || team?.claiming) return;
+    const { team, member } = resolveClaimTarget(id, memberId);
+    if (!id || !memberId || !member || (team.owner_qq && !member.has_usable_credential) || state.claiming.has(id) || team?.claiming) return;
     const tasks = claimSelection(member, team);
     if (!tasks.length) return;
     const key = `${id}:${memberId}`;
@@ -3032,9 +3080,11 @@ document.addEventListener("click", async (event) => {
     state.claimProgress.set(key, { current: tasks[0], done: new Map(), finished: false });
     renderTeams();
     alignOpenClaimMenu();
-    const stopPolling = pollClaimProgress(id, memberId, key);
+    const stopPolling = pollClaimProgress(id, memberId, key, team.owner_qq);
     try {
-      const res = await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId, tasks });
+      const res = team.owner_qq
+        ? await bridge.apiPost(`panel/personal/${encodeURIComponent(team.owner_qq)}/claim`, { tasks })
+        : await bridge.apiPost(`panel/teams/${encodeURIComponent(id)}/claim`, { member_id: memberId, tasks });
       const rows = Array.isArray(res?.results) ? res.results : [];
       const progress = state.claimProgress.get(key);
       if (progress) {

@@ -449,8 +449,8 @@ def test_auto_team_rewards_claims_all_reached_tiers_once_per_slot(tmp_path, monk
     asyncio.run(scenario())
 
 
-def test_auto_team_rewards_skips_unbound_groups_and_personal_owners(tmp_path, monkeypatch):
-    """解绑群的小队与按个人路径领取的所有者都不触发小队奖励或消费签到。"""
+def test_unbound_team_owner_switches_to_personal_rewards_in_bound_origin(tmp_path, monkeypatch):
+    """解绑后凭证转入个人路径，奖励按自己的游戏小队积分领取。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
 
     async def scenario():
@@ -476,10 +476,17 @@ def test_auto_team_rewards_skips_unbound_groups_and_personal_owners(tmp_path, mo
         calls = len(http.calls)
         await plugin._run_claims()
         await plugin._run_paid_checkin()
-        # 个人路径只领每日签到积分 522114，绝不碰小队奖励或消费签到 522115。
+        # 独立成员领取相同奖励，但不再写入已解绑小队的领取时刻。
         new_flows = [flow for flow, _ in http.calls[calls:]]
         assert 522114 in new_flows
-        assert not {522113, 522115, 522116, 522117, 522118, 522119, 522120} & set(new_flows)
+        assert {522115, 522113, 522116} <= set(new_flows)
+        assert not {522117, 522118, 522119, 522120} & set(new_flows)
+        entry = plugin.store.owner_claim(OWNER, "09:50")
+        assert {row["task"] for row in entry["tasks"]} == {
+            "daily_checkin", "paid_checkin", "team_gift", "team_point_tiers"
+        }
+        assert entry["rewards"]["gift"] == "claimed"
+        assert context.sent == []
         assert "reward_slots" not in plugin.store.day_record(team["team_id"])
 
     asyncio.run(scenario())

@@ -114,7 +114,7 @@
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
-                <p class="section-note">在每个领取时刻自动尝试领取每日签到积分（已登记小队同时尝试消费签到积分与小队奖励；未登记小队的凭证所有者按个人路径只领每日签到积分）。</p>
+                <p class="section-note">每个领取时刻为小队成员和独立成员尝试每日签到、消费签到、8 日起的成行礼及本人小队已达成档位。关闭「自动领取范围」时，个人路径只领每日签到。</p>
                 <div class="field-row claim-source">
                   <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
                     <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
@@ -258,7 +258,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到积分、消费签到积分、小队成行礼、已达成的积分档位礼包，与超核专属的每日登录礼、累登礼、每日消费礼、累充礼；管理员也可在面板代为完成每日分享后领取每日分享礼。所属游戏小队未在已绑定群登记时，按个人路径仅自动领取每日签到积分。展示扫码或备用录入的元数据：所有者为扫码账号，同时显示关联的群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到、消费签到、成行礼和已达成档位。独立成员与小队成员使用相同资格规则；独立成员的超核专属奖励只在面板手动勾选执行。所有者为扫码账号，同时显示关联群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

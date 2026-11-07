@@ -177,7 +177,8 @@ def setup(tmp_path, *, bindings: list | None = None):
         if bindings is not None
         else [{"platform_id": "aiocqhttp", "group_id": GROUP}]
     )
-    plugin.store.update_settings({"bindings": rows})
+    # #14 fixtures isolate routing/daily failures; #42 covers the expanded scope.
+    plugin.store.update_settings({"bindings": rows, "auto_team_rewards": False})
     return module, plugin, context
 
 
