@@ -156,18 +156,18 @@ _MESSAGES = {
     "authorization": "登录授权校验失败，请重新登录。",
     "exchange": "活动凭证兑换失败，请重新登录。",
     "activity": "活动凭证无效或业务校验失败，请重新提交。",
-    "identity": "扫码登录的账号不在活动小队内",
+    "identity": "无法确认扫码账号的身份，请重新扫码。",
 }
 _REASONS = {
     "expired": "二维码已过期，可回复「刷新二维码」重新生成，或重新发送「超核 登录」。",
     "fallback": "登录暂时不可用，请重试或改用管理面板录入凭证。",
     "storage": "凭证存储不可用，请联系管理员检查加密文件与密钥。",
     "headers": "请提供完整且有效的四项活动请求头。",
-    "no_team": "扫码登录的账号不在活动小队内",
-    "missing_self": "扫码登录的账号不在活动小队内",
-    "multiple_self": "扫码登录的账号不在活动小队内",
-    "malformed_identity": "扫码登录的账号不在活动小队内",
-    "mismatch": "扫码登录的账号不在活动小队内",
+    "no_team": "这个账号还没有加入活动小队。",
+    "missing_self": "无法确认扫码账号的身份，请重新扫码。",
+    "multiple_self": "小队中存在多条本人记录，无法确认扫码账号的身份，请重新扫码。",
+    "malformed_identity": "小队身份信息格式异常，无法确认扫码账号的身份，请重新扫码。",
+    "mismatch": "扫码账号与活动小队中的本人身份不一致，请重新扫码。",
     "missing_role": "小队中未返回本人角色，请先进入游戏创建角色后再登录。",
     "invalid_credential": "活动凭证已失效，请重新登录。",
 }
@@ -876,7 +876,7 @@ def _verify_payload(
         verified = True
     elif _wx_uid(uid) and headers["T-ACCOUNT-TYPE"] == "wx":
         if scanned_qq is not None:
-            if uid != scanned_qq or (owner_qq and uid != owner_qq):
+            if not _wx_uid(scanned_qq) or (owner_qq and uid != owner_qq):
                 raise CredentialError("identity", "mismatch")
             verified = True
         elif owner_qq and not _qq(owner_qq) and uid != owner_qq:

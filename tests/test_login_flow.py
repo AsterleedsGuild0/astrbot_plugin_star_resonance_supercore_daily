@@ -778,13 +778,18 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
 
         return asyncio.run(_exec())
 
-    # 1) 扫码账号无活动小队或无唯一本人项 -> 丢弃并回复“扫码登录的账号不在活动小队内”
+    # 1) 扫码账号无活动小队或无唯一本人项 -> 丢弃并分别回复不同的固定提示
+    seen_replies = {}
     for reason in ("no_team", "missing_self", "multiple_self"):
         ev = run_scan_with_metadata(
             OWNER, module.CredentialError("identity", reason)
         )
         assert not plugin.credentials.rows()
-        assert "扫码登录的账号不在活动小队内" in ev.sent[-1].payload[1]
+        seen_replies[reason] = ev.sent[-1].payload[1]
+    assert len(set(seen_replies.values())) == 3
+    assert "这个账号还没有加入活动小队" in seen_replies["no_team"]
+    assert "无法确认扫码账号的身份" in seen_replies["missing_self"]
+    assert "多条本人记录" in seen_replies["multiple_self"]
 
     # 2) 未登记队伍时小号扫码 -> 接受并记录 initiator_qq，随后发起人可用其建队并完成对应
     ev = run_scan_with_metadata(
@@ -1076,3 +1081,284 @@ def test_disable_group_cancels_active_group_login_session(tmp_path, monkeypatch)
         assert qr_instances[0].closed is True
 
     asyncio.run(scenario())
+
+
+def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_auth_openid(
+    tmp_path, monkeypatch
+):
+    """#44：522109 第 5 项 self=1 的活动 uid 与授权 T-OPENID 不同时，微信扫码成功保存凭证并对应到发起人 QQ。"""
+    import copy
+    import json
+    from core import qr_login as qr
+
+    module, plugin, _, bot = setup(tmp_path)
+    wx_member_qq = "990000055"
+    wx_auth_openid = "oWebAuthOpenid00000000000005"
+    wx_activity_uid = "oActH5Uid0000000000000000005"
+    bot.members = [
+        {"user_id": "42", "card": "虚构机器人"},
+        {"user_id": OWNER, "card": "虚构队长"},
+        {"user_id": wx_member_qq, "card": "微信队员小五"},
+    ]
+
+    base_mates = [
+        {
+            "Member_id": "11",
+            "uid": OWNER,
+            "name": "队长甲",
+            "avatar": "https://example.invalid/1.jpg",
+            "leader": 1,
+            "self": 0,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317801",
+            "gameOpenid": "FAKE_GAME_OPEN_ID_1",
+            "gameGopenid": "1112123139",
+            "areaId": 1001,
+            "platId": 1,
+            "created_at": "2026-11-01T10:00:00+08:00",
+        },
+        {
+            "Member_id": "22",
+            "uid": "990000022",
+            "name": "队员乙",
+            "avatar": "https://example.invalid/2.jpg",
+            "leader": 0,
+            "self": 0,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317802",
+            "gameOpenid": "FAKE_GAME_OPEN_ID_2",
+            "gameGopenid": "1112123139",
+            "areaId": 1001,
+            "platId": 1,
+            "created_at": "2026-11-01T10:01:00+08:00",
+        },
+        {
+            "Member_id": "33",
+            "uid": "990000033",
+            "name": "队员丙",
+            "avatar": "https://example.invalid/3.jpg",
+            "leader": 0,
+            "self": 0,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317803",
+            "gameOpenid": "FAKE_GAME_OPEN_ID_3",
+            "gameGopenid": "1112123139",
+            "areaId": 1001,
+            "platId": 1,
+            "created_at": "2026-11-01T10:02:00+08:00",
+        },
+        {
+            "Member_id": "44",
+            "uid": "990000044",
+            "name": "队员丁",
+            "avatar": "https://example.invalid/4.jpg",
+            "leader": 0,
+            "self": 0,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317804",
+            "gameOpenid": "FAKE_GAME_OPEN_ID_4",
+            "gameGopenid": "1112123139",
+            "areaId": 1001,
+            "platId": 1,
+            "created_at": "2026-11-01T10:03:00+08:00",
+        },
+        {
+            "Member_id": "55",
+            "uid": wx_activity_uid,
+            "name": "微信队员小五",
+            "avatar": "https://example.invalid/5.jpg",
+            "leader": 0,
+            "self": 1,
+            "partitionName": "RmljdGlvbmFsQXJlYQ==",
+            "partitionId": 1001,
+            "roleName": "RmljdGlvbmFsUm9sZQ==",
+            "roleId": "317805",
+            "gameOpenid": "FAKE_GAME_OPEN_ID_5",
+            "gameGopenid": "wx5f5e2ad064dcdefc",
+            "areaId": 1001,
+            "platId": 1,
+            "created_at": "2026-11-01T10:04:00+08:00",
+        },
+    ]
+
+    # 先登记一支包含这 5 名队员的服务器小队（第 5 名微信队员尚未对应群内 QQ）
+    created = plugin.store.create_team(
+        umo="aiocqhttp:GroupMessage:123456",
+        platform_id="aiocqhttp",
+        group_id="123456",
+        registrant=OWNER,
+        name="虚构五人小队",
+        activity={
+            "server_team_id": "880055",
+            "activity_members": {
+                m["Member_id"]: {
+                    "member_id": m["Member_id"],
+                    "uid": m["uid"],
+                    "name": m["name"],
+                    "avatar": m["avatar"],
+                    "leader": m["leader"] == 1,
+                    "created_at": m["created_at"],
+                    "reminder_qq": None,
+                    "mapping_source": None,
+                    "points": 10,
+                }
+                for m in base_mates
+            },
+            "activity_order": [m["Member_id"] for m in base_mates],
+            "formed_on": "2026-11-01",
+            "server_points": 50,
+            "synced_at": "2026-11-08T10:00:00+08:00",
+        },
+        group_members=bot.members,
+    )
+
+    current_team_data = {
+        "exist": 1,
+        "team_id": "880055",
+        "team_name": "虚构五人小队",
+        "team_mates": copy.deepcopy(base_mates),
+    }
+
+    class WxHTTPResp:
+        def __init__(self, body, status=200):
+            self._raw = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.status = status
+            self.headers = {}
+            self.content = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def iter_chunked(self, _):
+            yield self._raw
+
+        async def json(self, **kwargs):
+            return json.loads(self._raw.decode("utf-8"))
+
+    class WxHTTPSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def request(self, method, url, **kwargs):
+            if url == qr.WX_QRCONNECT:
+                return WxHTTPResp('<img src="/connect/qrcode/wxUuidIssue44Test" />')
+            if url.startswith(qr.WX_QRCODE_PREFIX):
+                return WxHTTPResp(b"\xff\xd8\xff\xe0FAKE_JPEG")
+            if url == qr.WX_POLL:
+                return WxHTTPResp("window.wx_errcode=405;window.wx_code='FAKE_WX_CODE_44';")
+            if url == qr.WX_CODE_EXCHANGE:
+                inner = json.dumps({
+                    "access_token": "FAKE_WX_ACCESS_TOKEN_44",
+                    "refresh_token": "FAKE_WX_REFRESH_TOKEN_44",
+                    "openid": wx_auth_openid,
+                    "expires_in": 7200,
+                })
+                return WxHTTPResp(json.dumps({"iRet": 0, "sMsg": inner}))
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def post(self, url, **kwargs):
+            flow_id = int(kwargs["json"]["flow_id"])
+            if flow_id == 522109:
+                return WxHTTPResp(
+                    json.dumps({
+                        "ret": 0,
+                        "data": json.dumps({"ret": 0, "status": 0, "data": current_team_data}),
+                    })
+                )
+            if flow_id == 522121:
+                return WxHTTPResp(
+                    json.dumps({
+                        "ret": 0,
+                        "data": json.dumps({
+                            "ret": 0,
+                            "status": 0,
+                            "points": "10,10,10,10,10",
+                            "totalPoint": 50,
+                        }),
+                    })
+                )
+            raise AssertionError(f"Unexpected flow_id: {flow_id}")
+
+        async def close(self):
+            pass
+
+    async def fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(qr.aiohttp, "ClientSession", WxHTTPSession)
+    monkeypatch.setattr(qr.asyncio, "sleep", fast_sleep)
+    plugin.activity.client = WxHTTPSession()
+
+    def run_wx_login():
+        async def _exec():
+            await collect(plugin.cmd_login(private("超核 登录 微信", owner=wx_member_qq)))
+            ev = private("同意", owner=wx_member_qq)
+            await collect(plugin.credential_message(ev))
+            await plugin._login_sessions[wx_member_qq]["task"]
+            return ev
+
+        return asyncio.run(_exec())
+
+    # 验收 2：exist=0、没有 self=1、多个 self=1 时分别给出不同的固定提示，不保存凭证且不回显 openid
+    failure_replies = {}
+    for case in ("no_team", "missing_self", "multiple_self"):
+        current_team_data = {
+            "exist": 0 if case == "no_team" else 1,
+            "team_id": "880055",
+            "team_name": "虚构五人小队",
+            "team_mates": copy.deepcopy(base_mates),
+        }
+        if case == "missing_self":
+            current_team_data["team_mates"][4]["self"] = 0
+        elif case == "multiple_self":
+            current_team_data["team_mates"][0]["self"] = 1
+        ev_fail = run_wx_login()
+        assert not plugin.credentials.rows()
+        reply = ev_fail.sent[-1].payload[1]
+        assert wx_auth_openid not in reply
+        assert wx_activity_uid not in reply
+        failure_replies[case] = reply
+    assert len(set(failure_replies.values())) == 3
+
+    # 验收 1：真实响应形状（第 5 项 self=1，uid 与 T-OPENID 不同）完成微信登录并对应到发起人 QQ
+    current_team_data = {
+        "exist": 1,
+        "team_id": "880055",
+        "team_name": "虚构五人小队",
+        "team_mates": copy.deepcopy(base_mates),
+    }
+    ev_ok = run_wx_login()
+    assert "微信凭证已加密保存" in ev_ok.sent[-1].payload[1]
+    assert "已将游戏账号 微信队员小五 对应到你" in ev_ok.sent[-1].payload[1]
+
+    saved = plugin.credentials.get(wx_activity_uid)
+    assert saved is not None
+    assert saved["owner_qq"] == wx_activity_uid
+    assert saved["initiator_qq"] == wx_member_qq
+    assert saved["headers"]["T-OPENID"] == wx_auth_openid
+    assert saved["verified"] is True
+
+    updated_team = plugin.store.get_team(created["team_id"])
+    assert updated_team["activity_members"]["55"]["uid"] == wx_activity_uid
+    assert updated_team["activity_members"]["55"]["reminder_qq"] == wx_member_qq
+    assert wx_member_qq in updated_team["members"]
+
+    module.request.username = "admin"
+    panel_res = asyncio.run(plugin.panel_credentials())
+    assert panel_res[0] == "json"
+    cred_rows = panel_res[1]["credentials"]
+    assert len(cred_rows) == 1
+    assert cred_rows[0]["owner_qq"] == wx_activity_uid
+    assert cred_rows[0]["initiator_qq"] == wx_member_qq
+    assert cred_rows[0]["claim_mode"] == "team"

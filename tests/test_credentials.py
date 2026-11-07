@@ -523,7 +523,17 @@ def test_fixed_error_messages():
     assert CredentialError(TOKEN, reason=TOKEN).reason is None
     assert "过期" in str(CredentialError("scan", reason="expired"))
     assert "管理面板" in str(CredentialError("scan", reason="fallback"))
-
+    identity_reasons = (
+        "no_team",
+        "missing_self",
+        "multiple_self",
+        "malformed_identity",
+        "mismatch",
+    )
+    messages = {r: str(CredentialError("identity", reason=r)) for r in identity_reasons}
+    assert len(set(messages.values())) == len(identity_reasons)
+    assert "这个账号还没有加入活动小队" in messages["no_team"]
+    assert "无法确认扫码账号的身份，请重新扫码" in messages["missing_self"]
 
 @pytest.mark.parametrize(
     "field,value",
@@ -750,20 +760,49 @@ def test_personal_flow_without_role_fails_before_http():
 def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
     from core.credentials import refresh_wechat_token
 
-    wx_uid = "wxSyntheticOpenid00000000001"
+    wx_auth_openid = "oWebAuthOpenid00000000000005"
+    wx_activity_uid = "oActH5Uid0000000000000000005"
     wx_headers = {
-        "T-OPENID": wx_uid,
+        "T-OPENID": wx_auth_openid,
         "T-APPID": "wxfa0c35392d06b82f",
         "T-ACCESS-TOKEN": "FAKE_WX_ACCESS_TOKEN_1",
         "T-ACCOUNT-TYPE": "wx",
     }
-    res, _ = verify(team_payload(uid=wx_uid), headers=wx_headers, owner=None, scanned=wx_uid)
+    five_mates_payload = {
+        "ret": 0,
+        "data": {
+            "ret": 0,
+            "status": 0,
+            "data": {
+                "exist": 1,
+                "team_id": 123,
+                "team_name": "虚构测试队",
+                "team_mates": [
+                    {"self": 0, "uid": "100001", "Member_id": "1"},
+                    {"self": 0, "uid": "100002", "Member_id": "2"},
+                    {"self": 0, "uid": "100003", "Member_id": "3"},
+                    {"self": 0, "uid": "100004", "Member_id": "4"},
+                    {
+                        "self": 1,
+                        "uid": wx_activity_uid,
+                        "Member_id": "5",
+                        **member(name="微信五号队员"),
+                    },
+                ],
+            },
+        },
+    }
+    res, _ = verify(
+        five_mates_payload, headers=wx_headers, owner=None, scanned=wx_auth_openid
+    )
     assert res["verified"] is True
-    assert res["owner_qq"] == wx_uid
+    assert res["owner_qq"] == wx_activity_uid
+    assert res["self_member_id"] == "5"
+    assert res["self_name"] == "微信五号队员"
 
     store = CredentialStore(tmp_path)
     store.save(
-        wx_uid,
+        wx_activity_uid,
         wx_headers,
         verified=True,
         consent_at=CONSENT_AT,
@@ -771,12 +810,13 @@ def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
         team_id=123,
         team_name="虚构测试队",
         role=ROLE,
-        nickname="微信昵称",
+        nickname="微信五号队员",
         avatar="https://example.invalid/wx.jpg",
         refresh_token="FAKE_WX_REFRESH_TOKEN_1",
     )
-    assert store.usable(wx_uid)["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_1"
-    assert store.usable_for_initiator(OWNER)["owner_qq"] == wx_uid
+    assert store.usable(wx_activity_uid)["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_1"
+    assert store.usable(wx_activity_uid)["headers"]["T-OPENID"] == wx_auth_openid
+    assert store.usable_for_initiator(OWNER)["owner_qq"] == wx_activity_uid
     assert "refresh_token" not in store.rows()[0]
 
     class RefreshClient:
@@ -788,10 +828,11 @@ def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
             self.calls.append((url, kwargs))
             return Response(self.payload)
 
+    # 续期返回授权 openid（T-OPENID）时通过
     r_client = RefreshClient({
         "access_token": "FAKE_WX_ACCESS_TOKEN_2",
         "refresh_token": "FAKE_WX_REFRESH_TOKEN_2",
-        "openid": wx_uid,
+        "openid": wx_auth_openid,
         "expires_in": 7200,
     })
     new_at, new_rt = asyncio.run(
@@ -799,18 +840,35 @@ def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
     )
     assert new_at == "FAKE_WX_ACCESS_TOKEN_2"
     assert new_rt == "FAKE_WX_REFRESH_TOKEN_2"
+
+    # 续期如果返回活动 uid（而非授权 openid T-OPENID）或其他 openid，必须拒绝
+    for wrong_openid in (wx_activity_uid, "oOtherWxOpenid00000000000009"):
+        bad_client = RefreshClient({
+            "access_token": "FAKE_WX_ACCESS_TOKEN_3",
+            "refresh_token": "FAKE_WX_REFRESH_TOKEN_3",
+            "openid": wrong_openid,
+            "expires_in": 7200,
+        })
+        with pytest.raises(CredentialError) as exc_info:
+            asyncio.run(
+                refresh_wechat_token(
+                    wx_headers, "FAKE_WX_REFRESH_TOKEN_1", client=bad_client
+                )
+            )
+        assert exc_info.value.reason == "invalid_credential"
+
     assert store.update_tokens(
-        wx_uid,
+        wx_activity_uid,
         expected_headers=wx_headers,
         access_token=new_at,
         refresh_token=new_rt,
     )
-    updated = store.usable(wx_uid)
+    updated = store.usable(wx_activity_uid)
     assert updated["headers"]["T-ACCESS-TOKEN"] == "FAKE_WX_ACCESS_TOKEN_2"
+    assert updated["headers"]["T-OPENID"] == wx_auth_openid
     assert updated["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_2"
     assert store.delete(OWNER) is True
-    assert store.usable(wx_uid) is None
-
+    assert store.usable(wx_activity_uid) is None
 
 def test_v0142_encrypted_credentials_upgrade_compatibility(tmp_path):
     """v0.14.2 加密的 credentials.enc（无 refresh_token 字段）在升级后照常加载与使用。"""

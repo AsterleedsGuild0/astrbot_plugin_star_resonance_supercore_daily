@@ -1298,7 +1298,7 @@ class WeChatQRLogin:
                 scope=scope,
             )
             metadata["refresh_token"] = refresh_token
-            if owner_qq is None or metadata.get("owner_qq") == owner_qq:
+            if owner_qq is not None and metadata.get("owner_qq") == owner_qq:
                 metadata.pop("owner_qq", None)
             return headers, metadata
         except (ValueError, KeyError, TypeError, UnicodeError):

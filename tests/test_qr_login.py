@@ -988,7 +988,8 @@ def test_poll_wait_limit_cleans_up(monkeypatch):
 
 
 def test_wechat_qr_login_start_poll_exchange_and_verify(monkeypatch):
-    wx_openid = "wxSyntheticOpenid00000000001"
+    wx_openid = "oWebAuthOpenid00000000000005"
+    wx_activity_uid = "oActH5Uid0000000000000000005"
     wx_uuid = "041FakeWxUuid123"
     jpeg_bytes = b"\xff\xd8\xff\xe0FAKE_JPEG_QR"
     calls = []
@@ -1026,20 +1027,27 @@ def test_wechat_qr_login_start_poll_exchange_and_verify(monkeypatch):
                 "exist": 1,
                 "team_id": "990000001",
                 "team_name": "Fake team",
-                "team_mates": [{
-                    "self": 1,
-                    "uid": wx_openid,
-                    "partitionName": "RmljdGlvbmFsQXJlYQ==",
-                    "partitionId": 1001,
-                    "roleName": "RmljdGlvbmFsUm9sZQ==",
-                    "roleId": "317823",
-                    "gameOpenid": "FAKE_GAME_OPEN_ID",
-                    "gameGopenid": "wx5f5e2ad064dcdefc",
-                    "areaId": 1001,
-                    "platId": 1,
-                    "name": "虚构微信队员",
-                    "avatar": "https://example.invalid/wx.jpg",
-                }],
+                "team_mates": [
+                    {"self": 0, "uid": "100001", "Member_id": "1"},
+                    {"self": 0, "uid": "100002", "Member_id": "2"},
+                    {"self": 0, "uid": "100003", "Member_id": "3"},
+                    {"self": 0, "uid": "100004", "Member_id": "4"},
+                    {
+                        "self": 1,
+                        "uid": wx_activity_uid,
+                        "Member_id": "5",
+                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                        "partitionId": 1001,
+                        "roleName": "RmljdGlvbmFsUm9sZQ==",
+                        "roleId": "317823",
+                        "gameOpenid": "FAKE_GAME_OPEN_ID",
+                        "gameGopenid": "wx5f5e2ad064dcdefc",
+                        "areaId": 1001,
+                        "platId": 1,
+                        "name": "虚构微信队员",
+                        "avatar": "https://example.invalid/wx.jpg",
+                    },
+                ],
             }
             return Response(json.dumps({"ret": 0, "data": json.dumps({"ret": 0, "status": 0, "data": team})}))
 
@@ -1064,7 +1072,7 @@ def test_wechat_qr_login_start_poll_exchange_and_verify(monkeypatch):
                 "T-ACCOUNT-TYPE": "wx",
             }
             assert meta["verified"] is True
-            assert meta["owner_qq"] == wx_openid
+            assert meta["owner_qq"] == wx_activity_uid
+            assert meta["self_member_id"] == "5"
             assert meta["refresh_token"] == "FAKE_WX_REFRESH_TOKEN"
-
     asyncio.run(main())
