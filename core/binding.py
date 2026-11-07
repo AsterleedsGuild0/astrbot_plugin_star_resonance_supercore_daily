@@ -38,7 +38,10 @@ class BoundGroupFilter(filter.CustomFilter):
             return False
         if not group_id:
             # 只允许私聊可用的子指令通过同步过滤器；异步成员门禁在 handler 内执行。
-            if text in {"超核 登录", "超核 删除凭证", "超核 帮助"}:
+            if (
+                text in {"超核 登录", "超核 删除凭证", "超核 帮助"}
+                or text.startswith("超核 登录 ")
+            ):
                 return True
             # 「设置链接」带参数，需要前缀匹配；设置链接是全局设置，私聊对管理员开放。
             return text == "超核 设置链接" or text.startswith("超核 设置链接 ")

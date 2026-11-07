@@ -1563,3 +1563,35 @@ def test_readme_command_table_links_images_and_package_dependency_hint(tmp_path)
     assert proc.returncode != 0
     assert "uv run --extra dev python scripts/package_plugin.py" in proc.stderr
     assert "PyYAML" in proc.stderr
+
+
+def test_cmd_login_wechat_and_qq_channel_selection_and_validation(tmp_path):
+    import importlib
+
+    module, plugin, _ = load_plugin(tmp_path)
+    binding = importlib.import_module(module.__package__ + ".core.binding")
+    gate = binding.BoundGroupFilter(False)
+
+    # Private chat filter accepts both bare `超核 登录` and `超核 登录 微信` / `超核 登录 QQ`
+    for text in ("超核 登录", "超核 登录 微信", "超核 登录 wx", "超核 登录 QQ"):
+        priv = FakeEvent(group_id="", sender="1001", text=text)
+        assert gate.filter(priv, {}) is True
+
+    # Invalid channel argument returns usage error without starting a login session
+    bad_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录 微博")
+    bad_res = consume(plugin.cmd_login(bad_ev, "微博"))
+    assert len(bad_res) == 1
+    assert "QQ 或 微信" in bad_res[0].payload[1]
+    assert "1001" not in plugin._login_sessions
+
+    # Valid WeChat channel creates a session with login_channel == "wx"
+    wx_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录 微信")
+    consume(plugin.cmd_login(wx_ev, "微信"))
+    assert plugin._login_sessions["1001"]["login_channel"] == "wx"
+    asyncio.run(plugin._cancel_login("1001"))
+
+    # Default channel creates a session with login_channel == "qq"
+    qq_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录")
+    consume(plugin.cmd_login(qq_ev))
+    assert plugin._login_sessions["1001"]["login_channel"] == "qq"
+    asyncio.run(plugin._cancel_login("1001"))

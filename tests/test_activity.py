@@ -163,6 +163,15 @@ class Client:
         self.role_calls = []
         self.role_response = {"ret": 0, "roles": [ROLE]}
 
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if not self.responses:
+            raise AssertionError("Unexpected synthetic HTTP GET request")
+        result = self.responses.pop(0)
+        if isinstance(result, tuple):
+            return Response(*result)
+        return Response(result)
+
     def post(self, url, **kwargs):
         if url.endswith("/GetRecentRoleList"):
             self.role_calls.append((url, kwargs))
@@ -2407,5 +2416,70 @@ def test_daily_checkin_40006_unknown_msg_rechecks_quota_across_paths(
             harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"]
             == expected_checkin
         )
+
+    asyncio.run(run())
+
+
+def test_wechat_credential_auto_refreshes_on_7001_and_completes_claim(harness):
+    """微信凭证在查询返回 7001 时自动调用 refresh_token 续期一次并重试成功。"""
+    async def run():
+        wx_uid = "wxSyntheticMember00000000001"
+        team_mates = mates(wx_uid)
+        team_mates[3]["uid"] = wx_uid
+        team_mates[3]["self"] = 0
+        team_mates[2]["self"] = 1
+        team = await harness.create(members=team_mates)
+        wx_headers = {
+            "T-OPENID": wx_uid,
+            "T-APPID": "wxfa0c35392d06b82f",
+            "T-ACCESS-TOKEN": "SYNTHETIC_WX_OLD_TOKEN",
+            "T-ACCOUNT-TYPE": "wx",
+        }
+        harness.credentials.save(
+            wx_uid,
+            wx_headers,
+            verified=True,
+            consent_at=CONSENT_AT,
+            initiator_qq=REMINDER_WX,
+            team_id=SERVER_ID,
+            team_name="虚构服务器小队",
+            role=ROLE,
+            nickname="虚构海风",
+            avatar="https://example.invalid/wx.jpg",
+            refresh_token="SYNTHETIC_WX_OLD_REFRESH",
+        )
+        harness.store.map_member(team["team_id"], "404", REMINDER_WX, GROUP)
+        wx_self_mates = mates(wx_uid)
+        wx_self_mates[3]["uid"] = wx_uid
+        wx_self_mates[3]["self"] = 1
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            # 1) First 522109 returns 7001
+            ({"ret": 7001, "msg": "access token is illegal", "data": {}}, 200),
+            # 2) GET sns/oauth2/refresh_token returns new tokens
+            ({
+                "access_token": "SYNTHETIC_WX_NEW_TOKEN",
+                "refresh_token": "SYNTHETIC_WX_NEW_REFRESH",
+                "openid": wx_uid,
+                "expires_in": 7200,
+            }, 200),
+            # 3) Retried 522109 succeeds
+            info(wx_uid, members=wx_self_mates),
+            # 4) 521971 pre-check
+            quota(rewards={"522114": {"giftQualified": 1, "remain": 1, "total": 1}}),
+            # 5) 522114 claim succeeds
+            envelope({"ret": 0, "msg": "ok"}),
+            # 6) 521971 post-check
+            quota(rewards={"522114": {"giftQualified": 1, "remain": 0, "total": 1}}),
+        ])
+        results = await harness.service.claim_daily(
+            team["team_id"], target_qq=REMINDER_WX
+        )
+        assert len(results) == 1
+        assert results[0]["status"] == "claimed"
+        saved = harness.credentials.usable(wx_uid)
+        assert saved is not None
+        assert saved["headers"]["T-ACCESS-TOKEN"] == "SYNTHETIC_WX_NEW_TOKEN"
+        assert saved["refresh_token"] == "SYNTHETIC_WX_NEW_REFRESH"
 
     asyncio.run(run())

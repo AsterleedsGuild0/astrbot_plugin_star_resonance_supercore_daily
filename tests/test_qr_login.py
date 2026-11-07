@@ -985,3 +985,86 @@ def test_poll_wait_limit_cleans_up(monkeypatch):
     assert caught.value.category == "scan"
     assert len(scenario.sleeps) == 2
     assert_disposed(scenario)
+
+
+def test_wechat_qr_login_start_poll_exchange_and_verify(monkeypatch):
+    wx_openid = "wxSyntheticOpenid00000000001"
+    wx_uuid = "041FakeWxUuid123"
+    jpeg_bytes = b"\xff\xd8\xff\xe0FAKE_JPEG_QR"
+    calls = []
+
+    class WxSession:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            if url == qr.WX_QRCONNECT:
+                return Response(
+                    f'<html><img class="qrcode" src="/connect/qrcode/{wx_uuid}" /></html>'
+                )
+            if url == qr.WX_QRCODE_PREFIX + wx_uuid:
+                return Response(jpeg_bytes)
+            if url == qr.WX_POLL:
+                poll_count = sum(1 for _, u, _ in calls if u == qr.WX_POLL)
+                if poll_count == 1:
+                    return Response("window.wx_errcode=408;window.wx_code='';")
+                return Response(f"window.wx_errcode=405;window.wx_code='{FAKE_CODE}';")
+            if url == qr.WX_CODE_EXCHANGE:
+                inner = json.dumps({
+                    "access_token": FAKE_TOKEN,
+                    "refresh_token": "FAKE_WX_REFRESH_TOKEN",
+                    "openid": wx_openid,
+                    "expires_in": 7200,
+                })
+                return Response(json.dumps({"iRet": 0, "sMsg": inner}))
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def post(self, url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            team = {
+                "exist": 1,
+                "team_id": "990000001",
+                "team_name": "Fake team",
+                "team_mates": [{
+                    "self": 1,
+                    "uid": wx_openid,
+                    "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                    "partitionId": 1001,
+                    "roleName": "RmljdGlvbmFsUm9sZQ==",
+                    "roleId": "317823",
+                    "gameOpenid": "FAKE_GAME_OPEN_ID",
+                    "gameGopenid": "wx5f5e2ad064dcdefc",
+                    "areaId": 1001,
+                    "platId": 1,
+                    "name": "虚构微信队员",
+                    "avatar": "https://example.invalid/wx.jpg",
+                }],
+            }
+            return Response(json.dumps({"ret": 0, "data": json.dumps({"ret": 0, "status": 0, "data": team})}))
+
+        async def close(self):
+            self.closed = True
+
+    async def fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(qr.aiohttp, "ClientSession", WxSession)
+    monkeypatch.setattr(qr.asyncio, "sleep", fast_sleep)
+
+    async def main():
+        async with qr.WeChatQRLogin() as login:
+            img = await login.start()
+            assert img == jpeg_bytes
+            headers, meta = await login.finish(FAKE_QQ, scope=scope())
+            assert headers == {
+                "T-OPENID": wx_openid,
+                "T-ACCESS-TOKEN": FAKE_TOKEN,
+                "T-APPID": qr.WX_APP_ID,
+                "T-ACCOUNT-TYPE": "wx",
+            }
+            assert meta["verified"] is True
+            assert meta["owner_qq"] == wx_openid
+            assert meta["refresh_token"] == "FAKE_WX_REFRESH_TOKEN"
+
+    asyncio.run(main())

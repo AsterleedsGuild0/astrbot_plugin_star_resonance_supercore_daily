@@ -932,3 +932,375 @@ class QRLogin:
             raise CredentialError("authorization", "fallback") from None
         finally:
             await self.close()
+
+
+WX_APP_ID = "wxfa0c35392d06b82f"
+WX_QRCONNECT = "https://open.weixin.qq.com/connect/qrconnect"
+WX_QRCODE_PREFIX = "https://open.weixin.qq.com/connect/qrcode/"
+WX_POLL = "https://lp.open.weixin.qq.com/connect/l/qrconnect"
+WX_CODE_EXCHANGE = "https://apps.game.qq.com/ams/ame/codeToOpenId.php"
+WX_ORIGINAL_URL = "https://df.qq.com/cp/record202410ver/"
+WX_REFERER = "https://df.qq.com/"
+WX_REDIRECT_URI = (
+    "https://iu.qq.com/comm-htdocs/login/milosdk/wx_pc_redirect.html?"
+    + urlencode(
+        {
+            "appid": WX_APP_ID,
+            "sServiceType": "undefined",
+            "originalUrl": WX_ORIGINAL_URL,
+            "oriOrigin": "https://df.qq.com",
+        }
+    )
+)
+
+
+def _wx_qr_uuid(text: str) -> str:
+    match = re.search(r'/connect/qrcode/([A-Za-z0-9_-]{8,64})(?=[\s"\'<>])', text)
+    if not match:
+        raise ValueError
+    return match.group(1)
+
+
+def _wx_poll_callback(text: str) -> tuple[str, str]:
+    err_match = re.search(r"window\.wx_errcode\s*=\s*(\d+)\s*;", text)
+    code_match = re.search(
+        r"window\.wx_code\s*=\s*['\"]([^'\"]*)['\"]\s*;", text
+    )
+    if not err_match or not code_match:
+        raise ValueError
+    return err_match.group(1), code_match.group(1)
+
+
+class WeChatQRLogin:
+    def __init__(self):
+        self._session = None
+        self._uuid = ""
+        self._qr_page_url = ""
+        self._started = False
+        self._finishing = False
+        self._closed = False
+        self._session_id = id(self)
+
+    def _track_secrets(self, *values: object) -> None:
+        add_session_secrets(self._session_id, values)
+
+    async def __aenter__(self):
+        self._ensure_session()
+        return self
+
+    async def __aexit__(self, *args):
+        await self.close()
+
+    def _ensure_session(self):
+        if self._closed:
+            raise CredentialError("scan")
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=aiohttp.ClientTimeout(total=25),
+                headers={"User-Agent": USER_AGENT},
+                trust_env=False,
+            )
+
+    def _discard(self):
+        self._uuid = ""
+        self._qr_page_url = ""
+        self._started = False
+
+    async def close(self):
+        self._closed = True
+        self._discard()
+        clear_session_secrets(self._session_id)
+        if self._session is not None:
+            session, self._session = self._session, None
+            await session.close()
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        category: str,
+        allowed_endpoints: set[str],
+        suppress_log_request: bool = False,
+        suppress_log_response: bool = False,
+        **kwargs,
+    ) -> tuple[int, bytes]:
+        try:
+            _endpoint(url, allowed_endpoints)
+            visible_url, started = log_request(
+                method,
+                url,
+                params=kwargs.get("params"),
+                headers=kwargs.get("headers"),
+                body=kwargs.get("json", kwargs.get("data")),
+                suppress_debug=suppress_log_request,
+            )
+            async with self._session.request(
+                method, url, allow_redirects=False, **kwargs
+            ) as response:
+                if response.status != 200:
+                    log_response(
+                        method,
+                        visible_url,
+                        response.status,
+                        started,
+                        failed=True,
+                    )
+                    raise CredentialError("network")
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    body.extend(chunk)
+                    if len(body) > MAX_RESPONSE:
+                        log_response(
+                            method,
+                            visible_url,
+                            response.status,
+                            started,
+                            body=f"<wx qr response bytes>{MAX_RESPONSE}+",
+                            failed=True,
+                        )
+                        raise CredentialError(category, "fallback")
+                payload = bytes(body)
+                if not suppress_log_response:
+                    if payload.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                        body_for_log: object = payload
+                    else:
+                        try:
+                            body_for_log = payload.decode("utf-8")
+                        except UnicodeError:
+                            body_for_log = payload
+                    log_response(
+                        method,
+                        visible_url,
+                        response.status,
+                        started,
+                        body=body_for_log,
+                    )
+                return response.status, payload
+        except CredentialError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError) as error:
+            if "started" in locals():
+                log_error(method, visible_url, started, error)
+            raise CredentialError("network") from None
+        except (ValueError, TypeError, UnicodeError) as error:
+            if "started" in locals():
+                log_error(method, visible_url, started, error)
+            raise CredentialError(category, "fallback") from None
+
+    async def start(self) -> bytes:
+        if self._started or self._finishing:
+            raise CredentialError("scan")
+        try:
+            self._ensure_session()
+            state = secrets.token_hex(8)
+            self._track_secrets(state)
+            params = {
+                "appid": WX_APP_ID,
+                "scope": "snsapi_login",
+                "redirect_uri": WX_REDIRECT_URI,
+                "state": state,
+                "login_type": "jssdk",
+                "self_redirect": "true",
+                "ts": str(int(time.time() * 1000)),
+                "style": "black",
+            }
+            self._qr_page_url = WX_QRCONNECT + "?" + urlencode(params)
+            _, body = await self._request(
+                "GET",
+                WX_QRCONNECT,
+                category="authorization",
+                allowed_endpoints={WX_QRCONNECT},
+                params=params,
+                headers={"Referer": WX_REFERER},
+            )
+            uuid_val = _wx_qr_uuid(body.decode("utf-8"))
+            body = b""
+            self._uuid = uuid_val
+            self._track_secrets(uuid_val)
+            qr_url = WX_QRCODE_PREFIX + uuid_val
+            _, image = await self._request(
+                "GET",
+                qr_url,
+                category="scan",
+                allowed_endpoints={qr_url},
+                headers={"Referer": self._qr_page_url},
+            )
+            if not image.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                raise CredentialError("scan", "fallback")
+            self._started = True
+            return image
+        except asyncio.CancelledError:
+            await self.close()
+            raise
+        except CredentialError:
+            await self.close()
+            raise
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            await self.close()
+            raise CredentialError("authorization", "fallback") from None
+
+    async def _poll(self) -> str:
+        uuid_val = self._uuid
+        if not uuid_val:
+            raise CredentialError("scan")
+        self._track_secrets(uuid_val)
+        params = {"uuid": uuid_val}
+        last_poll_state: str | None = None
+        try:
+            for _ in range(MAX_POLLS):
+                await asyncio.sleep(2)
+                params["_"] = str(int(time.time() * 1000))
+                poll_headers = {"Referer": self._qr_page_url}
+                visible_url, started = log_request(
+                    "GET",
+                    WX_POLL,
+                    params=params,
+                    headers=poll_headers,
+                    suppress_debug=True,
+                )
+                status, body = await self._request(
+                    "GET",
+                    WX_POLL,
+                    category="scan",
+                    allowed_endpoints={WX_POLL},
+                    params=params,
+                    headers=poll_headers,
+                    suppress_log_request=True,
+                    suppress_log_response=True,
+                )
+                try:
+                    text = body.decode("utf-8")
+                except UnicodeError:
+                    log_response("GET", visible_url, status, started, body=body, failed=True)
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_encoding"
+                    ) from None
+                try:
+                    errcode, wx_code = _wx_poll_callback(text)
+                except ValueError:
+                    log_response(
+                        "GET", visible_url, status, started, body="<invalid wx_poll>", failed=True
+                    )
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_callback"
+                    ) from None
+                if wx_code:
+                    self._track_secrets(wx_code)
+                state_changed = errcode != last_poll_state
+                last_poll_state = errcode
+                if state_changed:
+                    log_request("GET", WX_POLL, params=params, headers=poll_headers)
+                    log_response("GET", visible_url, status, started, body=text)
+                    if errcode in {"402", "403", "404", "405", "408"}:
+                        logger.debug(
+                            sanitize_log_message(
+                                f"[超核签到] wx_qr_poll status={errcode}"
+                            )
+                        )
+                if errcode in {"408", "404"}:
+                    continue
+                if errcode == "402":
+                    raise CredentialError(
+                        "scan", "expired", stage="poll_state", status=errcode
+                    )
+                if errcode != "405":
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_state", status=errcode
+                    )
+                if not wx_code:
+                    raise CredentialError(
+                        "scan", "fallback", stage="poll_redirect", status="405"
+                    )
+                return _secret(wx_code)
+            raise CredentialError("scan", "expired")
+        finally:
+            params.clear()
+
+    async def _exchange(self) -> tuple[dict, str, str]:
+        category = "authorization"
+        try:
+            code = await self._poll()
+            self._track_secrets(code)
+            category = "exchange"
+            params = {
+                "callback": "",
+                "appid": WX_APP_ID,
+                "wxcode": code,
+                "originalUrl": WX_ORIGINAL_URL,
+                "wxcodedomain": "iu.qq.com",
+                "acctype": "wx",
+                "sServiceType": "undefined",
+                "_": str(int(time.time() * 1000)),
+            }
+            status, body = await self._request(
+                "GET",
+                WX_CODE_EXCHANGE,
+                category="exchange",
+                allowed_endpoints={WX_CODE_EXCHANGE},
+                params=params,
+                headers={"Referer": WX_REFERER},
+                suppress_log_response=True,
+            )
+            self._discard()
+            params.clear()
+            code = ""
+            if status != 200:
+                raise CredentialError("exchange", stage="exchange_http", status=status)
+            outer = _json(body.decode("utf-8"))
+            if type(outer.get("iRet")) not in (str, int) or outer["iRet"] not in (
+                "0",
+                0,
+            ):
+                raise CredentialError(
+                    "exchange", stage="exchange_business", status=outer.get("iRet")
+                )
+            raw_msg = outer.get("sMsg")
+            inner = _json(raw_msg) if isinstance(raw_msg, str) else raw_msg
+            if not isinstance(inner, dict):
+                raise CredentialError("exchange", stage="exchange_callback")
+            access_token = _secret(inner.get("access_token"))
+            refresh_token = _secret(inner.get("refresh_token"))
+            openid = _secret(inner.get("openid"))
+            if not re.fullmatch(r"[A-Za-z0-9_-]{28}", openid) or openid.isdigit():
+                raise CredentialError("identity")
+            self._track_secrets(access_token, refresh_token)
+            return (
+                {
+                    "T-OPENID": openid,
+                    "T-ACCESS-TOKEN": access_token,
+                    "T-APPID": WX_APP_ID,
+                    "T-ACCOUNT-TYPE": "wx",
+                },
+                openid,
+                refresh_token,
+            )
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            raise CredentialError(category, "fallback") from None
+        finally:
+            self._discard()
+
+    async def finish(
+        self, owner_qq: str | None = None, *, scope: dict
+    ) -> tuple[dict, dict]:
+        if not self._started or self._finishing or self._closed:
+            raise CredentialError("scan")
+        self._finishing = True
+        try:
+            headers, scanned_openid, refresh_token = await self._exchange()
+            metadata = await verify_owner(
+                headers,
+                None,
+                scanned_qq=scanned_openid,
+                client=self._session,
+                scope=scope,
+            )
+            metadata["refresh_token"] = refresh_token
+            if owner_qq is None or metadata.get("owner_qq") == owner_qq:
+                metadata.pop("owner_qq", None)
+            return headers, metadata
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            raise CredentialError("authorization", "fallback") from None
+        finally:
+            await self.close()

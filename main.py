@@ -44,7 +44,7 @@ from .core.credentials import (
     parse_headers,
     verify_owner,
 )
-from .core.qr_login import QRLogin
+from .core.qr_login import QRLogin, WeChatQRLogin
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from .core.onebot import bot_self_id, friend_ids, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
@@ -74,8 +74,8 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "name": "登录",
         "handler": "cmd_login",
         "category": "登录与凭证",
-        "usage_suffix": "登录",
-        "summary": "开始扫码登录并加密保存本人活动凭证",
+        "usage_suffix": "登录 [QQ|微信]",
+        "summary": "开始扫码登录并加密保存本人活动凭证（默认 QQ，支持微信）",
         "scopes": ("group", "private"),
         "admin_badge": "",
     },
@@ -1115,10 +1115,16 @@ class SupercoreCheckin(Star):
                 event, session, [Comp.Plain(f"{exc}。设置好活动地址后再来登录。")]
             )
             return
+        is_wx = session.get("login_channel") == "wx"
         qr_prompt = (
-            "请用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
-            "如需换一张可回复「刷新二维码」，取消请回复「放弃登录」。"
+            (
+                "请用加入活动时使用的微信扫码并确认授权（应用名显示「腾讯游戏活动号」）。"
+                if is_wx
+                else "请用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
+            )
+            + "如需换一张可回复「刷新二维码」，取消请回复「放弃登录」。"
         )
+        login_cls = WeChatQRLogin if is_wx else QRLogin
         refresh_event = asyncio.Event()
         session["refresh_event"] = refresh_event
 
@@ -1126,7 +1132,7 @@ class SupercoreCheckin(Star):
             while True:
                 refresh_event.clear()
                 current_event = session.get("event", event)
-                async with QRLogin() as login:
+                async with login_cls() as login:
                     png = await login.start()
                     await self._send_login_chain(
                         current_event,
@@ -1149,7 +1155,15 @@ class SupercoreCheckin(Star):
                     scanned_owner = metadata.get("owner_qq") or owner
                     clean_meta = {
                         key: metadata[key]
-                        for key in ("verified", "team_id", "team_name", "role", "nickname", "avatar")
+                        for key in (
+                            "verified",
+                            "team_id",
+                            "team_name",
+                            "role",
+                            "nickname",
+                            "avatar",
+                            "refresh_token",
+                        )
                         if key in metadata
                     }
                     group_members_list = None
@@ -1190,16 +1204,27 @@ class SupercoreCheckin(Star):
                 await self._refresh_after_login(
                     scanned_owner, session["platform_id"], initiator=owner
                 )
-                reply_text = (
-                    "凭证已加密保存，身份已核对。"
-                    + (
-                        f"已将游戏账号 {mapped_name} 对应到你。"
-                        if mapped_name
-                        else ""
+                if is_wx:
+                    reply_text = (
+                        "微信凭证已加密保存，身份已核对。"
+                        + (
+                            f"已将游戏账号 {mapped_name} 对应到你。"
+                            if mapped_name
+                            else ""
+                        )
+                        + "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
                     )
-                    + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                    + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
-                )
+                else:
+                    reply_text = (
+                        "凭证已加密保存，身份已核对。"
+                        + (
+                            f"已将游戏账号 {mapped_name} 对应到你。"
+                            if mapped_name
+                            else ""
+                        )
+                        + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
+                        + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
+                    )
                 await self._send_login_chain(
                     session.get("event", current_event),
                     session,
@@ -1274,8 +1299,8 @@ class SupercoreCheckin(Star):
         """超核小队签到"""
 
     @_register_supercore_subcommand(supercore, "登录", priority=HANDLER_PRIORITY)
-    async def cmd_login(self, event: AstrMessageEvent):
-        """在已绑定群聊或已绑定 Bot 的群成员私聊时开始扫码登录。"""
+    async def cmd_login(self, event: AstrMessageEvent, channel: str = ""):
+        """在已绑定群聊或已绑定 Bot 的群成员私聊时开始扫码登录（支持 QQ / 微信）。"""
         umo, platform_id, group_id, owner = self._event_ids(event)
         settings = self.store.settings_snapshot()
         if group_id:
@@ -1301,6 +1326,26 @@ class SupercoreCheckin(Star):
             if not settings.get("private_login_enabled", True):
                 yield event.plain_result(self._mode_disabled_reply(False))
                 return
+        raw_channel = (channel or "").strip()
+        if not raw_channel:
+            text_norm = " ".join((event.get_message_str() or "").strip().split())
+            if "登录" in text_norm:
+                raw_channel = text_norm.split("登录", 1)[1].strip()
+        norm_channel = raw_channel.lower()
+        if norm_channel in {"", "qq", "qc"}:
+            login_channel = "qq"
+        elif norm_channel in {"微信", "wx", "wechat"}:
+            login_channel = "wx"
+        else:
+            usage = (
+                self._cmd(umo, "登录 [QQ|微信]")
+                if group_id
+                else "超核 登录 [QQ|微信]"
+            )
+            yield event.plain_result(
+                f"登录方式只能是 QQ 或 微信（不填默认 QQ）。用法：{usage}"
+            )
+            return
         if owner in self._login_sessions:
             existing = self._login_sessions[owner]
             where = "原群聊" if existing.get("group_id") else "原私聊"
@@ -1313,6 +1358,7 @@ class SupercoreCheckin(Star):
             "group_id": group_id,
             "umo": umo,
             "initiator_qq": owner,
+            "login_channel": login_channel,
             "started_wall": int(time.time()),
             "expires": time.monotonic() + 600,
             "task": None,
@@ -1354,15 +1400,20 @@ class SupercoreCheckin(Star):
         )
         if self._login_sessions.get(owner) is not session:
             return
+        target_app = (
+            "加入活动时使用的微信扫码"
+            if login_channel == "wx"
+            else "加入活动时使用的 QQ 扫码（不一定是群里这个账号）"
+        )
         if group_id:
             instruction = (
                 "愿意提交的话，请在 10 分钟内引用回复本条消息并发送「同意」，"
-                "再用加入活动时使用的 QQ 扫码（不一定是群里这个账号）；回复「放弃登录」可取消。"
+                f"再用{target_app}；回复「放弃登录」可取消。"
             )
         else:
             instruction = (
                 "愿意提交的话，请在 10 分钟内回复「同意」，"
-                "再用加入活动时使用的 QQ 扫码（不一定是群里这个账号）。"
+                f"再用{target_app}。"
             )
         # 停止传播后框架可能不再恢复生成器；发布回复前必须提交待确认状态。
         session["notice_ready"] = True

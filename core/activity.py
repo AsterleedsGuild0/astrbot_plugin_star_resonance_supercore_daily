@@ -19,7 +19,7 @@ from .claims import (
 )
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, activity_scope,
-    request_activity, resolve_claim_role, role_from_member,
+    refresh_wechat_token, request_activity, resolve_claim_role, role_from_member,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -155,12 +155,21 @@ def _business(payload: object, flow_id: int, *, team_flows: frozenset[int] = fro
 
 
 
-def _display_text(value: object, headers: dict, *, maximum: int = 512) -> str:
+def _display_text(
+    value: object,
+    headers: dict,
+    *,
+    maximum: int = 512,
+    check_openid: bool = True,
+) -> str:
     if not isinstance(value, str) or len(value) > maximum:
         raise ActivityError("format")
-    if any(
-        secret in value for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
-    ):
+    secrets = (
+        (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
+        if check_openid
+        else (headers["T-ACCESS-TOKEN"],)
+    )
+    if any(secret in value for secret in secrets):
         raise ActivityError("format")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
         raise ActivityError("format")
@@ -208,7 +217,12 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         if not isinstance(raw, dict):
             raise ActivityError("format")
         member_id = _identifier(raw.get("Member_id"))
-        uid = _display_text(raw.get("uid"), record["headers"], maximum=128)
+        uid = _display_text(
+            raw.get("uid"),
+            record["headers"],
+            maximum=128,
+            check_openid=record["headers"].get("T-ACCOUNT-TYPE") != "wx",
+        )
         if not uid or member_id in members or uid in uids:
             raise ActivityError("format")
         if any(
@@ -502,6 +516,46 @@ class ActivityService:
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
+    async def _try_refresh_credential(self, record: dict) -> bool:
+        """Attempt a single official WeChat refresh_token renewal when 7001 occurs.
+
+        If successful, mutates `record` in place (headers and refresh_token) and
+        persists the updated tokens in `self.credentials`.
+        """
+        owner = record.get("owner_qq")
+        current = self.credentials.get(owner) if owner else None
+        if (
+            not current
+            or current.get("headers") != record.get("headers")
+            or not current.get("refresh_token")
+            or current["headers"].get("T-ACCOUNT-TYPE") != "wx"
+        ):
+            return False
+        try:
+            new_access, new_refresh = await refresh_wechat_token(
+                current["headers"],
+                current["refresh_token"],
+                client=self.client,
+            )
+            updated = self.credentials.update_tokens(
+                owner,
+                expected_headers=current["headers"],
+                access_token=new_access,
+                refresh_token=new_refresh,
+            )
+            if not updated:
+                return False
+            fresh = self.credentials.get(owner)
+            if not fresh or fresh.get("invalid"):
+                return False
+            record["headers"] = fresh["headers"]
+            if "refresh_token" in fresh:
+                record["refresh_token"] = fresh["refresh_token"]
+            logger.info("[超核签到] 微信凭证已自动续期 owner=%s", owner)
+            return True
+        except CredentialError:
+            return False
+
     async def _claim_role(
         self, record: dict, role: dict, team_id: str | None = None
     ) -> dict:
@@ -510,6 +564,14 @@ class ActivityService:
                 record["headers"], role, client=self.client, scope=self.scope()
             )
         except CredentialError as error:
+            if error.reason == "invalid_credential":
+                if await self._try_refresh_credential(record):
+                    try:
+                        return await resolve_claim_role(
+                            record["headers"], role, client=self.client, scope=self.scope()
+                        )
+                    except CredentialError as retry_error:
+                        error = retry_error
             if error.reason == "invalid_credential":
                 try:
                     invalidated = self.credentials.mark_invalid(
@@ -562,16 +624,36 @@ class ActivityService:
             ) from None
         except ActivityError as error:
             if error.code == "invalid_credential":
-                try:
-                    invalidated = self.credentials.mark_invalid(
-                        record["owner_qq"], expected_headers=record["headers"]
-                    )
-                    if invalidated and team_id is not None:
-                        self.store.mark_credential_invalid(team_id, record["owner_qq"])
-                except (CredentialError, OSError):
-                    raise ActivityError("storage") from None
+                if await self._try_refresh_credential(record):
+                    try:
+                        payload = await request_activity(
+                            record["headers"],
+                            flow_id,
+                            client=self.client,
+                            role={} if flow_id in scope["team_ids"] else record.get("role"),
+                            nickname=record.get("nickname", ""),
+                            avatar=record.get("avatar", ""),
+                            scope=scope,
+                        )
+                        return _business(payload, flow_id, team_flows=scope["team_ids"])
+                    except CredentialError as retry_cred_error:
+                        if retry_cred_error.reason == "missing_role":
+                            raise ActivityError("missing_role") from None
+                        raise ActivityError(
+                            "network" if retry_cred_error.category == "network" else "format"
+                        ) from None
+                    except ActivityError as retry_error:
+                        error = retry_error
+                if error.code == "invalid_credential":
+                    try:
+                        invalidated = self.credentials.mark_invalid(
+                            record["owner_qq"], expected_headers=record["headers"]
+                        )
+                        if invalidated and team_id is not None:
+                            self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                    except (CredentialError, OSError):
+                        raise ActivityError("storage") from None
             raise
-
     async def run_reward_flows(
         self, team_id: str, flow_ids: list[int]
     ) -> list[dict[str, object]]:

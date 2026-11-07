@@ -218,6 +218,11 @@ class CredentialError(Exception):
                 "98",
                 "316",
                 "317",
+                "402",
+                "403",
+                "404",
+                "405",
+                "408",
                 "22005",
             }:
                 self.status = status
@@ -230,6 +235,31 @@ class CredentialError(Exception):
 def _qq(value: object) -> bool:
     return (
         isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{4,19}", value) is not None
+    )
+
+
+def _wx_uid(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{28}", value) is not None
+        and not value.isdigit()
+    )
+
+
+def _owner_id(value: object) -> bool:
+    return _qq(value) or _wx_uid(value)
+
+
+def _wx_appid(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"wx[0-9a-f]{16}", value) is not None
+
+
+def _refresh_token_value(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and len(value) <= 4096
+        and all(33 <= ord(c) < 127 for c in value)
     )
 
 
@@ -250,11 +280,15 @@ def _headers(value: object) -> dict[str, str]:
         for v in value.values()
     ):
         raise CredentialError("activity", "headers")
-    if (
-        value["T-ACCOUNT-TYPE"] not in {"qc", "wx"}
-        or not value["T-APPID"].isascii()
-        or not value["T-APPID"].isdigit()
-    ):
+    account_type = value["T-ACCOUNT-TYPE"]
+    appid = value["T-APPID"]
+    if account_type == "qc":
+        if not appid.isascii() or not appid.isdigit():
+            raise CredentialError("activity", "headers")
+    elif account_type == "wx":
+        if not (appid.isascii() and appid.isdigit()) and not _wx_appid(appid):
+            raise CredentialError("activity", "headers")
+    else:
         raise CredentialError("activity", "headers")
     return {name: value[name] for name in HEADER_NAMES}
 
@@ -452,16 +486,23 @@ class CredentialStore:
             "initiator_qq",
             "origin_platform_id",
             "origin_group_id",
+            "refresh_token",
         }
         if (
-            not _qq(owner)
+            not _owner_id(owner)
             or not isinstance(record, dict)
             or not fields.issubset(set(record))
             or not set(record).issubset(fields | optional)
             or record["owner_qq"] != owner
         ):
             raise CredentialError("identity")
-        if "initiator_qq" in record and not _qq(record["initiator_qq"]):
+        if "initiator_qq" in record and not _owner_id(record["initiator_qq"]):
+            raise CredentialError("identity")
+        if (
+            "refresh_token" in record
+            and record["refresh_token"] is not None
+            and not _refresh_token_value(record["refresh_token"])
+        ):
             raise CredentialError("identity")
         for field in ("origin_platform_id", "origin_group_id"):
             if field in record and record[field] is not None and (
@@ -519,6 +560,11 @@ class CredentialStore:
                 for secret in (
                     record["headers"]["T-OPENID"],
                     record["headers"]["T-ACCESS-TOKEN"],
+                    *(
+                        (record["refresh_token"],)
+                        if record.get("refresh_token")
+                        else ()
+                    ),
                 )
             ):
                 raise CredentialError("identity")
@@ -555,6 +601,7 @@ class CredentialStore:
         avatar=None,
         origin_platform_id: str | None = None,
         origin_group_id: str | None = None,
+        refresh_token: str | None = None,
     ) -> None:
         previous = self._records.get(owner_qq, {})
         role = role if role is not None else previous.get("role", {})
@@ -583,6 +630,8 @@ class CredentialStore:
             "invalid": False,
             "revision": uuid.uuid4().hex,
         }
+        if refresh_token is not None:
+            record["refresh_token"] = refresh_token
         self._validate_record(owner_qq, record)
         records = dict(self._records)
         for existing_owner, existing in list(records.items()):
@@ -597,6 +646,35 @@ class CredentialStore:
         self._persist(records)
         if verified and callable(self._on_verified_save):
             self._on_verified_save(owner_qq)
+
+    def update_tokens(
+        self,
+        owner_qq: str,
+        *,
+        expected_headers: dict,
+        access_token: str,
+        refresh_token: str | None = None,
+    ) -> bool:
+        """Update a credential's access_token (and optional refresh_token) in place after OAuth refresh."""
+        current = self._records.get(owner_qq)
+        if not current or current["headers"] != expected_headers:
+            return False
+        new_headers = {**current["headers"], "T-ACCESS-TOKEN": access_token}
+        updated = {
+            **copy.deepcopy(current),
+            "headers": _headers(new_headers),
+            "last_used_at": datetime.now(timezone.utc).isoformat(),
+            "invalid": False,
+        }
+        if refresh_token is not None:
+            updated["refresh_token"] = refresh_token
+        self._validate_record(owner_qq, updated)
+        records = dict(self._records)
+        records[owner_qq] = updated
+        self._persist(records)
+        if updated.get("verified") and callable(self._on_verified_save):
+            self._on_verified_save(owner_qq)
+        return True
 
     def update_identity(
         self,
@@ -635,7 +713,7 @@ class CredentialStore:
         return True
 
     def delete(self, owner_qq: str) -> bool:
-        if not _qq(owner_qq):
+        if not _owner_id(owner_qq):
             raise CredentialError("identity")
         removed = [
             key
@@ -655,18 +733,22 @@ class CredentialStore:
             {
                 key: copy.deepcopy(value)
                 for key, value in record.items()
-                if key not in {"headers", "role", "revision"}
+                if key not in {"headers", "role", "revision", "refresh_token"}
             }
             for record in self._records.values()
         ]
+
     def _secret_tokens(self) -> list[str]:
-        return [
-            str(record.get("headers", {}).get("T-ACCESS-TOKEN") or "")
-            for record in self._records.values()
-            if isinstance(record, dict)
-            and isinstance(record.get("headers"), dict)
-            and record["headers"].get("T-ACCESS-TOKEN")
-        ]
+        tokens: list[str] = []
+        for record in self._records.values():
+            if not isinstance(record, dict):
+                continue
+            headers = record.get("headers")
+            if isinstance(headers, dict) and headers.get("T-ACCESS-TOKEN"):
+                tokens.append(str(headers["T-ACCESS-TOKEN"]))
+            if record.get("refresh_token"):
+                tokens.append(str(record["refresh_token"]))
+        return tokens
 
 
     def get(self, owner_qq: str) -> dict | None:
@@ -791,12 +873,14 @@ def _verify_payload(
         elif uid != owner_qq:
             raise CredentialError("identity", "mismatch")
         verified = True
-    elif (
-        scanned_qq is not None
-        or headers["T-ACCOUNT-TYPE"] != "wx"
-        or re.fullmatch(r"[A-Za-z0-9_-]{28}", uid) is None
-        or uid.isdigit()
-    ):
+    elif _wx_uid(uid) and headers["T-ACCOUNT-TYPE"] == "wx":
+        if scanned_qq is not None:
+            if uid != scanned_qq or (owner_qq and uid != owner_qq):
+                raise CredentialError("identity", "mismatch")
+            verified = True
+        elif owner_qq and not _qq(owner_qq) and uid != owner_qq:
+            raise CredentialError("identity", "mismatch")
+    else:
         raise CredentialError("identity", "malformed_identity")
     team_id, team_name = team.get("team_id"), team.get("team_name")
     if not _team_id(team_id) or not isinstance(team_name, str) or len(team_name) > 512:
@@ -846,11 +930,13 @@ async def verify_owner(
 ) -> dict:
     headers = _headers(headers)
     if scanned_qq is not None:
-        if not _qq(scanned_qq) or (owner_qq is not None and not _qq(owner_qq)):
+        if not _owner_id(scanned_qq) or (
+            owner_qq is not None and not _owner_id(owner_qq)
+        ):
             raise CredentialError("identity", "malformed_identity")
         if owner_qq is not None and scanned_qq != owner_qq:
             raise CredentialError("identity", "mismatch")
-    elif not _qq(owner_qq):
+    elif not _owner_id(owner_qq):
         raise CredentialError("identity", "malformed_identity")
     team_info = scope["allowed"].get("team_info")
     if not team_info:
@@ -1053,3 +1139,73 @@ async def request_activity(
         log_error("POST", visible_url, started, error, flow_id=flow_id)
         raise CredentialError("network") from None
     return payload
+
+
+WX_REFRESH_URL = "https://api.weixin.qq.com/sns/oauth2/refresh_token"
+
+
+async def refresh_wechat_token(
+    headers: dict,
+    refresh_token: str,
+    *,
+    client=None,
+) -> tuple[str, str]:
+    """Refresh a WeChat OAuth access_token via official sns/oauth2/refresh_token."""
+    headers = _headers(headers)
+    if (
+        headers.get("T-ACCOUNT-TYPE") != "wx"
+        or not _wx_appid(headers.get("T-APPID"))
+        or not _refresh_token_value(refresh_token)
+    ):
+        raise CredentialError("activity", "invalid_credential")
+    add_session_secrets(0, (headers["T-ACCESS-TOKEN"], refresh_token))
+    if client is None:
+        async with aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
+        ) as session:
+            return await refresh_wechat_token(headers, refresh_token, client=session)
+    params = {
+        "appid": headers["T-APPID"],
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+    }
+    visible_url, started = log_request("GET", WX_REFRESH_URL, params=params)
+    try:
+        async with client.get(
+            WX_REFRESH_URL,
+            params=params,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as response:
+            if response.status != 200:
+                log_response("GET", visible_url, response.status, started, failed=True)
+                raise CredentialError("network")
+            try:
+                payload = await response.json(content_type=None)
+            except (ValueError, TypeError):
+                log_response("GET", visible_url, response.status, started, failed=True)
+                raise CredentialError("activity", "invalid_credential") from None
+            if isinstance(payload, dict):
+                for field in ("access_token", "refresh_token"):
+                    if isinstance(payload.get(field), str) and payload[field]:
+                        add_session_secrets(0, (payload[field],))
+            log_response("GET", visible_url, response.status, started, body=payload)
+    except CredentialError:
+        raise
+    except Exception as error:
+        log_error("GET", visible_url, started, error)
+        raise CredentialError("network") from None
+    if not isinstance(payload, dict) or (
+        "errcode" in payload and not _zero(payload.get("errcode"))
+    ):
+        raise CredentialError("activity", "invalid_credential")
+    new_access = payload.get("access_token")
+    new_refresh = payload.get("refresh_token")
+    new_openid = payload.get("openid")
+    if (
+        not _refresh_token_value(new_access)
+        or not _refresh_token_value(new_refresh)
+        or new_openid != headers["T-OPENID"]
+    ):
+        raise CredentialError("activity", "invalid_credential")
+    return str(new_access), str(new_refresh)

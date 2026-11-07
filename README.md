@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取每日签到积分、消费签到积分与小队奖励，在 QQ 群定时提醒当天尚未签到的队员，并渲染状态卡片、档位恭喜卡片与月度总结卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.14.2-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.17.1-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
 
 适用平台：`aiocqhttp`（OneBot 11） · AstrBot 版本要求：`>=4.27.2,<5` · 运行时依赖：`aiohttp`、`cryptography>=44.0.3`、`Pillow>=10.0`（见 [`requirements.txt`](requirements.txt)）
 
@@ -80,7 +80,7 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supe
 
 ### 3. 扫码登录
 
-在已绑定的群内或私聊 Bot 发送 `<唤醒词>超核 登录`，阅读说明卡片并在 10 分钟内回复 `同意`（群聊需**引用回复** Bot 的说明消息），再用加入活动时使用的 QQ 扫码（支持用 QQ 小号扫码）。
+在已绑定的群内或私聊 Bot 发送 `<唤醒词>超核 登录 [QQ|微信]`（不填默认 QQ），阅读说明卡片并在 10 分钟内回复 `同意`（群聊需**引用回复** Bot 的说明消息），再用加入活动时使用的 QQ 或微信扫码（支持用 QQ 小号或微信扫码）。
 
 ### 4. 建队或仅个人代领
 
@@ -98,7 +98,7 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supe
 
 | 分组 | 命令 | 适用范围 | 谁能用 | 说明 |
 | --- | --- | --- | --- | --- |
-| 登录与凭证 | `超核 登录` | 群聊 / 私聊 | 已绑定群成员 | 开始扫码登录并加密保存本人活动凭证 |
+| 登录与凭证 | `超核 登录 [QQ\|微信]` | 群聊 / 私聊 | 已绑定群成员 | 开始扫码登录并加密保存本人活动凭证（默认 QQ，支持微信） |
 | 登录与凭证 | `超核 删除凭证` | 仅私聊 | 凭证所有者或发起人 | 私聊删除本人插件凭证并取消进行中的扫码 |
 | 小队 | `超核 建队` | 群聊 | 有本人可用凭证且未入队的群成员 | 用本人可用凭证读取并绑定活动服务器小队 |
 | 小队 | `超核 加入 [@队员]` | 群聊 | 已对应群成员 / 本队队员 | 加入对应小队的提醒队列，或代已对应队员加入 |

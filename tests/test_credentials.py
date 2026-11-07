@@ -745,3 +745,68 @@ def test_personal_flow_without_role_fails_before_http():
             asyncio.run(request_activity(HEADERS, flow, client=client, scope=scope()))
         assert error.value.reason == "missing_role"
         assert client.calls == []
+
+
+def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
+    from core.credentials import refresh_wechat_token
+
+    wx_uid = "wxSyntheticOpenid00000000001"
+    wx_headers = {
+        "T-OPENID": wx_uid,
+        "T-APPID": "wxfa0c35392d06b82f",
+        "T-ACCESS-TOKEN": "FAKE_WX_ACCESS_TOKEN_1",
+        "T-ACCOUNT-TYPE": "wx",
+    }
+    res, _ = verify(team_payload(uid=wx_uid), headers=wx_headers, owner=None, scanned=wx_uid)
+    assert res["verified"] is True
+    assert res["owner_qq"] == wx_uid
+
+    store = CredentialStore(tmp_path)
+    store.save(
+        wx_uid,
+        wx_headers,
+        verified=True,
+        consent_at=CONSENT_AT,
+        initiator_qq=OWNER,
+        team_id=123,
+        team_name="虚构测试队",
+        role=ROLE,
+        nickname="微信昵称",
+        avatar="https://example.invalid/wx.jpg",
+        refresh_token="FAKE_WX_REFRESH_TOKEN_1",
+    )
+    assert store.usable(wx_uid)["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_1"
+    assert store.usable_for_initiator(OWNER)["owner_qq"] == wx_uid
+    assert "refresh_token" not in store.rows()[0]
+
+    class RefreshClient:
+        def __init__(self, payload):
+            self.payload = payload
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return Response(self.payload)
+
+    r_client = RefreshClient({
+        "access_token": "FAKE_WX_ACCESS_TOKEN_2",
+        "refresh_token": "FAKE_WX_REFRESH_TOKEN_2",
+        "openid": wx_uid,
+        "expires_in": 7200,
+    })
+    new_at, new_rt = asyncio.run(
+        refresh_wechat_token(wx_headers, "FAKE_WX_REFRESH_TOKEN_1", client=r_client)
+    )
+    assert new_at == "FAKE_WX_ACCESS_TOKEN_2"
+    assert new_rt == "FAKE_WX_REFRESH_TOKEN_2"
+    assert store.update_tokens(
+        wx_uid,
+        expected_headers=wx_headers,
+        access_token=new_at,
+        refresh_token=new_rt,
+    )
+    updated = store.usable(wx_uid)
+    assert updated["headers"]["T-ACCESS-TOKEN"] == "FAKE_WX_ACCESS_TOKEN_2"
+    assert updated["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_2"
+    assert store.delete(OWNER) is True
+    assert store.usable(wx_uid) is None

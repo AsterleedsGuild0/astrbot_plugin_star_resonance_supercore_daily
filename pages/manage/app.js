@@ -102,7 +102,7 @@ function avatar(url, label, extraClass = "") {
   return `<span class="avatar ${extraClass}" aria-hidden="true"><span class="avatar-initial">${initial}</span>${img}</span>`;
 }
 
-const qqAvatar = (qq) => (qq ? `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(qq)}&s=100` : null);
+const qqAvatar = (qq) => (qq && /^\d+$/.test(String(qq)) ? `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(qq)}&s=100` : null);
 const groupAvatar = (gid) => `https://p.qlogo.cn/gh/${encodeURIComponent(gid)}/${encodeURIComponent(gid)}/100`;
 
 document.addEventListener("error", (event) => {
