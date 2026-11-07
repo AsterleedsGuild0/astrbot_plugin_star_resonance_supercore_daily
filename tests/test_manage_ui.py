@@ -2092,3 +2092,86 @@ vm.runInContext(prefix + "\n" + schedPart, context);
         errors="replace",
     )
     assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_notifications_group_view_explains_unknown_and_stale_membership():
+    """#43：名单读不到时说明「无法确认」，人已退群时标出失效订阅。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const elements = {
+  "notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}},
+  "notify-global": {innerHTML: "", setAttribute() {}, addEventListener() {}},
+};
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+notifications.data = {
+  now: "2026-11-09T10:00:00+08:00",
+  switches: {notify_all_done: true, notify_rewards: true},
+  person_groups: [],
+  groups: [
+    // 名单读不到：既不能说「群里没人」，也不该把所有人列出来。
+    {platform_id: "aiocqhttp", group_id: "111111", group_name: "读不到名单的群",
+     full_delivery: false, team_count: 0, subscriber_count: 0, card_count: 0,
+     members_known: false, stale_subscribers: [], members: []},
+    // 名单正常，但老数据里存着一条「人已不在本群」的订阅。
+    {platform_id: "aiocqhttp", group_id: "222222", group_name: "有失效订阅的群",
+     full_delivery: true, team_count: 1, subscriber_count: 1, card_count: 0,
+     members_known: true, stale_subscribers: ["1009"],
+     members: [
+       {qq: "1001", source: "team", subscribed: true, in_queue: true, notify_card: false,
+        reminder_windows: [], workday_dnd: false, failure_notify: false},
+     ]},
+    // 名单正常且没人：这才是「群里没有队员」。
+    {platform_id: "aiocqhttp", group_id: "333333", group_name: "空群",
+     full_delivery: false, team_count: 0, subscriber_count: 0, card_count: 0,
+     members_known: true, stale_subscribers: [], members: []},
+  ],
+  people: [],
+};
+notifications.view = "groups";
+renderNotifications();
+this.html = $("notify-content").innerHTML;
+`, context);
+
+const html = context.html;
+const visible = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+// 名单读不到：明确说明，而不是显示「还没有成员被对应到小队」。
+assert(visible.includes("群成员名单读取失败，暂时无法确认谁在这个群里。"));
+// 人已退群：标出失效订阅的 QQ。
+assert(visible.includes("1009") && visible.includes("已不在本群"));
+assert(html.includes("notify-warn"));
+// 名单正常但没人：给的是「群里没有队员」，与「读不到」区分开。
+assert(visible.includes("这个群里还没有小队队员。"));
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
