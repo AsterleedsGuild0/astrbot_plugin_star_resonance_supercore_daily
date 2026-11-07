@@ -3510,12 +3510,25 @@ class SupercoreCheckin(Star):
             allow_mention=allow_here,
         )
         all_done = bool(rows) and all(row["done"] for row in rows)
+        # #40 的两个全局开关只影响投递，不影响领取与去重台账：被关掉的提示不记账，
+        # 重新打开后当天仍可补发。默认都开启，升级后行为与之前完全一致。
+        notify_all_done = bool(settings.get("notify_all_done", True))
+        notify_rewards = bool(settings.get("notify_rewards", True))
+        if not notify_rewards:
+            reward_notices = []
+            auto_claimed_notices = []
         # 群 A 静默不等于整个小队静默：其他订阅群可能还有没 @ 过的人，
         # 所以这里只决定「群 A 发不发」，不能直接 return。
         send_group_a = True
         if day["all_done_sent"]:
             if not invalid_owners and not auto_claimed_notices:
                 send_group_a = False
+            reward_notices = []
+            include_card = False
+        elif all_done and not notify_all_done:
+            # 关闭完成提示后，这个时刻只剩凭证失效与代领回执值得发送；
+            # 卡片也不再发，避免「静默的完成样式卡片」误导。
+            send_group_a = bool(invalid_owners or auto_claimed_notices)
             reward_notices = []
             include_card = False
         elif goal_reached:
@@ -3550,7 +3563,7 @@ class SupercoreCheckin(Star):
                     f"{reminder.REMINDER_MARKER}{team_name}\n已达成本月奖励目标（{goal_points} 分）"
                 )
             )
-        elif all_done:
+        elif all_done and notify_all_done:
             chain.append(Comp.Plain(reminder.all_done_text(team_name)))
         elif pending:
             chain.append(
@@ -3642,7 +3655,8 @@ class SupercoreCheckin(Star):
                     {tier_key: qqs for tier_key, _, qqs in auto_claimed_notices},
                     today,
                 )
-            if all_done and not goal_reached and not day["all_done_sent"]:
+            # 关闭完成提示时不记账：重新打开后当天仍应补发一次。
+            if all_done and notify_all_done and not goal_reached and not day["all_done_sent"]:
                 self.store.mark_all_done_sent(team["team_id"])
             if invalid_owners and not goal_reached:
                 self.store.acknowledge_invalid_owners(team["team_id"], invalid_owners)
@@ -3687,6 +3701,12 @@ class SupercoreCheckin(Star):
         )
         if not groups:
             return
+        # #40：副群与登记群共用同一份开关语义，避免出现「登记群关了、副群还在催」。
+        notify_rewards = bool(settings.get("notify_rewards", True))
+        notify_all_done = bool(settings.get("notify_all_done", True))
+        if not notify_rewards:
+            reward_notices = []
+            auto_claimed_notices = []
         platform_id = str(team["platform_id"])
         today_pending = self._pending_qqs(rows)
         for group_id in groups:
@@ -4624,6 +4644,7 @@ class SupercoreCheckin(Star):
                 "notify_card": bool(updated.get("notify_card", False)),
             }
         )
+
     async def panel_claim_member(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:

@@ -53,6 +53,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # 小队成行礼与积分档位礼包的自动领取。开启后会用各队员本人凭证真正
     # 提交领取请求；关闭时只领每日签到积分。
     "auto_team_rewards": True,
+    # 通知开关（#40）：只影响投递，不影响领取与记账。默认开启，升级后行为不变。
+    # 全员已签后是否发完成提示与卡片；关闭时该时刻只剩凭证失效提示。
+    "notify_all_done": True,
+    # 领奖提示与代领回执；关闭时签到提醒与凭证失效提示照常。
+    "notify_rewards": True,
 }
 CARD_THEMES = ("light", "dark")
 WEB_THEMES = ("auto", "light", "dark")
@@ -398,7 +403,13 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError("群卡片配色只能是 light 或 dark")
     if merged.get("web_theme") not in WEB_THEMES:
         raise SettingsError("WebUI 配色只能是 auto、light 或 dark")
-    for key in ("private_login_enabled", "group_login_enabled", "auto_team_rewards"):
+    for key in (
+        "private_login_enabled",
+        "group_login_enabled",
+        "auto_team_rewards",
+        "notify_all_done",
+        "notify_rewards",
+    ):
         if type(merged.get(key)) is not bool:
             raise SettingsError(f"{key} 必须是布尔值")
     return merged
