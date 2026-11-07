@@ -722,6 +722,49 @@ function memberPrefsControl(member, team) {
   return `<button class="btn btn-quiet btn-small member-prefs-trigger${hasCustom ? " is-configured" : ""}" type="button" data-action="member-prefs" data-team="${esc(team.team_id)}" data-member="${esc(memberKey)}" aria-expanded="${selected}" aria-controls="member-prefs-${esc(team.team_id)}">提醒时段：${esc(summary)}</button>`;
 }
 
+function notifyGroupLabel(pair) {
+  const group = (state.overview?.bindings || []).find(
+    (item) => String(item.platform_id) === String(pair.platform_id) && String(item.group_id) === String(pair.group_id)
+  );
+  const name = group?.group_name || "";
+  return name ? `${name}（${pair.group_id}）` : String(pair.group_id);
+}
+
+function notifyGroupsEditor(team, editor) {
+  const current = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
+  const registered = String(team.group_id || "");
+  const chips = current.length
+    ? current.map((pair) => {
+      const key = `${pair.platform_id}:${pair.group_id}`;
+      const mark = String(pair.group_id) === registered ? '<span class="mapping-auto">登记群</span>' : "";
+      return `<li class="time-chip"><span class="num">${esc(notifyGroupLabel(pair))}</span>${mark}<button type="button" class="time-remove" data-action="remove-notify-group" data-pair="${esc(key)}" aria-label="移出 ${esc(pair.group_id)}" ${editor.saving ? "disabled" : ""}>${ICONS.close}</button></li>`;
+    }).join("")
+    : '<li class="list-empty">一个通知群都没有订阅：卡片里仍显示名字，但不会被 @</li>';
+  const candidates = (state.overview?.bindings || []).filter(
+    (item) => !current.some((pair) => String(pair.platform_id) === String(item.platform_id) && String(pair.group_id) === String(item.group_id))
+  );
+  const options = candidates
+    .map((item) => `<option value="${esc(`${item.platform_id}:${item.group_id}`)}">${esc(item.group_name ? `${item.group_name}（${item.group_id}）` : item.group_id)}</option>`)
+    .join("");
+  return `<div class="notify-groups-block">
+    <div class="member-prefs-head"><strong>通知群</strong>
+      <small>与群内指令「超核 在此通知」「超核 此处不通知」共用同一份跨月设置；可多选，也可以一个都不订阅。</small></div>
+    <ul class="time-list member-window-list">${chips}</ul>
+    <div class="member-prefs-controls">
+      <label class="field"><span>添加通知群（仅列已绑定的群）</span>
+        <select name="notify_group" ${editor.saving || !candidates.length ? "disabled" : ""}>${options || '<option value="">没有可添加的已绑定群</option>'}</select></label>
+      <button class="btn btn-quiet btn-small" type="button" data-action="add-notify-group" data-team="${esc(team.team_id)}" ${editor.saving || !candidates.length ? "disabled" : ""}>添加</button>
+    </div>
+    <div class="member-prefs-switches">
+      <button class="switch" type="button" data-action="toggle-notify-card" role="switch" aria-checked="${editor.notifyCard ? "true" : "false"}" ${editor.saving ? "disabled" : ""}>
+        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+        <span class="switch-label">通知卡片</span>
+        <span class="switch-note">在登记群以外的通知群也附上小队卡片；登记群始终附卡片</span>
+      </button>
+    </div>
+  </div>`;
+}
+
 function memberPrefsEditor(team) {
   const editor = state.memberPrefs;
   if (editor?.team !== team.team_id) return "";
@@ -752,6 +795,7 @@ function memberPrefsEditor(team) {
           <span class="switch-note">法定工作日（含调休上班日）08:00–18:00 不 @，休息日照常提醒</span>
         </button>
       </div>
+      ${notifyGroupsEditor(team, editor)}
       <div class="member-prefs-actions">
         <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
         <button class="btn btn-quiet btn-small" type="button" data-action="clear-member-windows" ${editor.saving ? "disabled" : ""}>恢复全天可 @</button>
@@ -2416,6 +2460,8 @@ document.addEventListener("click", async (event) => {
       member: memberKey,
       windows: Array.isArray(member.reminder_windows) ? [...member.reminder_windows] : [],
       workdayDnd: member.workday_dnd === true,
+      notifyGroups: Array.isArray(member.notify_groups) ? member.notify_groups.map((pair) => ({...pair})) : [],
+      notifyCard: member.notify_card === true,
       startInput: "18:00",
       endInput: "24:00",
       saving: false,
@@ -2483,6 +2529,38 @@ document.addEventListener("click", async (event) => {
       editor.windows = rawInput.value.split(",").map((s) => s.trim()).filter(Boolean);
     }
     editor.workdayDnd = !editor.workdayDnd;
+    renderTeams();
+    enhanceMemberPrefsPickers(editor.team);
+  } else if (action === "add-notify-group") {
+    const editor = state.memberPrefs;
+    if (!editor || editor.saving) return;
+    const form = target.closest(".member-prefs-form");
+    const select = form?.querySelector('select[name="notify_group"]');
+    const value = String(select?.value || "");
+    if (!value.includes(":")) return;
+    const [platformId, groupId] = value.split(":");
+    editor.notifyGroups = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
+    if (!editor.notifyGroups.some((pair) => String(pair.platform_id) === platformId && String(pair.group_id) === groupId)) {
+      editor.notifyGroups = [...editor.notifyGroups, {platform_id: platformId, group_id: groupId}];
+    }
+    editor.error = "";
+    renderTeams();
+    enhanceMemberPrefsPickers(editor.team);
+  } else if (action === "remove-notify-group") {
+    const editor = state.memberPrefs;
+    if (!editor || editor.saving) return;
+    const pair = String(target.dataset.pair || "");
+    editor.notifyGroups = (Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [])
+      .filter((item) => `${item.platform_id}:${item.group_id}` !== pair);
+    editor.error = "";
+    renderTeams();
+    enhanceMemberPrefsPickers(editor.team);
+  } else if (action === "toggle-notify-card") {
+    const fromKeyboard = event.detail === 0;
+    if (!fromKeyboard && !event.target.closest(".switch-track")) return;
+    const editor = state.memberPrefs;
+    if (!editor || editor.saving) return;
+    editor.notifyCard = !editor.notifyCard;
     renderTeams();
     enhanceMemberPrefsPickers(editor.team);
   } else if (action === "member-checkin") {
@@ -2939,6 +3017,8 @@ document.addEventListener("submit", async (event) => {
       qq: member?.qq ? String(member.qq) : "",
       reminder_windows: rawText,
       workday_dnd: Boolean(editor.workdayDnd),
+      notify_groups: Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [],
+      notify_card: Boolean(editor.notifyCard),
     });
     state.memberPrefs = null;
     await loadOverview();

@@ -1,0 +1,296 @@
+"""#25 提醒按队员自选通知群投递的验收测试。"""
+
+from __future__ import annotations
+
+import asyncio
+
+from test_server_team_flow import (
+    CAPTAIN,
+    OWNER,
+    create,
+    mentions,
+    setup,
+    texts,
+)
+GROUP_A = "123456"
+GROUP_B = "654321"
+GROUP_C = "777777"
+
+
+def bind(plugin, *group_ids, platform="aiocqhttp"):
+    plugin.store.update_settings(
+        {
+            "bindings": [
+                {"platform_id": platform, "group_id": group_id}
+                for group_id in group_ids
+            ]
+        }
+    )
+
+
+def set_bot_members(module, plugin, members_by_group):
+    """给每个群一份独立成员名单；缺省沿用群 A 的名单。"""
+    bot = plugin.context.get_platform_inst("aiocqhttp").bot
+    base = list(bot.members)
+    lookup = dict(members_by_group)
+
+    async def call_action(action, **kwargs):
+        if action == "get_group_member_list":
+            return lookup.get(str(kwargs.get("group_id")), base)
+        if action == "get_login_info":
+            return {"user_id": 42, "nickname": "签到机器人"}
+        if action == "get_group_list":
+            return bot.groups
+        if action == "get_group_info":
+            return next(
+                (
+                    group
+                    for group in bot.groups
+                    if group["group_id"] == kwargs.get("group_id")
+                ),
+                {},
+            )
+        if action == "get_friend_list":
+            return bot.friends
+        raise AssertionError(action)
+
+    bot.call_action = call_action
+    return base
+
+
+def members(*qqs):
+    return [{"user_id": qq, "card": f"示例{qq}"} for qq in ("42", *qqs)]
+
+
+def subscribe(plugin, qq, *group_ids, card=False, platform="aiocqhttp"):
+    plugin.store.update_user_settings(
+        platform,
+        qq,
+        notify_groups=[
+            {"platform_id": platform, "group_id": group_id}
+            for group_id in group_ids
+        ],
+        notify_card=card,
+    )
+
+
+def unsubscribe_all(plugin, qq, *, platform="aiocqhttp"):
+    """显式写入空订阅（区别于「从未设置」的默认值）。"""
+    plugin.store.update_user_settings(platform, qq, notify_groups=[])
+
+
+def sent_to(context, group_id, platform="aiocqhttp"):
+    umo = f"{platform}:GroupMessage:{group_id}"
+    return [chain for origin, chain in context.sent if origin == umo]
+
+
+def test_member_who_moved_to_another_group_is_mentioned_only_there(
+    tmp_path, monkeypatch
+):
+    """验收 4 的自动化版本：在群 B 订阅、在群 A 退订后，只在该群被 @。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    set_bot_members(
+        module,
+        plugin,
+        {
+            GROUP_A: members(OWNER),
+            # OWNER 已不在群 A，只在群 B。
+            GROUP_B: members(OWNER),
+        },
+    )
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_B)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        group_a = sent_to(context, GROUP_A)
+        group_b = sent_to(context, GROUP_B)
+        assert len(group_a) == 1 and len(group_b) == 1
+        # 群 A 仍是完整提醒（含卡片），但不再 @ 未订阅者。
+        assert mentions(module, group_a[0]) == []
+        assert any(isinstance(seg, module.Comp.Image) for seg in group_a[0].chain)
+        # 群 B 只发订阅者文字提醒并 @ 他（同一时刻可能有多条提示，只断言去重后的人）。
+        assert set(mentions(module, group_b[0])) == {OWNER}
+        assert "今天尚未签到" in texts(module, group_b[0])
+        # 副群默认不附卡片。
+        assert not any(isinstance(seg, module.Comp.Image) for seg in group_b[0].chain)
+
+    asyncio.run(scenario())
+
+
+def test_member_subscribed_to_two_groups_is_notified_in_both(tmp_path, monkeypatch):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B, GROUP_C)
+    set_bot_members(
+        module,
+        plugin,
+        {
+            GROUP_A: members(OWNER, CAPTAIN),
+            GROUP_B: members(OWNER, CAPTAIN),
+            GROUP_C: members(OWNER, CAPTAIN),
+        },
+    )
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_A, GROUP_B)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        assert set(mentions(module, sent_to(context, GROUP_A)[0])) == {OWNER}
+        assert set(mentions(module, sent_to(context, GROUP_B)[0])) == {OWNER}
+        # 群 C 没有任何订阅者，一条都不发。
+        assert sent_to(context, GROUP_C) == []
+    asyncio.run(scenario())
+
+
+def test_zero_subscriptions_means_never_mentioned_but_still_on_card(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+
+    async def scenario():
+        await create(plugin)
+        unsubscribe_all(plugin, OWNER)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        chain = sent_to(context, GROUP_A)[0]
+        assert mentions(module, chain) == []
+        # 卡片照常发送，名单里仍有他。
+        assert any(isinstance(seg, module.Comp.Image) for seg in chain.chain)
+        assert "已改为在其他通知群提醒" in texts(module, chain)
+
+    asyncio.run(scenario())
+
+
+def test_reward_notice_is_mentioned_once_even_with_two_subscriptions(
+    tmp_path, monkeypatch
+):
+    """同一条领奖提示对同一个人一天只 @ 一次：群 A 先发，副群不重复。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_A, GROUP_B)
+        await plugin._run_claims()
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        group_a_text = texts(module, sent_to(context, GROUP_A)[0])
+        assert "已代为领取" in group_a_text
+        # 群 A 已经 @ 过，群 B 不再重复同一条提示。
+        group_b = sent_to(context, GROUP_B)
+        if group_b:
+            assert "已代为领取" not in texts(module, group_b[0])
+            assert "请前往活动页领取" not in texts(module, group_b[0])
+
+    asyncio.run(scenario())
+
+
+def test_notify_card_switch_attaches_card_in_secondary_group(tmp_path, monkeypatch):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    set_bot_members(
+        module,
+        plugin,
+        {GROUP_A: members(OWNER), GROUP_B: members(OWNER)},
+    )
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_B, card=True)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        chain = sent_to(context, GROUP_B)[0]
+        assert any(isinstance(seg, module.Comp.Image) for seg in chain.chain)
+
+    asyncio.run(scenario())
+
+
+def test_secondary_group_is_skipped_when_membership_check_fails(
+    tmp_path, monkeypatch
+):
+    """Bot 不在群、或成员名单读不到时跳过该群，不改发到别的群。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B, GROUP_C)
+    set_bot_members(
+        module,
+        plugin,
+        {
+            GROUP_A: members(OWNER),
+            # Bot 不在群 B。
+            GROUP_B: [{"user_id": 999, "card": "路人"}],
+            # 群 C 成员名单读取失败。
+            GROUP_C: None,
+        },
+    )
+    bot = plugin.context.get_platform_inst("aiocqhttp").bot
+    original = bot.call_action
+
+    async def flaky(action, **kwargs):
+        if (
+            action == "get_group_member_list"
+            and str(kwargs.get("group_id")) == GROUP_C
+        ):
+            raise RuntimeError("member list unavailable")
+        return await original(action, **kwargs)
+
+    bot.call_action = flaky
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_B, GROUP_C)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        assert sent_to(context, GROUP_B) == []
+        assert sent_to(context, GROUP_C) == []
+        # 群 A 照常发（OWNER 已退订群 A，所以只发卡片文字）。
+        assert len(sent_to(context, GROUP_A)) == 1
+
+    asyncio.run(scenario())
+
+
+def test_unbound_group_subscription_is_ignored(tmp_path, monkeypatch):
+    """订阅里残留的未绑定群不投递。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+
+    async def scenario():
+        await create(plugin)
+        subscribe(plugin, OWNER, GROUP_B, GROUP_C)
+        # 解绑群 B 与群 C，只剩群 A。
+        bind(plugin, GROUP_A)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        assert sent_to(context, GROUP_B) == []
+        assert sent_to(context, GROUP_C) == []
+
+    asyncio.run(scenario())
+
+
+def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
+    """退出提醒队列后默认不订阅任何群，群 A 也不再 @。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+
+    async def scenario():
+        team = await create(plugin)
+        plugin.store.leave_team(team["team_id"], OWNER)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        chain = sent_to(context, GROUP_A)[0]
+        assert OWNER not in mentions(module, chain)
+
+    asyncio.run(scenario())

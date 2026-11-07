@@ -1341,3 +1341,85 @@ vm.runInContext(prefix + "\n" + schedPart + "\n" + testBody, context);
         errors="replace",
     )
     assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_member_notify_groups_editor_renders_and_edits():
+    """队员卡片可增删通知群、切换通知卡片；候选只列已绑定的群。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const elements = {
+  "teams-content": {innerHTML: "", hidden: false},
+  "teams-loading": {hidden: true},
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || {value: "", innerHTML: "", hidden: false, textContent: "", setAttribute() {}, addEventListener() {}},
+    querySelector: () => null,
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(source, context);
+vm.runInContext(`
+state.overview = {
+  activity: {active: true, days_left: 20},
+  bindings: [
+    {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群"},
+    {platform_id: "aiocqhttp", group_id: "654321", group_name: "副群甲"},
+  ],
+};
+const member = {
+  member_id: "11", number: 1, qq: "1001", label: "青岚", group_label: "群中青岚",
+  mapped: true, reminder_enabled: true, checkin_status: "pending", source: "server",
+  reminder_windows: [], workday_dnd: false,
+  notify_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
+  notify_card: false,
+};
+const team = {team_id: "t1", group_id: "123456", server_team_id: "7001", members: [member], points: 10, bound: true, done_today: 0, member_count: 1};
+state.memberPrefs = {
+  team: "t1", member: "11", windows: [], workdayDnd: false,
+  notifyGroups: [{platform_id: "aiocqhttp", group_id: "123456"}],
+  notifyCard: false, startInput: "18:00", endInput: "24:00", saving: false, error: "",
+};
+this.html = memberPrefsEditor(team);
+// 已订阅的群显示「登记群」标记，未订阅的群出现在下拉候选里
+this.hasRegisteredMark = this.html.includes("登记群");
+this.hasAddAction = this.html.includes('data-action="add-notify-group"');
+this.hasRemoveAction = this.html.includes('data-action="remove-notify-group"');
+this.hasCardToggle = this.html.includes('data-action="toggle-notify-card"');
+this.optionsOnlyBound = this.html.includes("654321") && !this.html.includes("999999");
+// 通知卡片开关回显
+state.memberPrefs.notifyCard = true;
+this.htmlOn = memberPrefsEditor(team);
+this.cardOn = this.htmlOn.includes('aria-checked="true"');
+// 一个都不订阅时给出明确说明
+state.memberPrefs.notifyGroups = [];
+this.emptyHTML = memberPrefsEditor(team);
+this.emptyNote = this.emptyHTML.includes("一个通知群都没有订阅");
+`, context);
+assert(context.hasRegisteredMark);
+assert(context.hasAddAction);
+assert(context.hasRemoveAction);
+assert(context.hasCardToggle);
+assert(context.optionsOnlyBound);
+assert(context.cardOn);
+assert(context.emptyNote);
+"""
+    subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )

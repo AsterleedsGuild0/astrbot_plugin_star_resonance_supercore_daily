@@ -25,6 +25,9 @@ def test_filters_members_not_in_group():
     assert reason is None
 
 
-def test_no_team_member_left_in_group():
+def test_no_team_member_left_in_group_still_sends_card():
+    """#25：队员可以只在其他已绑定群被 @，登记群仍要发卡片与名单。"""
     ok, present, reason = membership_check(members("1", "9999"), "1", TEAM)
-    assert (ok, present, reason) == (False, [], "member_not_in_group")
+    assert ok is True
+    assert present == []
+    assert reason is None

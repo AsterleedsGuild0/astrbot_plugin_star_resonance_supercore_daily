@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
-from . import rewards, timeutil
+from . import notify, rewards, timeutil
 
 STATE_SCHEMA_VERSION = 1
 DEFAULT_GOAL_POINTS = 100
@@ -70,6 +70,9 @@ PERSONAL_FAILURE_KINDS = (
 
 MAX_TEAM_MEMBERS = 5
 MAX_BINDINGS = 50
+
+# 区分「不修改该字段」与「显式写入 None（恢复默认订阅）」。
+_UNSET = object()
 
 
 class SettingsError(ValueError):
@@ -141,6 +144,9 @@ def _default_user_entry() -> dict[str, Any]:
         "failure_notify": False,
         "reminder_windows": [],
         "workday_dnd": False,
+        # None = 从未设置，投递时按 default_groups 计算；[] = 显式不订阅任何群。
+        "notify_groups": None,
+        "notify_card": False,
     }
 
 
@@ -186,6 +192,8 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
                     entry.get("reminder_windows", [])
                 ),
                 "workday_dnd": bool(entry.get("workday_dnd", False)),
+                "notify_groups": notify.clean_groups(entry.get("notify_groups")),
+                "notify_card": bool(entry.get("notify_card", False)),
             }
             for extra_key, extra_val in entry.items():
                 if extra_key not in kept:
@@ -625,6 +633,8 @@ class Store:
                     stored.get("reminder_windows", [])
                 ),
                 "workday_dnd": bool(stored.get("workday_dnd", False)),
+                "notify_groups": notify.clean_groups(stored.get("notify_groups")),
+                "notify_card": bool(stored.get("notify_card", False)),
                 **{
                     key: copy.deepcopy(value)
                     for key, value in stored.items()
@@ -633,6 +643,8 @@ class Store:
                         "failure_notify",
                         "reminder_windows",
                         "workday_dnd",
+                        "notify_groups",
+                        "notify_card",
                     }
                 },
             }
@@ -646,6 +658,13 @@ class Store:
     def workday_dnd_enabled(self, platform_id: str, qq: str) -> bool:
         return bool(self.user_settings(platform_id, qq).get("workday_dnd", False))
 
+    def notify_groups(self, platform_id: str, qq: str) -> list[dict[str, str]] | None:
+        """返回原始订阅值：`None` 表示从未设置，列表表示显式订阅（可能为空）。"""
+        return self.user_settings(platform_id, qq).get("notify_groups")
+
+    def notify_card_enabled(self, platform_id: str, qq: str) -> bool:
+        return bool(self.user_settings(platform_id, qq).get("notify_card", False))
+
     def update_user_settings(
         self,
         platform_id: str,
@@ -654,6 +673,8 @@ class Store:
         failure_notify: bool | None = None,
         reminder_windows: str | list[str] | None = None,
         workday_dnd: bool | None = None,
+        notify_groups: Any = _UNSET,
+        notify_card: bool | None = None,
     ) -> dict[str, Any]:
         """校验并原子写入指定平台与 QQ 的个人设置（跨月保留）。"""
         if not isinstance(platform_id, str) or not platform_id.strip():
@@ -665,11 +686,19 @@ class Store:
             raise SettingsError("失败提醒开关必须是布尔值")
         if workday_dnd is not None and type(workday_dnd) is not bool:
             raise SettingsError("工作日免打扰开关必须是布尔值")
+        if notify_card is not None and type(notify_card) is not bool:
+            raise SettingsError("通知卡片开关必须是布尔值")
         parsed_windows: list[str] | None = None
         if reminder_windows is not None:
             try:
                 parsed_windows = timeutil.parse_reminder_windows(reminder_windows)
             except ValueError as exc:
+                raise SettingsError(str(exc)) from exc
+        parsed_groups: list[dict[str, str]] | None = None
+        if notify_groups is not _UNSET:
+            try:
+                parsed_groups = notify.parse_groups(notify_groups)
+            except notify.NotifyError as exc:
                 raise SettingsError(str(exc)) from exc
         clean_platform = platform_id.strip()
         with self._lock:
@@ -690,6 +719,10 @@ class Store:
                 entry["reminder_windows"] = parsed_windows
             if workday_dnd is not None:
                 entry["workday_dnd"] = workday_dnd
+            if notify_groups is not _UNSET:
+                entry["notify_groups"] = parsed_groups
+            if notify_card is not None:
+                entry["notify_card"] = notify_card
             bucket[clean_qq] = entry
             _write_json(self.users_path, updated)
             self.users = updated
@@ -1152,7 +1185,7 @@ class Store:
             if member is None:
                 raise TeamError("活动队员不存在")
             if qq not in _group_qqs(group_members):
-                raise TeamError("只能对应本群成员")
+                raise TeamError("只能对应已绑定群的成员")
             if any(
                 key != str(member_id) and value.get("reminder_qq") == qq
                 for key, value in members.items()

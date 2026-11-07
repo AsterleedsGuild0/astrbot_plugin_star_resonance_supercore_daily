@@ -915,7 +915,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
         },
     )
     assert plugin.credentials.get(ALT_QQ) is None
-    assert "只能对应本群成员" in ev_absent.sent[-1].payload[1]
+    assert "只能对应已绑定群的成员" in ev_absent.sent[-1].payload[1]
     plugin.store.update_settings(
         {"bindings": [{"platform_id": "aiocqhttp", "group_id": "123456"}]}
     )

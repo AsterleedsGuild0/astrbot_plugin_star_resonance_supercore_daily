@@ -93,7 +93,12 @@ def membership_check(
     self_id: str | None,
     team: dict[str, Any],
 ) -> tuple[bool, list[str], str | None]:
-    """返回 (是否可以发送, 仍在群内的队员, 跳过原因)。"""
+    """返回 (是否可以发送, 仍在群内的队员, 跳过原因)。
+
+    放行条件只看「Bot 在不在这个群」：小队成员可能全部对应在其他已绑定群，
+    登记群仍要照常发卡片与名单（#25）。队员在不在群里只影响能不能被 @，
+    由 `present` 交给调用方过滤。
+    """
     if members is None:
         return False, [], "target_existence_unknown"
     if self_id is None:
@@ -102,6 +107,4 @@ def membership_check(
     if self_id not in ids:
         return False, [], "group_membership_missing"
     present = [qq for qq in team.get("members", []) if qq in ids]
-    if not present:
-        return False, [], "member_not_in_group"
     return True, present, None

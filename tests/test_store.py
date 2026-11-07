@@ -298,6 +298,8 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
         "failure_notify": False,
         "reminder_windows": [],
         "workday_dnd": False,
+        "notify_groups": None,
+        "notify_card": False,
     }
 
     saved = store.set_failure_notify("bot-a", "1001", True)
@@ -305,6 +307,8 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
         "failure_notify": True,
         "reminder_windows": [],
         "workday_dnd": False,
+        "notify_groups": None,
+        "notify_card": False,
     }
     assert store.failure_notify_enabled("bot-a", "1001") is True
     assert store.failure_notify_enabled("bot-b", "1001") is False
@@ -338,6 +342,8 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
         "failure_notify": True,
         "reminder_windows": ["12:00-13:00", "19:00-24:00"],
         "workday_dnd": True,
+        "notify_groups": None,
+        "notify_card": False,
     }
 def test_delete_team_removes_day_records(tmp_path):
     store, _ = make_store(tmp_path)

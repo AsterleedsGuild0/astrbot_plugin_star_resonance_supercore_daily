@@ -1026,6 +1026,9 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
         "失败提醒",
         "提醒时段",
         "工作日免打扰",
+        "在此通知",
+        "此处不通知",
+        "通知卡片",
     ]
 
 

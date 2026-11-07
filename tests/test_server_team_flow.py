@@ -884,7 +884,7 @@ def test_panel_mapping_validates_current_group_and_authentication(
             assert res[0] == "error" and res[2] == 400
         module.request.body = {"member_id": "33", "qq": "990000088"}
         res = await plugin.panel_map_member(team["team_id"])
-        assert res[0] == "error" and res[2] == 400 and "本群" in res[1]
+        assert res[0] == "error" and res[2] == 400 and "已绑定群" in res[1]
         module.request.body = {"member_id": "33", "qq": f" {CROSS} "}
         assert (await plugin.panel_map_member(team["team_id"])) == (
             "json",
@@ -2649,6 +2649,8 @@ def test_panel_member_settings_auth_validation_and_sync(tmp_path, monkeypatch):
                 "reminder_windows": ["20:00-24:00"],
                 "workday_dnd": True,
                 "failure_notify": False,
+                "notify_groups": None,
+                "notify_card": False,
             },
         )
         view_res = await collect(

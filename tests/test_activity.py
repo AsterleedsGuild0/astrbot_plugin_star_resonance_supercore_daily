@@ -687,7 +687,7 @@ def test_mapping_rejects_duplicate_nonmember_and_other_team_occupation(harness):
     harness.manual(SPARE, group="992")
     for member_id, qq, message in (
         ("401", CAPTAIN, "已经对应"),
-        ("401", "990111099", "本群成员"),
+        ("401", "990111099", "已绑定群"),
         ("401", SPARE, "其他小队"),
         ("missing", REMINDER_ALT, "不存在"),
     ):
