@@ -4157,6 +4157,8 @@ h1 {
   color: var(--ink-2);
   font-size: 13px;
   line-height: 1.7;
+  /* 文案用 textContent 写入，需要保留其中的空行分段。 */
+  white-space: pre-line;
 }
 
 .modal-actions {

@@ -2062,11 +2062,38 @@ async function saveNotifyPerson(form) {
   }
 }
 
+const NOTIFY_SWITCH_META = {
+  notify_all_done: {
+    label: "全员已签提示",
+    off: "关闭后全员已签时不再发送完成提示与卡片；凭证失效提示与代领回执照常发送。当天已发过的那次不会撤回，重新打开后当天仍可补发。",
+  },
+  notify_rewards: {
+    label: "领奖提示与代领回执",
+    off: "关闭后不再催促未领取的奖励，也不再回执已代领的奖励；签到提醒、档位恭喜卡片与凭证失效提示不受影响。被关掉的提示不记账，重新打开后当天仍可补发。",
+  },
+};
+
 async function toggleNotifyGlobal(button) {
   const key = button.dataset.switchId;
   if (!key || notifications.saving.has(key)) return;
   const current = notifications.data?.switches?.[key] !== false;
   const next = !current;
+  // 关闭是「少发一类消息」，影响所有群，容易误触，所以只在关闭时二次确认。
+  if (!next) {
+    const meta = NOTIFY_SWITCH_META[key] || { label: "通知开关", off: "" };
+    openConfirm({
+      title: `关闭「${meta.label}」？`,
+      text: `${meta.off}\n\n这项设置影响所有群与所有人。`,
+      confirmText: "确认关闭",
+      onConfirm: () => applyNotifyGlobal(key, next),
+    });
+    return;
+  }
+  await applyNotifyGlobal(key, next);
+}
+
+async function applyNotifyGlobal(key, next) {
+  if (notifications.saving.has(key)) return;
   notifications.saving.add(key);
   renderNotifications();
   try {

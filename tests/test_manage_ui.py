@@ -1671,3 +1671,97 @@ def test_notifications_tab_sits_left_of_credentials():
 
     app = (root / "pages/manage/app.js").read_text(encoding="utf-8")
     assert 'const TABS = ["teams", "bindings", "schedule", "notifications", "credentials", "logs", "settings"];' in app
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_notify_global_switch_confirms_only_when_turning_off():
+    """#40：关闭全局开关要先二次确认，开启直接生效（避免误触关掉投递）。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const posted = [];
+const confirmCalls = [];
+const context = vm.createContext({
+  posted,
+  confirmCalls,
+  window: {
+    AstrBotPluginPage: {
+      apiPost: async (route, body) => { posted.push([route, body]); return {}; },
+      apiGet: async () => ({}),
+    },
+    matchMedia: () => ({matches: false}),
+  },
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: () => stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+// openConfirm / loadOverview / renderAll / showToast 都定义在被测片段之外，
+// 这里用桩覆盖，只记录调用而不弹窗、不发请求。
+vm.runInContext(`
+openConfirm = (opts) => confirmCalls.push(opts);
+showToast = () => {};
+loadOverview = async () => ({});
+renderAll = () => {};
+notifications.data = {switches: {notify_all_done: true, notify_rewards: true}};
+this.btn = (key) => ({dataset: {switchId: key}});
+`, context);
+
+(async () => {
+  // 开启方向：直接生效，不弹确认。
+  vm.runInContext('notifications.data.switches.notify_all_done = false;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_all_done"));
+  assert.equal(context.confirmCalls.length, 0, "turning on must not confirm");
+  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_all_done: true}]));
+
+  // 关闭方向：先确认，不直接写。
+  context.posted.length = 0;
+  vm.runInContext('notifications.data.switches.notify_rewards = true;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_rewards"));
+  assert.equal(context.posted.length, 0, "turning off must not write before confirming");
+  assert.equal(context.confirmCalls.length, 1);
+  const call = context.confirmCalls[0];
+  assert(call.title.includes("领奖提示与代领回执"), call.title);
+  assert(call.confirmText);
+  // 说明里必须写清影响范围与「不记账、可补发」，避免管理员以为消息永久丢失。
+  assert(call.text.includes("所有群"));
+  assert(call.text.includes("补发"));
+  assert(call.text.includes("签到提醒"), "must state what is unaffected");
+
+  // 确认后才真正写入。
+  await call.onConfirm();
+  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_rewards: false}]));
+
+  // 取消（不调用 onConfirm）则什么也不写。
+  context.posted.length = 0;
+  vm.runInContext('notifications.data.switches.notify_all_done = true;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_all_done"));
+  assert.equal(context.posted.length, 0);
+  assert.equal(context.confirmCalls.length, 2);
+  assert(context.confirmCalls[1].title.includes("全员已签提示"));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
