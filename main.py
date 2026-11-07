@@ -433,6 +433,7 @@ class SupercoreCheckin(Star):
             ("user-settings", self.panel_user_settings, "POST"),
             ("notifications", self.panel_notifications, "GET"),
             ("notification-queue", self.panel_notification_queue, "POST"),
+            ("group-checkin", self.panel_group_checkin, "POST"),
             ("logs", self.panel_logs, "GET"),
             ("log-level", self.panel_log_level, "GET"),
             ("log-level", self.panel_set_log_level, "POST"),
@@ -3488,7 +3489,13 @@ class SupercoreCheckin(Star):
             for tier in rewards.TIER_VALUES
             if points >= tier and tier not in sent_tiers
         ]
-        if crossed_tiers:
+        # #41 群级签到提醒开关：关闭后本群不再发签到提醒（@ 未签名单、状态卡片、
+        # 档位恭喜都算签到提醒），但领奖催促、代领回执与凭证失效提示照常，
+        # 自动领取完全不受影响（提醒时刻与领取时刻的推算不变）。
+        muted_checkin = self.store.checkin_muted(
+            str(team["platform_id"]), str(team["group_id"])
+        )
+        if crossed_tiers and not muted_checkin:
             await self._send_tier_congrats(
                 team=team,
                 members=members,
@@ -3533,6 +3540,13 @@ class SupercoreCheckin(Star):
             send_group_a = bool(invalid_owners or auto_claimed_notices)
             reward_notices = []
             include_card = False
+        elif muted_checkin:
+            # 本群关了签到提醒：不 @ 未签队员、不发状态卡片，但领奖催促、
+            # 代领回执与凭证失效提示照常，所以不能直接 return。
+            send_group_a = bool(
+                reward_notices or auto_claimed_notices or invalid_owners
+            )
+            include_card = False
         elif goal_reached:
             # 达标后仍要发送代领回执与催促，两者都为空的时刻群 A 才彻底静默。
             send_group_a = bool(reward_notices or auto_claimed_notices)
@@ -3558,6 +3572,10 @@ class SupercoreCheckin(Star):
         team_name = team.get("name") or "小队"
         chain: list[Any] = []
         if day["all_done_sent"]:
+            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
+        elif muted_checkin:
+            # 本群关了签到提醒：这条消息只承载领奖催促、代领回执与凭证失效，
+            # 所以标题不写未签名单，也不 @ 未签队员。
             chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
         elif goal_reached:
             chain.append(
@@ -3755,6 +3773,11 @@ class SupercoreCheckin(Star):
             )
             if all_done_sent and not here_invalid and not here_auto_claimed:
                 continue
+            # #41：该群关了签到提醒时，这里同样不发未签 @ 与状态卡片，
+            # 只保留领奖催促、代领回执与凭证失效提示。
+            muted_here = self.store.checkin_muted(platform_id, group_id)
+            if muted_here:
+                here_pending = []
             if (
                 not here_pending
                 and not here_rewards
@@ -3787,7 +3810,7 @@ class SupercoreCheckin(Star):
                     f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}：",
                 )
                 chain.extend(Comp.At(qq=qq) for qq in here_invalid)
-            want_card = any(
+            want_card = not muted_here and any(
                 notify.wants_card(
                     qq=qq,
                     stored_lookup=lambda q, p=platform_id: self.store.user_settings(p, q),
@@ -4796,6 +4819,8 @@ class SupercoreCheckin(Star):
                     "card_count": sum(
                         1 for person in subscriber_rows if person["notify_card"]
                     ),
+                    # #41 群级签到提醒开关：默认开启，只有显式关闭才为 True。
+                    "checkin_muted": self.store.checkin_muted(platform_id, group_id),
                     "members": members,
                 }
             )
@@ -4826,8 +4851,56 @@ class SupercoreCheckin(Star):
                 "person_groups": [
                     {**group} for group in notify.NOTIFY_PERSON_GROUPS
                 ],
+                # #41 定时页要提示「哪些群关了签到提醒」，这里直接给出关闭清单。
+                "muted_checkin_groups": [
+                    {
+                        "platform_id": item["platform_id"],
+                        "group_id": item["group_id"],
+                        "group_name": names.get(
+                            (item["platform_id"], item["group_id"])
+                        ),
+                    }
+                    for item in settings.get("muted_checkin_groups") or []
+                ],
                 "groups": groups,
                 "people": people,
+            }
+        )
+
+    async def panel_group_checkin(self):
+        """开关某个群的签到提醒（#41）。
+
+        只影响该群的签到提醒投递（@ 未签队员、状态卡片、档位恭喜），
+        自动领取、领奖催促、代领回执与凭证失效提示都不受影响。
+        """
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        platform_id = str(payload.get("platform_id") or "").strip()
+        group_id = str(payload.get("group_id") or "").strip()
+        muted = payload.get("muted")
+        if not platform_id or not group_id:
+            return error_response("请指定群", status_code=400)
+        if type(muted) is not bool:
+            return error_response("muted 必须是布尔值", status_code=400)
+        try:
+            self.store.set_checkin_muted(platform_id, group_id, muted)
+        except SettingsError as exc:
+            return error_response(str(exc), status_code=400)
+        logger.info(
+            "[超核签到] 面板切换群签到提醒 source=panel platform=%s group=%s muted=%s",
+            platform_id,
+            group_id,
+            str(muted).lower(),
+        )
+        return json_response(
+            {
+                "platform_id": platform_id,
+                "group_id": group_id,
+                "checkin_muted": muted,
             }
         )
 

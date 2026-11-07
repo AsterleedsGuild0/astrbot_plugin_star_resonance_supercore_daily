@@ -58,6 +58,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "notify_all_done": True,
     # 领奖提示与代领回执；关闭时签到提醒与凭证失效提示照常。
     "notify_rewards": True,
+    # 群级「签到提醒」开关（#41）：只记录被关闭的群，默认空表示全部开启，
+    # 老数据无需迁移。关闭后该群不发签到提醒（@ 与卡片），自动领取与
+    # 其他通知照常。
+    "muted_checkin_groups": [],
 }
 CARD_THEMES = ("light", "dark")
 WEB_THEMES = ("auto", "light", "dark")
@@ -264,6 +268,31 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     if len(normalized) > MAX_BINDINGS:
         raise SettingsError(f"最多绑定 {MAX_BINDINGS} 个群")
     merged["bindings"] = normalized
+
+    # 群级签到提醒开关（#41）：只保留仍然绑定的群，解绑后自动失效。
+    # 不挂在 bindings 项上，因为上面会把额外字段丢掉。
+    bound_pairs = {(item["platform_id"], item["group_id"]) for item in normalized}
+    muted = merged.get("muted_checkin_groups", [])
+    if not isinstance(muted, list):
+        raise SettingsError("关闭签到提醒的群必须是平台与群号对象列表")
+    muted_pairs: list[tuple[str, str]] = []
+    for item in muted:
+        if not isinstance(item, dict):
+            raise SettingsError("关闭签到提醒的群必须是平台与群号对象列表")
+        platform_id = str(item.get("platform_id") or "").strip()
+        group_id = str(item.get("group_id") or "").strip()
+        if not platform_id or not group_id:
+            raise SettingsError("关闭签到提醒的群必须包含 platform_id 与 group_id")
+        pair = (platform_id, group_id)
+        if pair not in bound_pairs:
+            # 已解绑的群静默失效，不当作错误：解绑与清理之间可能有时序差。
+            continue
+        if pair not in muted_pairs:
+            muted_pairs.append(pair)
+    merged["muted_checkin_groups"] = [
+        {"platform_id": platform_id, "group_id": group_id}
+        for platform_id, group_id in sorted(muted_pairs)
+    ]
 
     times = merged.get("reminder_times")
     if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
@@ -589,6 +618,38 @@ class Store:
                 binding["platform_id"] == platform_id and binding["group_id"] == group_id
                 for binding in self.settings["bindings"]
             )
+
+    def checkin_muted(self, platform_id: str, group_id: str) -> bool:
+        """该群的签到提醒是否已关闭（#41）。默认开启，只有显式关闭才为 True。"""
+        with self._locked():
+            return any(
+                item["platform_id"] == platform_id and item["group_id"] == group_id
+                for item in self.settings.get("muted_checkin_groups") or []
+            )
+
+    def set_checkin_muted(
+        self, platform_id: str, group_id: str, muted: bool
+    ) -> dict[str, Any]:
+        """打开或关闭某个群的签到提醒；只影响该群的提醒投递，不影响自动领取。"""
+        with self._locked():
+            if not self.is_bound(platform_id, group_id):
+                raise SettingsError("只能设置已绑定的群")
+            current = [
+                item for item in self.settings.get("muted_checkin_groups") or []
+            ]
+            pair = (platform_id, group_id)
+            kept = [
+                item
+                for item in current
+                if (item["platform_id"], item["group_id"]) != pair
+            ]
+            if muted:
+                kept.append({"platform_id": platform_id, "group_id": group_id})
+            self.settings = validate_settings(
+                {"muted_checkin_groups": kept}, self.settings
+            )
+            self._save_settings()
+            return self.settings_snapshot()
 
     def bind_group(self, platform_id: str, group_id: str) -> bool:
         """绑定一个群；已绑定时返回 False，新增绑定时返回 True。"""

@@ -28,6 +28,8 @@ const state = {
   times: [],
   claimTimes: [],
   linkChecks: [],
+  // #41 已关闭签到提醒的群清单，由通知模块写入，定时页据此显示红字提示。
+  checkinMutedGroups: [],
   // 群与小队默认只展开第一个群的第一支小队；其余折叠，状态只保存在本次会话。
   collapsed: { groups: new Set(), teams: new Set() },
   knownGroups: new Set(),
@@ -1661,6 +1663,8 @@ async function loadNotifications({ initial = false } = {}) {
       throw new Error("通知数据格式异常");
     }
     notifications.data = data;
+    // #41 定时页的「哪些群关了签到提醒」提示依赖这份清单。
+    state.checkinMutedGroups = data.muted_checkin_groups || [];
     if (status) {
       const people = data.people.length;
       const groups = data.groups.length;
@@ -1831,15 +1835,27 @@ function notifyGroupsHTML(data) {
     const rows = members.length
       ? members.map((member) => notifyGroupMemberRow(member, group, data)).join("")
       : '<li class="list-empty">还没有任何成员被对应到小队。</li>';
-    return `<section class="notify-block notify-group-card">
+    // #41 群级签到提醒开关：关掉只停本群的 @ 与状态卡片，自动领取照常。
+    const checkinMuted = group.checkin_muted === true;
+    const checkinKey = `checkin:${group.platform_id}:${group.group_id}`;
+    return `<section class="notify-block notify-group-card${checkinMuted ? " is-muted" : ""}">
       <header class="notify-group-head">
         <span class="cell-group">${avatar(groupAvatar(group.group_id), group.group_name || group.group_id, "avatar-square")}
           <span><span class="cell-title">${name}</span>
           <span class="cell-sub">${esc(group.platform_id)} · ${group.team_count} 支小队 · ${group.subscriber_count} 人订阅</span></span></span>
-        <span class="notify-group-flags">${delivery}${
+        <span class="notify-group-flags">${notifySwitch({
+          id: checkinKey,
+          label: "签到提醒",
+          note: "",
+          checked: !checkinMuted,
+          busy: notifications.saving.has(checkinKey),
+          action: "notify-toggle-group-checkin",
+          dataset: `data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}"`,
+        })}${delivery}${
           group.full_delivery ? "" : '<span class="cell-sub">没有小队登记在本群</span>'
         }</span>
       </header>
+      ${checkinMuted ? `<p class="notify-warn">本群签到提醒已关闭，本群成员收不到 @ 与状态卡片；自动领取照常。</p>` : ""}
       <p class="section-note">${
         group.full_delivery
           ? "登记群：始终发送完整提醒（卡片、未签名单、领奖提示、活动链接），但只 @ 下面勾选了本群的成员。"
@@ -2008,6 +2024,8 @@ function renderNotifications() {
     ? notifyPeopleHTML(data)
     : notifyGroupsHTML(data);
   container.innerHTML = [notifyViewTabsHTML(data), body].join("");
+  // 单测只取通知段时会缺定时模块的函数，这里按需调用。
+  if (typeof renderCheckinMutedNote === "function") renderCheckinMutedNote();
 }
 
 function notifyEditingFor(button) {
@@ -2110,6 +2128,56 @@ async function applyNotifyGlobal(key, next) {
   }
 }
 
+async function toggleGroupCheckin(button) {
+  const platform = button.dataset.platform || "";
+  const group = button.dataset.group || "";
+  if (!platform || !group) return;
+  const key = `checkin:${platform}:${group}`;
+  if (notifications.saving.has(key)) return;
+  const row = (notifications.data?.groups || []).find(
+    (item) => String(item.platform_id) === platform && String(item.group_id) === group,
+  );
+  // 点击是「切换」：当前关着（muted=true）就点开，当前开着就点关。
+  const next = row?.checkin_muted === true;
+  // 关闭会停掉本群的 @ 与状态卡片，容易误触，所以只在关闭时二次确认。
+  if (!next) {
+    openConfirm({
+      title: "关闭本群的签到提醒？",
+      text: "关闭后本群不再收到签到提醒的 @ 与状态卡片。\n\n自动领取、领奖催促、代领回执与凭证失效提示都不受影响。",
+      confirmText: "确认关闭",
+      onConfirm: () => applyGroupCheckin(platform, group, false),
+    });
+    return;
+  }
+  await applyGroupCheckin(platform, group, true);
+}
+
+async function applyGroupCheckin(platform, group, next) {
+  const key = `checkin:${platform}:${group}`;
+  if (notifications.saving.has(key)) return;
+  notifications.saving.add(key);
+  renderNotifications();
+  try {
+    await bridge.apiPost("panel/group-checkin", {
+      platform_id: platform,
+      group_id: group,
+      muted: !next,
+    });
+    const row = (notifications.data?.groups || []).find(
+      (item) => String(item.platform_id) === platform && String(item.group_id) === group,
+    );
+    if (row) row.checkin_muted = !next;
+    await loadOverview().catch(() => {});
+    renderAll();
+    showToast(next ? "已开启本群签到提醒" : "已关闭本群签到提醒");
+  } catch (error) {
+    showToast(error?.message || "保存失败", "bad");
+  } finally {
+    notifications.saving.delete(key);
+    renderNotifications();
+  }
+}
+
 async function toggleGroupSubscription(button) {
   const platform = button.dataset.platform || "";
   const group = button.dataset.group || "";
@@ -2185,6 +2253,11 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
   if (action === "notify-toggle-global") {
     if (!onSwitch()) return;
     await toggleNotifyGlobal(target);
+    return;
+  }
+  if (action === "notify-toggle-group-checkin") {
+    if (!onSwitch()) return;
+    await toggleGroupCheckin(target);
     return;
   }
   if (action === "notify-view") {
@@ -2681,6 +2754,23 @@ function renderTimes() {
     ? state.times.map((time) => `<li class="time-chip"><span class="num">${esc(time)}</span>
         <button type="button" class="time-remove" data-time="${esc(time)}" aria-label="删除 ${esc(time)}">${ICONS.close}</button></li>`).join("")
     : '<li class="list-empty">没有提醒时刻，插件不会发提醒。</li>';
+  renderCheckinMutedNote();
+}
+
+// #41 有群关掉签到提醒时，在提醒时刻卡片上点明是哪几个群，避免「以为提醒坏了」。
+// 关闭清单由通知模块写入 state.checkinMutedGroups，这里只负责渲染。
+function renderCheckinMutedNote() {
+  const note = $("checkin-muted-note");
+  if (!note) return;
+  const muted = state.checkinMutedGroups || [];
+  if (!muted.length) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  const labels = muted.map((item) => item.group_name || String(item.group_id));
+  note.hidden = false;
+  note.textContent = `${labels.join("、")} 已关闭签到提醒：这些群不会收到 @ 与状态卡片，自动领取照常。可在「通知」页按群重新开启。`;
 }
 
 function renderLinkChecks() {

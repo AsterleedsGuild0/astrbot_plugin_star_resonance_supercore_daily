@@ -2317,6 +2317,22 @@ h1 {
   flex-wrap: wrap;
 }
 
+/* #41 群级签到提醒关闭后的红字提示 */
+.notify-warn {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.notify-group-card.is-muted .notify-group-members {
+  opacity: 0.72;
+}
+
 .notify-group-members {
   display: flex;
   flex-direction: column;
