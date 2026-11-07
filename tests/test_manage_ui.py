@@ -1423,3 +1423,204 @@ assert(context.emptyNote);
         encoding="utf-8",
         errors="replace",
     )
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_notifications_tab_renders_overview_kinds_groups_people_and_commands():
+    """#40：「通知」页签一次渲染全局开关、通知类型、投递群、个人设置与命令对照。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const elements = {"notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}}};
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+notifications.data = {
+  version: "v0.16.0",
+  now: "2026-11-09T10:00:00+08:00",
+  schedule: {
+    reminder_times: ["10:00", "21:00"],
+    next_reminder: "2026-11-09T21:00:00+08:00",
+    claim_times: ["09:50", "20:50"],
+    next_claim: "2026-11-09T20:50:00+08:00",
+    monthly_summary_time: "12:00",
+    month_end_reset_time: "23:59",
+    activity_link_check_times: ["12:00", "18:00"],
+    card_theme: "dark",
+    activity_url_set: true,
+    activity_active: true,
+  },
+  switches: {notify_all_done: false, notify_rewards: true},
+  kinds: [
+    {id: "checkin", label: "签到提醒", when: "每个提醒时刻", audience: "未签队员", dedupe: "按人按天", window_limited: true, switch: null, command: null, enabled: true},
+    {id: "all_done", label: "全员已签提示", when: "全员已签", audience: "登记群", dedupe: "当天一次", window_limited: false, switch: "notify_all_done", command: null, enabled: false},
+    {id: "reward_notice", label: "领奖催促", when: "有可领未领", audience: "符合条件的队员", dedupe: "按档位按天", window_limited: true, switch: "notify_rewards", command: null, enabled: true},
+    {id: "invalid_credential", label: "凭证失效提示", when: "接口返回 7001", audience: "凭证所有者", dedupe: "恢复前一次", window_limited: false, switch: null, command: "登录", enabled: true},
+  ],
+  groups: [
+    {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群", full_delivery: true, team_count: 1, subscriber_count: 2, card_count: 0},
+    {platform_id: "aiocqhttp", group_id: "654321", group_name: "", full_delivery: false, team_count: 0, subscriber_count: 1, card_count: 1},
+  ],
+  people: [
+    {platform_id: "aiocqhttp", qq: "1001", source: "team",
+     teams: [{team_id: "t1", name: "示例小队", group_id: "123456", group_name: "登记群", bound: true, in_queue: true, opted_out: false}],
+     notify_groups: [{platform_id: "aiocqhttp", group_id: "654321"}],
+     effective_groups: [{platform_id: "aiocqhttp", group_id: "654321"}],
+     notify_card: true, reminder_windows: ["18:00-24:00"], workday_dnd: true, failure_notify: false},
+    {platform_id: "aiocqhttp", qq: "1002", source: "team",
+     teams: [{team_id: "t1", name: "示例小队", group_id: "123456", group_name: "登记群", bound: true, in_queue: false, opted_out: true}],
+     notify_groups: null, effective_groups: [],
+     notify_card: false, reminder_windows: [], workday_dnd: false, failure_notify: false},
+    {platform_id: "aiocqhttp", qq: "1003", source: "personal", teams: [],
+     notify_groups: null, effective_groups: [],
+     notify_card: false, reminder_windows: [], workday_dnd: false, failure_notify: true},
+  ],
+  commands: [
+    {name: "在此通知", usage: "/超核 在此通知", summary: "把本群加入你的通知群", category: "个人提醒", admin_badge: ""},
+    {name: "提醒时段", usage: "/超核 提醒时段 [HH:MM-HH:MM]", summary: "查看或设置可被 @ 的时段", category: "个人提醒", admin_badge: ""},
+  ],
+};
+renderNotifications();
+this.html = $("notify-content").innerHTML;
+`, context);
+const html = context.html;
+const visible = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+// 全局开关：按 aria-checked 回显服务端真实值，而不是默认开。
+const switchTag = (key) => {
+  const match = new RegExp(`<button[^>]*data-switch="${key}"[^>]*>`).exec(html);
+  return match ? match[0] : "";
+};
+assert(switchTag("notify_all_done").includes('aria-checked="false"'));
+assert(switchTag("notify_rewards").includes('aria-checked="true"'));
+assert(!switchTag("notify_rewards").includes("disabled"));
+// 定时值只读展示，并给出跳转到定时页的入口。
+assert(visible.includes("21:00") && visible.includes("20:50"));
+assert(visible.includes("黑曜（深色）"));
+assert(html.includes('data-goto="schedule"') && html.includes('data-goto="settings"'));
+// 通知类型：受开关控制的置灰，不受时段限制的显式标注。
+assert(html.includes("is-off"));
+assert(visible.includes("遵守个人时段") && visible.includes("不受时段限制"));
+assert(visible.includes("登录"));
+// 投递群：登记群完整提醒，副群仅文字提醒。
+assert(visible.includes("完整提醒") && visible.includes("仅文字提醒"));
+// 个人设置：三种来源都出现，退出队列的人显示「已退出」并可重新加入。
+assert(visible.includes("小队队员") && visible.includes("个人领取"));
+assert(visible.includes("已退出") && html.includes('data-queue-action="join"'));
+assert(html.includes('data-queue-action="leave"'));
+assert(visible.includes("一个都不订阅"));
+assert(visible.includes("时段 18:00-24:00") && visible.includes("工作日免打扰"));
+assert(html.includes("附小队卡片"));
+// 命令对照表按后端生成的用法串展示。
+assert(visible.includes("/超核 在此通知") && visible.includes("把本群加入你的通知群"));
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_notifications_tab_follows_credentials_and_keeps_switch_semantics():
+    """#40：页签位于「凭证」右侧；个人编辑器默认值与保存载荷与群命令同源。"""
+    root = Path(__file__).resolve().parents[1]
+    html_doc = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    order = [
+        html_doc.index(f'id="tab-{name}"')
+        for name in ("teams", "bindings", "schedule", "credentials", "notifications", "logs", "settings")
+    ]
+    assert order == sorted(order)
+    assert order[4] > order[3], "「通知」必须在「凭证」右侧"
+    panel = html_doc.split('id="panel-notifications"', 1)[1].split("</section>", 1)[0]
+    assert 'id="notify-content"' in panel
+    assert 'id="notify-refresh"' in panel
+    app = root / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const elements = {"notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}}};
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const posted = [];
+const context = vm.createContext({
+  window: {
+    AstrBotPluginPage: {
+      apiPost: async (route, body) => { posted.push([route, body]); return {}; },
+      apiGet: async () => ({}),
+    },
+    matchMedia: () => ({matches: false}),
+  },
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || stub(),
+  },
+  FormData: class { constructor() {} get() { return ""; } },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+async function loadNotifications() {}
+async function loadOverview() { return {}; }
+function renderAll() { renderNotifications(); }
+notifications.data = {
+  now: "2026-11-09T10:00:00+08:00",
+  switches: {notify_all_done: true, notify_rewards: true},
+  groups: [{platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群"}],
+  people: [{
+    platform_id: "aiocqhttp", qq: "1001", source: "team", teams: [],
+    notify_groups: null,
+    effective_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
+    notify_card: false, reminder_windows: [], workday_dnd: false, failure_notify: false,
+  }],
+};
+this.editor = notifyEditingFor({dataset: {qq: "1001", platform: "aiocqhttp"}});
+`, context);
+// 从未设置过订阅时，编辑器以「生效值」起步，保存后才变成显式订阅。
+assert.deepEqual(
+  JSON.parse(JSON.stringify(context.editor.notifyGroups)),
+  [{platform_id: "aiocqhttp", group_id: "123456"}],
+);
+assert.equal(context.editor.notifyCard, false);
+assert.equal(context.editor.rawWindows, "");
+assert.equal(context.editor.workdayDnd, false);
+assert.equal(context.editor.failureNotify, false);
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr

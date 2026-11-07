@@ -294,3 +294,92 @@ def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
         assert OWNER not in mentions(module, chain)
 
     asyncio.run(scenario())
+
+
+def test_notify_all_done_off_skips_completion_message(tmp_path, monkeypatch):
+    """#40：关闭「全员已签提示」后不发完成提示与卡片，也不记账。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    # 积分停在 3 分，避免跨档恭喜卡片混进断言。
+    http.scores = "3"
+    http.daily_done.add(OWNER)
+    plugin.store.update_settings({"notify_all_done": False})
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_reminders()
+
+        assert not plugin.store.day_record(team["team_id"])["all_done_sent"]
+        # 全员已签且没有失效与代领时，整个时刻彻底静默。
+        assert sent_to(context, GROUP_A) == []
+
+        # 凭证失效提示不受该开关影响，照常 @ 一次。
+        plugin.credentials.mark_invalid(OWNER)
+        plugin.store.mark_credential_invalid(team["team_id"], OWNER)
+        await plugin._run_reminders()
+        chains = sent_to(context, GROUP_A)
+        assert len(chains) == 1
+        text = texts(module, chains[0])
+        assert "活动凭证已失效" in text
+        assert mentions(module, chains[0]) == [OWNER]
+        # 失效后状态未知，因此不算「全员已签」，完成提示仍不出现。
+        assert "今天全员已签到" not in text
+
+    asyncio.run(scenario())
+
+
+def test_notify_all_done_on_still_sends_completion_message(tmp_path, monkeypatch):
+    """默认开启时行为不变：发完成提示并记下当天已发。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    http.only_owner = True
+    http.scores = "13"
+    http.daily_done.add(OWNER)
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin._run_reminders()
+
+        assert plugin.store.day_record(team["team_id"])["all_done_sent"]
+        chain = sent_to(context, GROUP_A)[0]
+        assert "今天全员已签到，今天不再提醒。" in texts(module, chain)
+
+    asyncio.run(scenario())
+
+
+def test_notify_rewards_off_skips_reward_notices_but_keeps_checkin(
+    tmp_path, monkeypatch
+):
+    """#40：关闭领奖提示后不再催促领奖，签到提醒照常。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    plugin.store.update_settings({"notify_rewards": False})
+
+    async def scenario():
+        await create(plugin)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        chain = sent_to(context, GROUP_A)[0]
+        text = texts(module, chain)
+        # 签到提醒仍在，且仍 @ 未签的人。
+        assert "今天尚未签到" in text
+        assert OWNER in mentions(module, chain)
+        # 领奖提示被关掉。
+        assert "请前往活动页领取" not in text
+        assert "已代为领取" not in text
+
+    asyncio.run(scenario())
+
+
+def test_notify_rewards_on_still_sends_reward_notices(tmp_path, monkeypatch):
+    """默认开启时领奖提示照旧。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        await create(plugin)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        text = texts(module, sent_to(context, GROUP_A)[0])
+        assert "请前往活动页领取" in text
+
+    asyncio.run(scenario())
