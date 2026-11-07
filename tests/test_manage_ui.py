@@ -1511,9 +1511,10 @@ const viewTab = (view) => {
 };
 assert(viewTab("groups").includes('aria-selected="true"'));
 assert(viewTab("people").includes('aria-selected="false"'));
-// 两个群各一张卡；登记群是完整提醒，副群是仅文字提醒。
-assert(groupVisible.includes("完整提醒") && groupVisible.includes("仅文字提醒"));
-assert(groupHTML.includes("没有小队登记在本群"));
+// 两个群各一张卡；登记群是完整模式，副群是简易模式，细节收进问号悬浮框。
+assert(groupVisible.includes("完整模式") && groupVisible.includes("简易模式"));
+assert(groupHTML.includes("notify-mode-full") && groupHTML.includes("notify-mode-light"));
+assert.equal((groupHTML.match(/data-action="notify-mode-help"/g) || []).length, 2);
 // 群内逐人列出，已订阅与未订阅都能看到，且带勾选开关。
 assert(groupVisible.includes("1001") && groupVisible.includes("1002"));
 assert.equal((groupHTML.match(/data-action="notify-toggle-group-sub"/g) || []).length, 3);

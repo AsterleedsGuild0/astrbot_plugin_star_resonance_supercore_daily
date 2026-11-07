@@ -1814,6 +1814,33 @@ function notifyGroupMemberRow(member, group, data) {
   </li>`;
 }
 
+/* 群卡片右上角的投递模式：只显示绿色「完整模式」或橙色「简易模式」，
+   细节放进问号悬浮框，避免头部堆一排小字把开关挤歪。 */
+const NOTIFY_MODE_META = {
+  full: {
+    label: "完整模式",
+    tip: "登记群：本群有小队登记，每个提醒时刻都会发送签到提醒。\n\n消息内容：未签名单 + 状态卡片 + 活动链接，达成新档位时另外单独发一条档位恭喜。\n\n注意：只 @ 下面勾选了本群的成员；没勾的人出现在名单里但不会被 @。",
+  },
+  light: {
+    label: "简易模式",
+    tip: "副群：本群没有小队登记，只有当队里有人勾选了「在本群 @ 他」时才会收到合并文字提醒。\n\n消息内容：只有文字，不含状态卡片；除非有人在个人设置里打开了「通知卡片」，才会附图。\n\n当前没有任何人订阅本群时，这里不会发送任何消息。",
+  },
+};
+
+function deliveryBadge(group) {
+  const key = group.full_delivery ? "full" : "light";
+  const meta = NOTIFY_MODE_META[key];
+  const tipId = `notify-mode-tip-${esc(group.platform_id)}-${esc(group.group_id)}`;
+  return `<span class="notify-mode notify-mode-${key}">
+    <span class="notify-mode-label">${esc(meta.label)}</span>
+    <button class="notify-mode-help" type="button" aria-describedby="${tipId}"
+      aria-label="${esc(meta.label)}说明" data-action="notify-mode-help">
+      <span class="notify-mode-help-mark" aria-hidden="true">?</span>
+      <span class="notify-mode-tip" id="${tipId}" role="tooltip">${esc(meta.tip)}</span>
+    </button>
+  </span>`;
+}
+
 function notifyGroupsHTML(data) {
   const groups = data.groups || [];
   if (!groups.length) {
@@ -1825,9 +1852,6 @@ function notifyGroupsHTML(data) {
     const name = group.group_name
       ? `${esc(group.group_name)}<span class="cell-sub num">${esc(group.group_id)}</span>`
       : `<span class="num">${esc(group.group_id)}</span>`;
-    const delivery = group.full_delivery
-      ? '<span class="status status-ok">完整提醒</span>'
-      : '<span class="status">仅文字提醒</span>';
     const members = (group.members || []).slice().sort((a, b) => {
       if (a.subscribed !== b.subscribed) return a.subscribed ? -1 : 1;
       return String(a.qq).localeCompare(String(b.qq));
@@ -1851,16 +1875,9 @@ function notifyGroupsHTML(data) {
           busy: notifications.saving.has(checkinKey),
           action: "notify-toggle-group-checkin",
           dataset: `data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}"`,
-        })}${delivery}${
-          group.full_delivery ? "" : '<span class="cell-sub">没有小队登记在本群</span>'
-        }</span>
+        })}${deliveryBadge(group)}</span>
       </header>
       ${checkinMuted ? `<p class="notify-warn">本群签到提醒已关闭，本群成员收不到 @ 与状态卡片；自动领取照常。</p>` : ""}
-      <p class="section-note">${
-        group.full_delivery
-          ? "登记群：始终发送完整提醒（卡片、未签名单、领奖提示、活动链接），但只 @ 下面勾选了本群的成员。"
-          : "副群：没有小队登记在本群，只在有成员勾选本群时发送合并文字提醒；有人开了通知卡片才附图。"
-      }</p>
       <ul class="notify-group-members">${rows}</ul>
     </section>`;
   }).join("");
@@ -2250,6 +2267,10 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
   const fromKeyboard = event.detail === 0;
   const onSwitch = () => fromKeyboard || Boolean(event.target.closest(".switch-track"));
 
+  if (action === "notify-mode-help") {
+    // 问号只负责展开说明，不触发任何写入；展开状态交给 CSS 的 hover/focus 处理。
+    return;
+  }
   if (action === "notify-toggle-global") {
     if (!onSwitch()) return;
     await toggleNotifyGlobal(target);

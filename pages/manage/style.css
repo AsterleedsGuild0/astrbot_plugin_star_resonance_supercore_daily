@@ -2317,6 +2317,98 @@ h1 {
   flex-wrap: wrap;
 }
 
+/* 投递模式：只露绿/橙两个标签，细节收进问号悬浮框，这样右上角开关能对齐。 */
+.notify-mode {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notify-mode-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.notify-mode-full .notify-mode-label {
+  background: color-mix(in srgb, var(--signed) 16%, transparent);
+  color: var(--signed);
+}
+
+.notify-mode-light .notify-mode-label {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.notify-mode-help {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  flex: none;
+}
+
+.notify-mode-help:hover,
+.notify-mode-help:focus-visible,
+.notify-mode-help.is-open {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.notify-mode-help-mark {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 悬浮框：绝对定位在问号下方、右对齐，父级都不设 overflow，所以能出卡片。
+   宽度用 min() 兜住窄屏，避免贴到视口外。 */
+.notify-mode-tip {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 8px);
+  right: -6px;
+  display: none;
+  width: min(340px, calc(100vw - 56px));
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-line;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.notify-mode-help:hover .notify-mode-tip,
+.notify-mode-help:focus-visible .notify-mode-tip,
+.notify-mode-help.is-open .notify-mode-tip {
+  display: block;
+}
+
+/* 卡片在最右侧时，悬浮框改成左对齐，别顶出屏幕。 */
+@media (max-width: 720px) {
+  .notify-mode-tip {
+    right: auto;
+    left: -6px;
+    width: min(300px, calc(100vw - 44px));
+  }
+}
+
 /* #41 群级签到提醒关闭后的红字提示 */
 .notify-warn {
   margin: 10px 0 0;
