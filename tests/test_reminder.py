@@ -378,3 +378,33 @@ def test_issue22_status_card_all_done_style_light_and_dark():
         assert 'class="today-num"' not in html
         assert 'class="points-value">51</span>' in html
         assert 'class="milestones"' in html
+
+
+def test_issue30_delta_inference_accepts_two_as_pending_and_rejects_out_of_bounds():
+    roster = server_team()
+    roster["gift_states"] = {}
+    baseline = {"captain": 10}
+    expected_by_delta = {
+        -1: ("unknown", False, "", "积分异常"),
+        0: ("pending", False, "delta", "积分推算"),
+        1: ("done", True, "delta", "积分推算"),
+        2: ("pending", False, "delta", "积分推算"),
+        3: ("done", True, "delta", "积分推算"),
+        4: ("unknown", False, "", "积分异常"),
+    }
+    for delta, expected in expected_by_delta.items():
+        roster["activity_members"]["captain"]["points"] = 10 + delta
+        rows = reminder.member_rows(
+            roster,
+            {},
+            today="2026-11-08",
+            credential_owners=set(),
+            baseline=baseline,
+        )
+        cap = next(r for r in rows if r["member_id"] == "captain")
+        assert (
+            cap["checkin_status"],
+            cap["done"],
+            cap["source"],
+            cap["source_label"],
+        ) == expected

@@ -123,7 +123,7 @@ def member_rows(
                         delta = int(pts) - int(baseline[member_id])
                         if points_dropped and str(member_id) in points_dropped:
                             source_label = "积分异常"
-                        elif delta in {0, 1, 3}:
+                        elif delta in {0, 1, 2, 3}:
                             checkin = "done" if delta in {1, 3} else "pending"
                             source = "delta"
                             source_label = "积分推算"

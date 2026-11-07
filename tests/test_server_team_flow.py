@@ -870,7 +870,7 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
         assert plugin.store.points(team) == 13
         assert team["name"] == "示例远帆 的小队"
         assert plugin.credentials.rows()[0]["owner_qq"] == OWNER
-        assert [flow for flow, _ in http.calls] == [522109, 522121, 521971]
+        assert [flow for flow, _ in http.calls] == [522109, 522121, 521971, 521976]
 
     asyncio.run(scenario())
 
@@ -1200,7 +1200,7 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         # 2) 10:00 刷新：测试 Δ = 0, 1, 2, 3 及本人资格优先于积分推算
         #    11(OWNER，有本人凭证，521971 显示 pending，即使积分 Δ=1 也以本人资格为准 -> pending)
         #    22(CAPTAIN，无凭证，积分 7+1=8，Δ=1 -> 已签 · 积分推算)
-        #    33(CROSS，无凭证，积分 2+2=4，Δ=2 -> 未知 · 积分异常)
+        #    33(CROSS，无凭证，积分 2+2=4，Δ=2 -> 未签 · 积分推算，只领消费签到未领每日签到)
         #    44(WX，无凭证，积分 1+3=4，Δ=3 -> 已签 · 积分推算)
         remind_time = datetime(2026, 11, 8, 10, 0, tzinfo=TZ)
         monkeypatch.setattr(module.timeutil, "now", lambda: remind_time)
@@ -1220,10 +1220,10 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         by_id = {r["member_id"]: r for r in rows}
         assert (by_id["11"]["checkin_status"], by_id["11"]["source_label"]) == ("pending", "官方记录")
         assert (by_id["22"]["checkin_status"], by_id["22"]["source_label"]) == ("done", "积分推算")
-        assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("unknown", "积分异常")
+        assert (by_id["33"]["checkin_status"], by_id["33"]["source_label"]) == ("pending", "积分推算")
         assert (by_id["44"]["checkin_status"], by_id["44"]["source_label"]) == ("done", "积分推算")
-        # 提醒只 @ 未签的 OWNER(11)，不 @ 积分推算已签的 CAPTAIN(22)/WX(44) 或未知的 CROSS(33)
-        assert mentions(module, context.sent[-1][1]) == [OWNER]
+        # 提醒只 @ 未签的 OWNER(11) 和只领了消费签到的 CROSS(33)，不 @ 积分推算已签的 CAPTAIN(22)/WX(44)
+        assert mentions(module, context.sent[-1][1]) == [OWNER, CROSS]
 
         # Δ=0 测试：33 积分原本为 2 时（重置当天的积分快照使 33=2，Δ=0 -> 未签 · 积分推算）
         plugin.store.record_daily_baseline(
@@ -2017,10 +2017,10 @@ def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary
         current_clock[0] = t_morning
         # 11: 3->4 (Δ=1, 无可用凭证因把 11 凭证也标为失效或仅看 22/33/44)
         # 让 OWNER(11) 本人资格已签，测试 22/33/44 无凭证队员：
-        # 第一次同步：22: 7->9 (Δ=2 异常), 33: 2->1 (Δ=-1 负数异常且回落), 44: 1->6 (Δ=5 >3 异常)
+        # 第一次同步：22: 7->11 (Δ=4 异常), 33: 2->1 (Δ=-1 负数异常且回落), 44: 1->6 (Δ=5 >3 异常)
         http.daily_done.add(OWNER)
         http.claimed.add(OWNER)
-        http.scores = "4,9,1,6"
+        http.scores = "4,11,1,6"
         await plugin._run_reminders()
         _, overview1 = await plugin.panel_overview()
         m1 = {m["member_id"]: m for m in overview1["teams"][0]["members"]}
@@ -2031,7 +2031,7 @@ def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary
         assert mentions(module, context.sent[-1][1]) == []
         anomaly_logs = [line for line in logs if "stage=delta_anomaly" in line]
         assert anomaly_logs == [
-            "[超核签到] stage=delta_anomaly delta=2 baseline=today",
+            "[超核签到] stage=delta_anomaly delta=4 baseline=today",
             "[超核签到] stage=delta_anomaly delta=-1 baseline=today",
             "[超核签到] stage=delta_anomaly delta=5 baseline=today",
         ]
@@ -2043,9 +2043,13 @@ def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary
         assert [line for line in logs if "stage=delta_anomaly" in line] == anomaly_logs
 
         # 4) 同日积分回落判定：
-        # 先让 22 涨到 10 (Δ=3 -> 已签 · 积分推算)，随后同日下一次同步回落到 8 (相对基准 Δ=1，但比上一次读数 10 少 -> 未知 · 积分异常)
+        # 先让 22 涨到 10 (Δ=3，低于上次 11 -> 回落异常)，或者让 22 涨到 10 之前先把 22 设为 7+2=9(Δ=2 未签)，
+        # 这里先把 22 设为 7+4=11 之后不低于 11，所以第 1 步让 22: 7->11 改为 22 在第 2 步先用 record_daily_baseline 重置，或第 1 步让 22: 7->9 之前先测 Δ=4：
         t_noon = datetime(2026, 11, 8, 12, 0, tzinfo=TZ)
         current_clock[0] = t_noon
+        # 重置 22 的上一次读数为 9，再同步 10 (Δ=3 >= 9 -> 已签 · 积分推算)
+        plugin.store.state["days"]["2026-11-08"][team["team_id"]]["last_points"]["22"] = 9
+        plugin.store.state["days"]["2026-11-08"][team["team_id"]].pop("points_dropped", None)
         http.scores = "4,10,2,4"  # 22: 7+3=10(Δ=3, 不低于上次9), 33: 2+0=2(Δ=0, 高于上次1), 44: 1+3=4(Δ=3, 低于上次6 -> 回落!)
         team_noon, _ = await plugin._refresh_team(
             plugin.store.get_team(team["team_id"]),
@@ -2071,15 +2075,14 @@ def test_issue21_delta_anomaly_drop_dedup_logging_and_midnight_baseline_boundary
         m3 = {m["member_id"]: m for m in overview3["teams"][0]["members"]}
         assert (m3["22"]["checkin_status"], m3["22"]["source_label"]) == ("unknown", "积分异常")
 
-        # 5) 次日（11-09）无零点基准回退到前一天读数（22=8, 33=2, 44=4），若发生异常（如 22: 8->10, Δ=2），日志标记 baseline=fallback
+        # 5) 次日（11-09）无零点基准回退到前一天读数（22=8, 33=2, 44=4），若发生异常（如 22: 8->12, Δ=4），日志标记 baseline=fallback
         current_clock[0] = datetime(2026, 11, 9, 10, 0, tzinfo=TZ)
-        http.scores = "4,10,2,4"
+        http.scores = "4,12,2,4"
         await plugin._refresh_team(
             plugin.store.get_team(team["team_id"]),
             context.get_platform_inst("aiocqhttp").bot.members,
         )
-        assert "[超核签到] stage=delta_anomaly delta=2 baseline=fallback" in logs
-
+        assert "[超核签到] stage=delta_anomaly delta=4 baseline=fallback" in logs
         # 所有异常日志均不含任何 QQ、昵称、member_id、team_id 或群号
         forbidden = {
             OWNER,
