@@ -1388,8 +1388,8 @@ assert(groupHTML.includes("notify-mode-full") && groupHTML.includes("notify-mode
 assert(!groupVisible.includes("没有小队登记在本群"));
 assert.equal((groupHTML.match(/data-action="notify-mode-help"/g) || []).length, 2);
 assert(groupHTML.includes('role="tooltip"'));
-assert(groupHTML.includes("登记群：本群有小队登记"));
-assert(groupHTML.includes("副群：本群没有小队登记"));
+assert(groupHTML.includes("本群登记了小队，每个提醒时刻发完整提醒"));
+assert(groupHTML.includes("本群没有登记小队，只给打开了「在本群 @ 他」的成员发一条合并的文字提醒"));
 // 群内逐人列出，已订阅与未订阅都能看到，且带勾选开关。
 assert(groupVisible.includes("1001") && groupVisible.includes("1002"));
 assert.equal((groupHTML.match(/data-action="notify-toggle-group-sub"/g) || []).length, 3);
@@ -1963,11 +1963,11 @@ this.fullText = deliveryBadge({...base, full_delivery: true}).replace(/<[^>]*>/g
 this.lightText = deliveryBadge({...base, full_delivery: false}).replace(/<[^>]*>/g, " ");
 `, context);
 
-// 只有两个模式名，不再出现「完整提醒 / 仅文字提醒」这类含糊说法。
-assert(context.fullText.includes("完整模式"), context.fullText);
-assert(context.lightText.includes("简易模式"), context.lightText);
-assert(!context.fullText.includes("完整提醒"));
-assert(!context.lightText.includes("仅文字提醒"));
+// 标签只露两个模式名，不再把细节直接堆在外显标签上。
+const fullLabel = (context.fullBadge.match(/<span class="notify-mode-label">([^<]+)<\/span>/) || [])[1];
+const lightLabel = (context.lightBadge.match(/<span class="notify-mode-label">([^<]+)<\/span>/) || [])[1];
+assert.equal(fullLabel, "完整模式");
+assert.equal(lightLabel, "简易模式");
 // 绿 / 橙两套配色由类名决定。
 assert(context.fullBadge.includes("notify-mode-full"));
 assert(context.lightBadge.includes("notify-mode-light"));
@@ -1981,9 +1981,9 @@ for (const [badge, mode] of [[context.fullBadge, "full"], [context.lightBadge, "
   assert(badge.includes(`id="${describedBy}"`), `${mode} tooltip id must match aria-describedby`);
   assert(badge.includes('aria-label="'), mode);
 }
-assert(context.fullBadge.includes("只 @ 下面勾选了本群的成员"));
-assert(context.lightBadge.includes("没有小队登记"));
-assert(context.lightBadge.includes("不会发送任何消息"));
+assert(context.fullBadge.includes("只 @ 下面打开了「在本群 @ 他」的成员"));
+assert(context.lightBadge.includes("本群没有登记小队"));
+assert(context.lightBadge.includes("没有人打开时，本群不发任何消息"));
 // 说明里的换行保留给 CSS 的 pre-line，而不是塞进 <br>。
 assert(context.fullBadge.includes("&#39;") || !context.fullBadge.includes("<br>"));
 """

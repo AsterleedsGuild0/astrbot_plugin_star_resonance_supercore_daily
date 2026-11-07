@@ -2325,6 +2325,7 @@ h1 {
 }
 
 .notify-group-flags {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2414,12 +2415,17 @@ h1 {
   display: block;
 }
 
-/* 卡片在最右侧时，悬浮框改成左对齐，别顶出屏幕。 */
+/* 窄屏下按钮换到左侧后，悬浮框相对整条开关栏左对齐，避免右侧顶出视口。 */
 @media (max-width: 720px) {
+  .notify-mode,
+  .notify-mode-help {
+    position: static;
+  }
+
   .notify-mode-tip {
     right: auto;
-    left: -6px;
-    width: min(300px, calc(100vw - 44px));
+    left: 0;
+    width: min(300px, calc(100vw - 68px));
   }
 }
 
