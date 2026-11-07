@@ -121,7 +121,10 @@ assert(context.flowHTML.includes("flow-map-item is-cleared\"><span>成行礼</sp
     reason="Node.js is needed to exercise the shipped static UI",
 )
 def test_credentials_page_renders_personal_mode_failure_notify_and_consent_scope():
-    """验证凭证页标出按个人领取的所有者、失败提醒状态、今日领取状态，且页面说明包含成行礼与档位礼包（M5）。"""
+    """验证凭证页标出按个人领取的所有者、今日领取状态，且页面说明包含成行礼与档位礼包（M5）。
+
+    失败提醒与提醒时段已统一到「通知」页签，凭证页只保留凭证本身的信息。
+    """
     root = Path(__file__).resolve().parents[1]
     html_doc = (root / "pages/manage/index.html").read_text(encoding="utf-8")
     cred_section = html_doc.split('id="panel-credentials"', 1)[1].split("</section>", 1)[0]
@@ -193,12 +196,15 @@ this.credHTML = $("credentials-list").innerHTML;
 const html = context.credHTML;
 assert(html.includes('data-owner-row="1001" data-claim-mode="team"'));
 assert(html.includes("按小队领取"));
-assert(html.includes("随小队提醒"));
 assert(html.includes('data-owner-row="1002" data-claim-mode="personal"'));
 assert(html.includes("按个人领取"));
 assert(html.includes("投递群：虚构示例群一"));
-assert(html.includes("已开启"));
 assert(html.includes("尚未登录游戏"));
+// 失败提醒列与提醒时段编辑行已移出凭证页，统一在「通知」页签维护。
+assert(!html.includes("随小队提醒"));
+assert(!html.includes("失败提醒"));
+assert(!html.includes("credential-prefs"));
+assert(!html.includes('data-credential-action="toggle-failure-notify"'));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],
@@ -214,29 +220,20 @@ assert(html.includes("尚未登录游戏"));
     not shutil.which("node"),
     reason="Node.js is needed to exercise the shipped static UI",
 )
-def test_member_and_credential_personal_reminder_prefs_rendering():
-    """验证队员卡片与凭证页的个人提醒时段、工作日免打扰与失败提醒编辑器渲染。"""
+def test_member_card_has_no_personal_reminder_editor():
+    """队员卡片不再带「提醒时段」入口：个人提醒设置只在「通知」页签维护。"""
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     script = r"""
 const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
-const full = fs.readFileSync(process.argv[1], "utf8");
-const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
-const credPart = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
-const elements = {
-  "credentials-list": {innerHTML: "", setAttribute() {}},
-};
+const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
 const context = vm.createContext({
   window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
-  document: {
-    documentElement: {dataset: {scheme: "light"}},
-    addEventListener() {},
-    getElementById: (id) => elements[id] || {value: "", checked: false, disabled: false, hidden: false, textContent: "", setAttribute() {}},
-  },
+  document: {documentElement: {dataset: {scheme: "light"}}, addEventListener() {}},
   Intl, Date, Set, Map, URL, console,
 });
-vm.runInContext(prefix + "\n" + credPart, context);
+vm.runInContext(source, context);
 vm.runInContext(`
 state.overview = {activity: {active: true, days_left: 20}, schedule: {}, bindings: [{platform_id: "aiocqhttp", group_id: "123456"}]};
 const member = {
@@ -255,6 +252,7 @@ const member = {
 };
 const team = {
   team_id: "t1",
+  group_id: "123456",
   server_team_id: "7001",
   members: [member],
   points: 10,
@@ -263,57 +261,16 @@ const team = {
   member_count: 1,
 };
 this.rowHTML = memberRow(member, team);
-state.memberPrefs = {
-  team: "t1",
-  member: "11",
-  windows: ["12:00-13:00", "19:00-24:00"],
-  workdayDnd: true,
-  startInput: "18:00",
-  endInput: "24:00",
-  saving: false,
-  error: "不支持跨午夜时段",
-};
-this.teamWithPrefsHTML = renderTeam(team);
-
-credentials.consent = "说明";
-credentials.rows = [{
-  owner_qq: "1002",
-  initiator_qq: "1002",
-  team_id: "888001",
-  team_name: "个人小队",
-  nickname: "个人玩家乙",
-  initiator_label: "个人玩家乙",
-  claim_mode: "personal",
-  delivery_platform_id: "aiocqhttp",
-  delivery_group_id: "123456",
-  delivery_group_name: "测试群",
-  failure_notify: true,
-  reminder_windows: ["18:00-24:00"],
-  workday_dnd: true,
-  verified: true,
-  invalid: false,
-}];
-credentials.editing = {
-  owner: "1002",
-  qq: "1002",
-  platform: "aiocqhttp",
-  rawWindows: "18:00-24:00",
-  workdayDnd: true,
-  failureNotify: true,
-  saving: false,
-  error: "",
-};
-renderCredentials();
-this.credEditHTML = $("credentials-list").innerHTML;
+this.teamHTML = renderTeam(team);
+this.manualHTML = memberRow({...member, qq: "1002"}, {...team, server_team_id: null, members: [member]});
 `, context);
-assert(context.rowHTML.includes('data-action="member-prefs"'));
-assert(context.rowHTML.includes("提醒时段：时段 12:00-13:00, 19:00-24:00 · 工作日免打扰"));
-assert(context.teamWithPrefsHTML.includes('class="member-prefs-form"'));
-assert(context.teamWithPrefsHTML.includes('data-allow-24="true"'));
-assert(context.teamWithPrefsHTML.includes('data-action="toggle-member-dnd"'));
-assert(context.teamWithPrefsHTML.includes("不支持跨午夜时段"));
-assert(context.credEditHTML.includes("时段 18:00-24:00 · 工作日免打扰"));
-assert(context.credEditHTML.includes('class="credential-prefs-form"'));
+assert(!context.rowHTML.includes('data-action="member-prefs"'));
+assert(!context.rowHTML.includes("提醒时段"));
+assert(!context.teamHTML.includes('class="member-prefs-form"'));
+assert(!context.teamHTML.includes('data-action="toggle-member-dnd"'));
+assert(!context.manualHTML.includes('data-action="member-prefs"'));
+// 卡片仍保留对应与签到操作，只是不再承担个人提醒设置。
+assert(context.rowHTML.includes('data-action="map"'));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],
@@ -1347,88 +1304,6 @@ vm.runInContext(prefix + "\n" + schedPart + "\n" + testBody, context);
     not shutil.which("node"),
     reason="Node.js is needed to exercise the shipped static UI",
 )
-def test_member_notify_groups_editor_renders_and_edits():
-    """队员卡片可增删通知群、切换通知卡片；候选只列已绑定的群。"""
-    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
-    script = r"""
-const fs = require("fs");
-const vm = require("vm");
-const assert = require("assert/strict");
-const source = fs.readFileSync(process.argv[1], "utf8").split("/* ------------------------------------------------------------------ 绑定 */")[0];
-const elements = {
-  "teams-content": {innerHTML: "", hidden: false},
-  "teams-loading": {hidden: true},
-};
-const context = vm.createContext({
-  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
-  document: {
-    documentElement: {dataset: {scheme: "light"}},
-    addEventListener() {},
-    getElementById: (id) => elements[id] || {value: "", innerHTML: "", hidden: false, textContent: "", setAttribute() {}, addEventListener() {}},
-    querySelector: () => null,
-  },
-  Intl, Date, Set, Map, URL, console,
-});
-vm.runInContext(source, context);
-vm.runInContext(`
-state.overview = {
-  activity: {active: true, days_left: 20},
-  bindings: [
-    {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群"},
-    {platform_id: "aiocqhttp", group_id: "654321", group_name: "副群甲"},
-  ],
-};
-const member = {
-  member_id: "11", number: 1, qq: "1001", label: "青岚", group_label: "群中青岚",
-  mapped: true, reminder_enabled: true, checkin_status: "pending", source: "server",
-  reminder_windows: [], workday_dnd: false,
-  notify_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
-  notify_card: false,
-};
-const team = {team_id: "t1", group_id: "123456", server_team_id: "7001", members: [member], points: 10, bound: true, done_today: 0, member_count: 1};
-state.memberPrefs = {
-  team: "t1", member: "11", windows: [], workdayDnd: false,
-  notifyGroups: [{platform_id: "aiocqhttp", group_id: "123456"}],
-  notifyCard: false, startInput: "18:00", endInput: "24:00", saving: false, error: "",
-};
-this.html = memberPrefsEditor(team);
-// 已订阅的群显示「登记群」标记，未订阅的群出现在下拉候选里
-this.hasRegisteredMark = this.html.includes("登记群");
-this.hasAddAction = this.html.includes('data-action="add-notify-group"');
-this.hasRemoveAction = this.html.includes('data-action="remove-notify-group"');
-this.hasCardToggle = this.html.includes('data-action="toggle-notify-card"');
-this.optionsOnlyBound = this.html.includes("654321") && !this.html.includes("999999");
-// 通知卡片开关回显
-state.memberPrefs.notifyCard = true;
-this.htmlOn = memberPrefsEditor(team);
-this.cardOn = this.htmlOn.includes('aria-checked="true"');
-// 一个都不订阅时给出明确说明
-state.memberPrefs.notifyGroups = [];
-this.emptyHTML = memberPrefsEditor(team);
-this.emptyNote = this.emptyHTML.includes("一个通知群都没有订阅");
-`, context);
-assert(context.hasRegisteredMark);
-assert(context.hasAddAction);
-assert(context.hasRemoveAction);
-assert(context.hasCardToggle);
-assert(context.optionsOnlyBound);
-assert(context.cardOn);
-assert(context.emptyNote);
-"""
-    subprocess.run(
-        [shutil.which("node"), "-e", script, str(app)],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-
-
-@pytest.mark.skipif(
-    not shutil.which("node"),
-    reason="Node.js is needed to exercise the shipped static UI",
-)
 def test_notifications_group_view_lists_each_member_with_verdict_and_toggle():
     """#40：按群视图要能一眼看出「这个群会 @ 谁」，并直接勾选。"""
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
@@ -1677,6 +1552,78 @@ def test_notifications_tab_sits_left_of_credentials():
 
     app = (root / "pages/manage/app.js").read_text(encoding="utf-8")
     assert 'const TABS = ["teams", "bindings", "schedule", "notifications", "credentials", "logs", "settings"];' in app
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_notify_status_line_stays_empty_after_load():
+    """通知页签不再写「N 个群、M 名成员」这类汇总，成功加载后状态行保持空白。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const elements = {
+  "notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}},
+  "notify-global": {innerHTML: "", setAttribute() {}},
+  "notify-status": {textContent: "", setAttribute() {}},
+};
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const context = vm.createContext({
+  window: {
+    AstrBotPluginPage: {
+      apiGet: async () => ({
+        switches: {notify_all_done: true, notify_rewards: true},
+        groups: [
+          {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群", full_delivery: true, team_count: 1, subscriber_count: 1, card_count: 0, members: []},
+          {platform_id: "aiocqhttp", group_id: "654321", group_name: "副群", full_delivery: false, team_count: 0, subscriber_count: 0, card_count: 0, members: []},
+        ],
+        people: [{platform_id: "aiocqhttp", qq: "1001", source: "team", teams: [{team_id: "t1", in_queue: true}], effective_groups: [], reminder_windows: [], workday_dnd: false, failure_notify: false}],
+      }),
+    },
+    matchMedia: () => ({matches: false}),
+  },
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: (id) => elements[id] || stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext('showToast = () => {}; renderCheckinMutedNote = () => {};', context);
+
+(async () => {
+  await context.loadNotifications();
+  const text = elements["notify-status"].textContent;
+  assert.equal(text, "", `状态行应为空，实际为「${text}」`);
+  assert(!/个群/.test(text));
+  assert(!/名成员/.test(text));
+  assert(!/提醒队列中/.test(text));
+  // 主体仍然渲染，群数/人数由页签计数表达。
+  assert(elements["notify-content"].innerHTML.includes('class="notify-view-tabs"'));
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
 
 
 @pytest.mark.skipif(

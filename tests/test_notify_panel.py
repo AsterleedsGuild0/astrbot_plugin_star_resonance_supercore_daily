@@ -61,19 +61,19 @@ def test_overview_exposes_notify_groups_and_card_switch(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_panel_member_settings_writes_notify_groups(tmp_path, monkeypatch):
+def test_panel_user_settings_writes_notify_groups(tmp_path, monkeypatch):
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A, GROUP_B)
     module.request.username = "admin"
 
     async def scenario():
-        team = await create(plugin)
         module.request.body = {
-            "member_id": "11",
+            "platform_id": PLATFORM,
+            "qq": OWNER,
             "notify_groups": [{"platform_id": PLATFORM, "group_id": GROUP_B}],
             "notify_card": True,
         }
-        res = await plugin.panel_member_settings(team["team_id"])
+        res = await plugin.panel_user_settings()
         assert res[0] == "json"
         assert res[1]["notify_groups"] == [
             {"platform_id": PLATFORM, "group_id": GROUP_B}
@@ -84,32 +84,40 @@ def test_panel_member_settings_writes_notify_groups(tmp_path, monkeypatch):
         ]
 
         # 清空订阅写成空列表（不是 None），投递时按「一个都不订阅」处理。
-        module.request.body = {"member_id": "11", "notify_groups": []}
-        res = await plugin.panel_member_settings(team["team_id"])
+        module.request.body = {
+            "platform_id": PLATFORM,
+            "qq": OWNER,
+            "notify_groups": [],
+        }
+        res = await plugin.panel_user_settings()
         assert res[1]["notify_groups"] == []
         assert plugin.store.notify_groups(PLATFORM, OWNER) == []
 
     asyncio.run(scenario())
 
 
-def test_panel_member_settings_rejects_unbound_group(tmp_path, monkeypatch):
+def test_panel_user_settings_rejects_unbound_group(tmp_path, monkeypatch):
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A)
     module.request.username = "admin"
 
     async def scenario():
-        team = await create(plugin)
         module.request.body = {
-            "member_id": "11",
+            "platform_id": PLATFORM,
+            "qq": OWNER,
             "notify_groups": [{"platform_id": PLATFORM, "group_id": "999999"}],
         }
-        res = await plugin.panel_member_settings(team["team_id"])
+        res = await plugin.panel_user_settings()
         assert res[0] == "error" and res[2] == 400
         assert "已绑定的群" in res[1]
         assert plugin.store.notify_groups(PLATFORM, OWNER) is None
 
-        module.request.body = {"member_id": "11", "notify_card": "yes"}
-        res = await plugin.panel_member_settings(team["team_id"])
+        module.request.body = {
+            "platform_id": PLATFORM,
+            "qq": OWNER,
+            "notify_card": "yes",
+        }
+        res = await plugin.panel_user_settings()
         assert res[0] == "error" and res[2] == 400
 
     asyncio.run(scenario())

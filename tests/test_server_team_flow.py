@@ -2616,31 +2616,31 @@ def test_reminder_mentions_respect_member_window_boundaries(
     asyncio.run(scenario())
 
 
-def test_panel_member_settings_auth_validation_and_sync(tmp_path, monkeypatch):
+def test_panel_user_settings_auth_validation_and_sync(tmp_path, monkeypatch):
     module, plugin, _, _, _ = setup(tmp_path, monkeypatch, day=9)
 
     async def scenario():
-        team = await create(plugin)
+        await create(plugin)
         module.request.username = None
-        module.request.body = {"member_id": "11", "reminder_windows": "10:00-12:00"}
-        assert (await plugin.panel_member_settings(team["team_id"]))[2] == 401
+        module.request.body = {"qq": OWNER, "reminder_windows": "10:00-12:00"}
         assert (await plugin.panel_user_settings())[2] == 401
 
         module.request.username = "admin"
         for bad_body in (
-            {"member_id": "11", "reminder_windows": "23:00-07:00"},
-            {"member_id": "11", "workday_dnd": "yes"},
+            {"qq": OWNER, "reminder_windows": "23:00-07:00"},
+            {"qq": OWNER, "workday_dnd": "yes"},
         ):
             module.request.body = bad_body
-            res = await plugin.panel_member_settings(team["team_id"])
+            res = await plugin.panel_user_settings()
             assert res[0] == "error" and res[2] == 400
 
         module.request.body = {
-            "member_id": "11",
+            "platform_id": "aiocqhttp",
+            "qq": OWNER,
             "reminder_windows": "20:00-24:00",
             "workday_dnd": True,
         }
-        ok_panel = await plugin.panel_member_settings(team["team_id"])
+        ok_panel = await plugin.panel_user_settings()
         assert ok_panel == (
             "json",
             {
