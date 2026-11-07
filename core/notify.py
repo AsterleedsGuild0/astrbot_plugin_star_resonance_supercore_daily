@@ -166,121 +166,35 @@ def wants_card(*, qq: str, stored_lookup: Callable[[str], Any]) -> bool:
     return bool(isinstance(entry, dict) and entry.get("notify_card"))
 
 
-# ---------------------------------------------------------------- 通知清单（#40）
+# ---------------------------------------------------------------- 通知页签（#40）
 
-# 管理页「通知」页签展示的投递清单。纯数据，不含任何运行期状态；
-# `switch` 指向 settings 里能整体关闭该投递的布尔键，`command` 是等价的群内命令名
-# （在 SUPERCORE_COMMAND_SPECS 里按名查找，用法串由后端按当前唤醒词生成）。
-NOTIFICATION_KINDS: tuple[dict[str, Any], ...] = (
+# 个人通知开关的分类。管理页「通知」页签按这些分组摆放开关，而不是平铺一堆，
+# 排查时先定位「是哪一类通知没发出来」再找具体开关。
+# `switch` 指向 users.json 里的字段名，`command` 是等价的群内命令名。
+NOTIFY_PERSON_GROUPS: tuple[dict[str, Any], ...] = (
     {
-        "id": "checkin",
-        "label": "签到提醒",
-        "when": "每个提醒时刻",
-        "audience": "已对应、在提醒队列、订阅了本群、当天未签且处于个人可提醒时段的队员",
-        "dedupe": "按人按天，已 @ 过的不重复",
-        "window_limited": True,
-        "switch": None,
-        "command": None,
+        "id": "queue",
+        "label": "提醒队列",
+        "note": "决定这个人是否会被 @。退出后不再 @ 他，但状态卡片与名单里仍会显示名字。",
+        "commands": ("加入", "退出提醒队列"),
     },
     {
-        "id": "all_done",
-        "label": "全员已签提示",
-        "when": "全员已签，当天第一次",
-        "audience": "登记群（附完成样式的状态卡片）",
-        "dedupe": "当天一次",
-        "window_limited": False,
-        "switch": "notify_all_done",
-        "command": None,
+        "id": "delivery",
+        "label": "投递范围",
+        "note": "决定在哪些群 @ 他。一个都不订阅时，他在任何群都不会被 @。",
+        "commands": ("在此通知", "此处不通知", "通知卡片"),
     },
     {
-        "id": "goal_reached",
-        "label": "达标后停止签到提醒",
-        "when": "小队积分达到奖励目标后",
-        "audience": "登记群只保留领奖提示与代领回执",
-        "dedupe": "—",
-        "window_limited": False,
-        "switch": None,
-        "command": "目标",
+        "id": "quiet",
+        "label": "打扰控制",
+        "note": "时段外不 @ 他，状态卡片照常发送；凭证失效提示不受这些设置限制。",
+        "commands": ("提醒时段", "工作日免打扰"),
     },
     {
-        "id": "reward_notice",
-        "label": "领奖催促",
-        "when": "有队员存在可领未领的档位奖励或成行礼",
-        "audience": "符合条件的队员，按档位合并 @",
-        "dedupe": "按人按档位按天一次",
-        "window_limited": True,
-        "switch": "notify_rewards",
-        "command": None,
-    },
-    {
-        "id": "auto_claimed",
-        "label": "代领回执",
-        "when": "插件代为领取成功",
-        "audience": "被代领的队员",
-        "dedupe": "按人按档位按天一次",
-        "window_limited": True,
-        "switch": "notify_rewards",
-        "command": None,
-    },
-    {
-        "id": "tier_congrats",
-        "label": "档位恭喜卡片",
-        "when": "小队积分跨过 10/50/100/200/300",
-        "audience": "登记群，@ 尚未领取该档的队员",
-        "dedupe": "每档每月一次",
-        "window_limited": True,
-        "switch": None,
-        "command": None,
-    },
-    {
-        "id": "invalid_credential",
-        "label": "凭证失效提示",
-        "when": "活动接口返回 7001",
-        "audience": "凭证所有者对应的群成员",
-        "dedupe": "恢复前只 @ 一次",
-        "window_limited": False,
-        "switch": None,
-        "command": "登录",
-    },
-    {
-        "id": "personal_failure",
-        "label": "个人领取失败提醒",
-        "when": "个人路径遇到未登录游戏、结果未确认或领取失败",
-        "audience": "开启「失败提醒」的本人",
-        "dedupe": "按人按类型按天一次，时段外留待补发",
-        "window_limited": True,
-        "switch": None,
-        "command": "失败提醒",
-    },
-    {
-        "id": "monthly_summary",
-        "label": "月末总结卡片",
-        "when": "月末总结时刻",
-        "audience": "每支服务器小队的登记群",
-        "dedupe": "每月一次",
-        "window_limited": False,
-        "switch": None,
-        "command": None,
-    },
-    {
-        "id": "link_missing",
-        "label": "活动地址缺失提醒",
-        "when": "地址巡检时刻且活动地址为空",
-        "audience": "Bot 管理员私聊",
-        "dedupe": "每个巡检时刻一次",
-        "window_limited": False,
-        "switch": None,
-        "command": "设置链接",
-    },
-    {
-        "id": "subscription",
-        "label": "副群合并提醒",
-        "when": "每个提醒时刻",
-        "audience": "登记群以外的订阅群，同一群同一小队合并成一条",
-        "dedupe": "与登记群共用按人台账",
-        "window_limited": True,
-        "switch": None,
-        "command": "在此通知",
+        "id": "failure",
+        "label": "失败提醒",
+        "note": "只对没有登记小队、由插件单独代领的人生效；领取成功与已领保持静默。",
+        "commands": ("失败提醒",),
     },
 )
 

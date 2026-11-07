@@ -4710,7 +4710,6 @@ class SupercoreCheckin(Star):
                         "opted_out": qq in opted_out,
                     }
                 )
-
         # 个人路径（只有凭证、没有登记小队）也需要出现在通知页。
         personal_owners: dict[tuple[str, str], str] = {}
         for row in self._usable_credential_rows():
@@ -4773,7 +4772,7 @@ class SupercoreCheckin(Star):
                 if str(team["platform_id"]) == platform_id
                 and str(team["group_id"]) == group_id
             ]
-            subscribers = [
+            subscriber_rows = [
                 person
                 for person in people
                 if person["source"] != "settings-only"
@@ -4782,31 +4781,46 @@ class SupercoreCheckin(Star):
                     for pair in person["effective_groups"]
                 )
             ]
+            # 群视图要能直接勾选「谁在这个群被 @」，所以把候选人一并列出来：
+            # 订阅了本群的（已勾选）与在同一 Bot 下、可能订阅本群的（未勾选）。
+            members = []
+            for person in people:
+                if person["source"] == "settings-only":
+                    continue
+                members.append(
+                    {
+                        "qq": person["qq"],
+                        "source": person["source"],
+                        "subscribed": any(
+                            (pair["platform_id"], pair["group_id"])
+                            == (platform_id, group_id)
+                            for pair in person["effective_groups"]
+                        ),
+                        # 提醒队列是「按人」的：任一在队小队即可被 @。
+                        "in_queue": any(
+                            team["in_queue"] for team in person["teams"]
+                        ),
+                        "notify_card": person["notify_card"],
+                        "reminder_windows": person["reminder_windows"],
+                        "workday_dnd": person["workday_dnd"],
+                        "failure_notify": person["failure_notify"],
+                    }
+                )
             groups.append(
                 {
                     **item,
                     "group_name": names.get((platform_id, group_id)),
                     "full_delivery": bool(registered_teams),
                     "team_count": len(registered_teams),
-                    "subscriber_count": len(subscribers),
-                    # 副群只有在订阅者里有人开卡片时才附图，这里给出计数便于判断。
+                    "subscriber_count": len(subscriber_rows),
                     "card_count": sum(
-                        1 for person in subscribers if person["notify_card"]
+                        1 for person in subscriber_rows if person["notify_card"]
                     ),
+                    "members": members,
                 }
             )
 
-        kinds = [
-            {
-                **kind,
-                "enabled": (
-                    bool(settings.get(kind["switch"], True))
-                    if kind["switch"]
-                    else True
-                ),
-            }
-            for kind in notify.NOTIFICATION_KINDS
-        ]
+        # 全局生效值：只读展示，写入入口仍在「定时」「设置」页。
         umo = (
             f"{bindings[0]['platform_id']}:GroupMessage:{bindings[0]['group_id']}"
             if bindings
@@ -4835,7 +4849,9 @@ class SupercoreCheckin(Star):
                     "notify_all_done": bool(settings.get("notify_all_done", True)),
                     "notify_rewards": bool(settings.get("notify_rewards", True)),
                 },
-                "kinds": kinds,
+                "person_groups": [
+                    {**group} for group in notify.NOTIFY_PERSON_GROUPS
+                ],
                 "groups": groups,
                 "people": people,
                 "commands": self._notification_commands(umo),
@@ -4843,22 +4859,37 @@ class SupercoreCheckin(Star):
         )
 
     async def panel_notification_queue(self):
-        """加入或退出某支小队的提醒队列，与「超核 加入 / 退出提醒队列」同一份存储。"""
+        """写提醒队列，或改某人在某个群的通知订阅。
+
+        `target` 区分两种语义：
+        - `team`（默认）：加入或退出某支小队的提醒队列，与「超核 加入 / 退出提醒队列」同一份存储。
+        - `group`：把某个群加入或移出某人的通知群，与「超核 在此通知 / 此处不通知」同一份存储。
+        """
         denied = self._panel_denied()
         if denied is not None:
             return denied
         payload = await request.json(default={})
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
-        team_id = str(payload.get("team_id") or "").strip()
         qq = str(payload.get("qq") or "").strip()
         action = str(payload.get("action") or "").strip()
-        if not team_id:
-            return error_response("请指定小队", status_code=400)
+        target = str(payload.get("target") or "team").strip() or "team"
         if not qq.isascii() or not qq.isdecimal():
             return error_response("请填写有效的 QQ 号", status_code=400)
         if action not in {"join", "leave"}:
             return error_response("action 只能是 join 或 leave", status_code=400)
+        if target not in {"team", "group"}:
+            return error_response("target 只能是 team 或 group", status_code=400)
+        if target == "group":
+            return self._toggle_notify_group(
+                platform_id=str(payload.get("platform_id") or "").strip(),
+                group_id=str(payload.get("group_id") or "").strip(),
+                qq=qq,
+                join=action == "join",
+            )
+        team_id = str(payload.get("team_id") or "").strip()
+        if not team_id:
+            return error_response("请指定小队", status_code=400)
         team = self.store.get_team(team_id)
         if team is None:
             return error_response("小队不存在", status_code=404)
@@ -4885,6 +4916,80 @@ class SupercoreCheckin(Star):
                 "opted_out": qq in opted_out,
             }
         )
+
+    def _toggle_notify_group(
+        self, *, platform_id: str, group_id: str, qq: str, join: bool
+    ):
+        """把群加入或移出某人的通知群，与群命令写同一份 users.json。"""
+        if not platform_id or not group_id:
+            return error_response("请指定群", status_code=400)
+        allowed = {
+            (str(item["platform_id"]), str(item["group_id"]))
+            for item in self.store.settings_snapshot().get("bindings") or []
+        }
+        if (platform_id, group_id) not in allowed:
+            return error_response("通知群必须来自已绑定的群", status_code=400)
+        # 未显式设置时先按默认值展开，避免「勾一个群」把默认订阅整个覆盖掉。
+        stored = notify.clean_groups(self.store.notify_groups(platform_id, qq))
+        if stored is None:
+            current = self._default_notify_groups(platform_id, qq)
+        else:
+            current = stored
+        pair = (platform_id, group_id)
+        if join:
+            if all((item["platform_id"], item["group_id"]) != pair for item in current):
+                current = [
+                    *current,
+                    {"platform_id": platform_id, "group_id": group_id},
+                ]
+        else:
+            current = [
+                item
+                for item in current
+                if (item["platform_id"], item["group_id"]) != pair
+            ]
+        try:
+            self.store.update_user_settings(
+                platform_id, qq, notify_groups=current
+            )
+        except SettingsError as exc:
+            return error_response(str(exc), status_code=400)
+        logger.info(
+            "[超核签到] 面板修改通知群 source=panel platform=%s qq=%s group=%s join=%s total=%s",
+            platform_id,
+            qq,
+            group_id,
+            str(join).lower(),
+            len(current),
+        )
+        return json_response(
+            {
+                "platform_id": platform_id,
+                "group_id": group_id,
+                "qq": qq,
+                "subscribed": join,
+                "notify_groups": current,
+            }
+        )
+
+    def _default_notify_groups(self, platform_id: str, qq: str) -> list[dict[str, str]]:
+        """未显式设置时按 default_groups 计算的订阅，与投递逻辑一致。"""
+        groups: list[dict[str, str]] = []
+        for team in self.store.teams():
+            if str(team["platform_id"]) != platform_id:
+                continue
+            if qq not in notify.team_people(team):
+                continue
+            if qq in {str(item) for item in team.get("opted_out") or []}:
+                continue
+            pair = {
+                "platform_id": platform_id,
+                "group_id": str(team["group_id"]),
+            }
+            if pair not in groups:
+                groups.append(pair)
+        return groups
+
 
     async def panel_claim_member(self, team_id: str):
         denied = self._panel_denied()

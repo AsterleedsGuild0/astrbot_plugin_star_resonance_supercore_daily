@@ -68,33 +68,16 @@ def test_panel_notifications_reports_schedule_switches_and_kinds(
             "notify_rewards": True,
         }
 
-        # 投递清单覆盖全部通知类型，默认都启用。
-        kinds = {kind["id"]: kind for kind in payload["kinds"]}
-        assert set(kinds) == {
-            "checkin",
-            "all_done",
-            "goal_reached",
-            "reward_notice",
-            "auto_claimed",
-            "tier_congrats",
-            "invalid_credential",
-            "personal_failure",
-            "monthly_summary",
-            "link_missing",
-            "subscription",
-        }
-        assert all(kind["enabled"] for kind in payload["kinds"])
-        assert kinds["invalid_credential"]["window_limited"] is False
-        assert kinds["all_done"]["switch"] == "notify_all_done"
-        assert kinds["reward_notice"]["switch"] == "notify_rewards"
+        # 个人开关按分类下发，供页面分组摆放而不是平铺。
+        groups = [item["id"] for item in payload["person_groups"]]
+        assert groups == ["queue", "delivery", "quiet", "failure"]
+        assert all(item["label"] and item["note"] for item in payload["person_groups"])
+        # 不再下发通知类型清单：页面只关心「谁在什么状态下会收到什么」。
+        assert "kinds" not in payload
 
-        # 关闭开关后清单同步显示为停用，但开关本身仍是布尔。
         plugin.store.update_settings({"notify_rewards": False})
         payload = (await plugin.panel_notifications())[1]
-        kinds = {kind["id"]: kind for kind in payload["kinds"]}
         assert payload["switches"]["notify_rewards"] is False
-        assert kinds["reward_notice"]["enabled"] is False
-        assert kinds["checkin"]["enabled"] is True
 
     asyncio.run(scenario())
 
@@ -166,6 +149,104 @@ def test_panel_notifications_lists_groups_people_and_commands(
         for row in payload["commands"]:
             assert row["usage"].endswith(row["name"]) or row["name"] in row["usage"]
         assert all(row["category"] for row in payload["commands"])
+
+    asyncio.run(scenario())
+
+
+def test_panel_notifications_group_view_lists_member_subscription_state(
+    tmp_path, monkeypatch
+):
+    """群视图要能一眼看出「这个群会 @ 谁」，并直接勾选。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    module.request.username = "admin"
+
+    async def scenario():
+        await create(plugin)
+        payload = (await plugin.panel_notifications())[1]
+        groups = {row["group_id"]: row for row in payload["groups"]}
+
+        # 登记群里两名队员默认都已订阅、都在队列中。
+        members = {row["qq"]: row for row in groups[GROUP_A]["members"]}
+        assert set(members) == {OWNER, CAPTAIN}
+        assert all(row["subscribed"] for row in members.values())
+        assert all(row["in_queue"] for row in members.values())
+
+        # 副群没有任何人订阅本群，但成员仍列出，便于直接勾选。
+        members_b = {row["qq"]: row for row in groups[GROUP_B]["members"]}
+        assert set(members_b) == {OWNER, CAPTAIN}
+        assert not any(row["subscribed"] for row in members_b.values())
+        # 队列状态是按人的，与当前群无关。
+        assert all(row["in_queue"] for row in members_b.values())
+
+        # 退出提醒队列后，群视图里 in_queue 变 false，但订阅关系不变。
+        team = plugin.store.teams()[0]
+        plugin.store.leave_team(team["team_id"], CAPTAIN)
+        payload = (await plugin.panel_notifications())[1]
+        groups = {row["group_id"]: row for row in payload["groups"]}
+        members = {row["qq"]: row for row in groups[GROUP_A]["members"]}
+        assert members[CAPTAIN]["in_queue"] is False
+
+    asyncio.run(scenario())
+
+
+def test_panel_notification_queue_toggles_group_subscription(tmp_path, monkeypatch):
+    """群视图的勾选走 target=group，与「在此通知 / 此处不通知」同一份存储。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    module.request.username = "admin"
+
+    async def scenario():
+        await create(plugin)
+        # OWNER 从未设置过 notify_groups：勾选副群时应保留默认的登记群订阅。
+        module.request.body = {
+            "target": "group",
+            "platform_id": PLATFORM,
+            "group_id": GROUP_B,
+            "qq": OWNER,
+            "action": "join",
+        }
+        res = await plugin.panel_notification_queue()
+        assert res[0] == "json"
+        assert res[1]["subscribed"] is True
+        assert plugin.store.notify_groups(PLATFORM, OWNER) == [
+            {"platform_id": PLATFORM, "group_id": GROUP_A},
+            {"platform_id": PLATFORM, "group_id": GROUP_B},
+        ]
+
+        module.request.body = {
+            "target": "group",
+            "platform_id": PLATFORM,
+            "group_id": GROUP_B,
+            "qq": OWNER,
+            "action": "leave",
+        }
+        res = await plugin.panel_notification_queue()
+        assert res[1]["subscribed"] is False
+        assert plugin.store.notify_groups(PLATFORM, OWNER) == [
+            {"platform_id": PLATFORM, "group_id": GROUP_A}
+        ]
+
+        # 未绑定的群仍然拒绝。
+        module.request.body = {
+            "target": "group",
+            "platform_id": PLATFORM,
+            "group_id": "999999",
+            "qq": OWNER,
+            "action": "join",
+        }
+        res = await plugin.panel_notification_queue()
+        assert res[0] == "error" and res[2] == 400
+        assert "已绑定的群" in res[1]
+
+        # target 只接受 team / group。
+        module.request.body = {
+            "target": "everything",
+            "qq": OWNER,
+            "action": "join",
+        }
+        res = await plugin.panel_notification_queue()
+        assert res[0] == "error" and res[2] == 400
 
     asyncio.run(scenario())
 
