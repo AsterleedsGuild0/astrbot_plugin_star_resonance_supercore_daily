@@ -1687,8 +1687,8 @@ function notifySummaryChips(person) {
     ? `<span class="notify-tag">时段 ${esc(windows.join("、"))}</span>`
     : '<span class="notify-tag is-off">全天可 @</span>');
   chips.push(person.workday_dnd === true
-    ? '<span class="notify-tag is-off">工作日免打扰</span>'
-    : '<span class="notify-tag is-off">无工作日免打扰</span>');
+    ? '<span class="notify-tag is-off">工作时间免打扰</span>'
+    : '<span class="notify-tag is-off">无工作时间免打扰</span>');
   chips.push(person.failure_notify === true
     ? '<span class="notify-tag">失败提醒开</span>'
     : '<span class="notify-tag is-off">失败提醒关</span>');
@@ -1919,7 +1919,7 @@ function notifyPersonEditorHTML(person, data) {
         <div class="notify-fieldset-row">
           ${notifySwitch({
             id: "workday_dnd",
-            label: "工作日免打扰",
+            label: "工作时间免打扰",
             note: "法定工作日 08:00–18:00 不 @",
             checked: editor.workdayDnd,
             busy: editor.saving,

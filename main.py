@@ -215,10 +215,10 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
-        "name": "工作日免打扰",
+        "name": "工作时间免打扰",
         "handler": "cmd_workday_dnd",
         "category": "个人提醒",
-        "usage_suffix": "工作日免打扰 [开|关]",
+        "usage_suffix": "工作时间免打扰 [开|关]",
         "summary": "法定工作日 08:00–18:00 不 @ 你",
         "scopes": ("group",),
         "admin_badge": "",
@@ -853,7 +853,6 @@ class SupercoreCheckin(Star):
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
             await self.activity.probe_supercore_identity(owner, platform_id=plat)
-
     async def _probe_unknown_credentials_for_today(self, today: str) -> None:
         """每天第一个领取时刻，对已尝试过首次探测但结果仍为「未知」的可用凭证补探测一次（每份凭证每天最多一次）。"""
         usable_rows = self._usable_credential_rows()
@@ -881,6 +880,7 @@ class SupercoreCheckin(Star):
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
             await self.activity.probe_supercore_identity(owner, platform_id=plat)
+
     async def _refresh_after_login(
         self,
         owner: str,
@@ -2205,7 +2205,7 @@ class SupercoreCheckin(Star):
         )
         return (
             f"个人提醒时段：{win_text}\n"
-            f"工作日免打扰：{dnd_text}\n"
+            f"工作时间免打扰：{dnd_text}\n"
             "（凭证失效提示不受时段限制）"
         )
 
@@ -2253,16 +2253,16 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "工作日免打扰", priority=HANDLER_PRIORITY
+        supercore, "工作时间免打扰", priority=HANDLER_PRIORITY
     )
     async def cmd_workday_dnd(self, event: AstrMessageEvent, action: str = ""):
-        """查看或切换本人的工作日免打扰开关（工作日 08:00–18:00 不 @，跨月保留）。"""
+        """查看或切换本人的工作时间免打扰开关（工作日 08:00–18:00 不 @，跨月保留）。"""
         umo, platform_id, group_id, sender = self._event_ids(event)
         if not self._bound_event(event):
             return
         if not group_id:
             return
-        self._log_command(event, "工作日免打扰")
+        self._log_command(event, "工作时间免打扰")
         choice = (action or "").strip()
         if choice in {"", "查看"}:
             yield event.plain_result(
@@ -2272,15 +2272,15 @@ class SupercoreCheckin(Star):
         if choice == "开":
             self.store.set_workday_dnd(platform_id, sender, True)
             yield event.plain_result(
-                "已开启工作日免打扰：法定工作日（含调休上班日）08:00–18:00 不 @ 你；休息日照常提醒。"
+                "已开启工作时间免打扰：法定工作日（含调休上班日）08:00–18:00 不 @ 你；休息日照常提醒。"
             )
             return
         if choice == "关":
             self.store.set_workday_dnd(platform_id, sender, False)
-            yield event.plain_result("已关闭工作日免打扰。")
+            yield event.plain_result("已关闭工作时间免打扰。")
             return
         yield event.plain_result(
-            f"用法：{self._cmd(umo, '工作日免打扰 开')} 或 {self._cmd(umo, '工作日免打扰 关')}"
+            f"用法：{self._cmd(umo, '工作时间免打扰 开')} 或 {self._cmd(umo, '工作时间免打扰 关')}"
         )
 
     # ------------------------------------------------- 指令：个人通知群（#25）
@@ -2678,7 +2678,7 @@ class SupercoreCheckin(Star):
             windows = route.get("reminder_windows") or []
             lines.append("提醒时段：" + ("、".join(windows) if windows else "全天"))
             if route.get("workday_dnd"):
-                lines.append("工作日免打扰：开启")
+                lines.append("工作时间免打扰：开启")
             if row.get("invalid"):
                 lines.append(f"活动凭证已失效，请{self._login_prompt(umo, relogin=True)}")
             sections.append("\n".join(lines))
@@ -5233,7 +5233,7 @@ class SupercoreCheckin(Star):
             kwargs["reminder_windows"] = raw_win
         if "workday_dnd" in payload:
             if type(payload["workday_dnd"]) is not bool:
-                return error_response("工作日免打扰开关必须是布尔值", status_code=400)
+                return error_response("工作时间免打扰开关必须是布尔值", status_code=400)
             kwargs["workday_dnd"] = payload["workday_dnd"]
         if "failure_notify" in payload:
             if type(payload["failure_notify"]) is not bool:

@@ -1398,7 +1398,7 @@ assert(/data-qq="1001"[^>]*aria-checked="true"/.test(groupHTML) || /aria-checked
 const sub1002 = groupHTML.match(/<button[^>]*data-action="notify-toggle-group-sub"[^>]*data-qq="1002"[^>]*>/);
 assert(sub1002 && sub1002[0].includes('aria-checked="false"'));
 // 每个人的设置摘要直接可见，不用展开。
-assert(groupVisible.includes("时段 18:00-24:00") && groupVisible.includes("工作日免打扰"));
+assert(groupVisible.includes("时段 18:00-24:00") && groupVisible.includes("工作时间免打扰"));
 // 全局开关独立渲染在 #notify-global，不在视图主体里。
 assert(!groupHTML.includes("notify_all_done") && !groupHTML.includes("notify_rewards"));
 assert(!groupHTML.includes("全局开关"));

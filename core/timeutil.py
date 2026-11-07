@@ -164,7 +164,7 @@ def is_workday(
         if warn_key not in _missing_year_warned:
             _missing_year_warned.add(warn_key)
             logger.warning(
-                "[超核签到] 缺少 %d 年节假日数据，工作日免打扰按周一至周五判定",
+                "[超核签到] 缺少 %d 年节假日数据，工作时间免打扰按周一至周五判定",
                 year,
             )
         return current.weekday() < 5

@@ -890,7 +890,7 @@ class Store:
         if failure_notify is not None and type(failure_notify) is not bool:
             raise SettingsError("失败提醒开关必须是布尔值")
         if workday_dnd is not None and type(workday_dnd) is not bool:
-            raise SettingsError("工作日免打扰开关必须是布尔值")
+            raise SettingsError("工作时间免打扰开关必须是布尔值")
         if notify_card is not None and type(notify_card) is not bool:
             raise SettingsError("通知卡片开关必须是布尔值")
         if supercore_status is not None and supercore_status not in SUPERCORE_STATUSES:
@@ -1003,7 +1003,7 @@ class Store:
     def set_workday_dnd(
         self, platform_id: str, qq: str, enabled: bool
     ) -> dict[str, Any]:
-        """写入工作日免打扰开关，保存在每月重置的 state 之外。"""
+        """写入工作时间免打扰开关，保存在每月重置的 state 之外。"""
         return self.update_user_settings(
             platform_id, qq, workday_dnd=enabled
         )
@@ -1637,7 +1637,6 @@ class Store:
                         qq for qq in pending if qq != owner_qq
                     ]
                     self._replace_team(team_id, team)
-
     def delete_team(self, team_id: str) -> bool:
         with self._locked():
             removed = self.state["teams"].pop(team_id, None) is not None

@@ -1025,11 +1025,17 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     assert [item["name"] for item in personal_group["commands"]] == [
         "失败提醒",
         "提醒时段",
-        "工作日免打扰",
+        "工作时间免打扰",
         "在此通知",
         "此处不通知",
         "通知卡片",
     ]
+    dnd_on = consume(plugin.cmd_workday_dnd(FakeEvent(sender="1001"), "开"))
+    assert "已开启工作时间免打扰" in dnd_on[0].payload[1]
+    dnd_view = consume(plugin.cmd_workday_dnd(FakeEvent(sender="1001"), ""))
+    assert "工作时间免打扰：已开启" in dnd_view[0].payload[1]
+    dnd_off = consume(plugin.cmd_workday_dnd(FakeEvent(sender="1001"), "关"))
+    assert "已关闭工作时间免打扰" in dnd_off[0].payload[1]
 
 
 def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
