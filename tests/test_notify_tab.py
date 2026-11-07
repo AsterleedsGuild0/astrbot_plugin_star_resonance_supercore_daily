@@ -134,21 +134,8 @@ def test_panel_notifications_lists_groups_people_and_commands(
         ]
         assert owner["notify_card"] is True
 
-        # 命令表按当前唤醒词生成，只含通知相关命令。
-        names = [row["name"] for row in payload["commands"]]
-        assert names == [
-            "加入",
-            "退出提醒队列",
-            "失败提醒",
-            "提醒时段",
-            "工作日免打扰",
-            "在此通知",
-            "此处不通知",
-            "通知卡片",
-        ]
-        for row in payload["commands"]:
-            assert row["usage"].endswith(row["name"]) or row["name"] in row["usage"]
-        assert all(row["category"] for row in payload["commands"])
+        # 命令对照表已移除，接口不再下发 commands。
+        assert "commands" not in payload
 
     asyncio.run(scenario())
 

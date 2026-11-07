@@ -1440,7 +1440,10 @@ const full = fs.readFileSync(process.argv[1], "utf8");
 const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
 const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
   .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
-const elements = {"notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}}};
+const elements = {
+  "notify-content": {innerHTML: "", setAttribute() {}, addEventListener() {}},
+  "notify-global": {innerHTML: "", setAttribute() {}, addEventListener() {}},
+};
 const stub = () => ({
   value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
   setAttribute() {}, addEventListener() {},
@@ -1487,14 +1490,15 @@ notifications.data = {
      notify_groups: [], effective_groups: [],
      notify_card: false, reminder_windows: [], workday_dnd: false, failure_notify: false},
   ],
-  commands: [{name: "在此通知", usage: "/超核 在此通知", summary: "把本群加入你的通知群", category: "个人提醒", admin_badge: ""}],
 };
 notifications.view = "groups";
 renderNotifications();
 this.groupHTML = $("notify-content").innerHTML;
+this.globalHTML = $("notify-global").innerHTML;
 notifications.view = "people";
 renderNotifications();
 this.peopleHTML = $("notify-content").innerHTML;
+this.globalHTMLAfterSwitch = $("notify-global").innerHTML;
 `, context);
 
 const groupHTML = context.groupHTML;
@@ -1519,15 +1523,22 @@ const sub1002 = groupHTML.match(/<button[^>]*data-action="notify-toggle-group-su
 assert(sub1002 && sub1002[0].includes('aria-checked="false"'));
 // 每个人的设置摘要直接可见，不用展开。
 assert(groupVisible.includes("时段 18:00-24:00") && groupVisible.includes("工作日免打扰"));
-// 全局开关按服务端真实值回显。
+// 全局开关独立渲染在 #notify-global，不在视图主体里。
+assert(!groupHTML.includes("notify_all_done") && !groupHTML.includes("notify_rewards"));
+assert(!groupHTML.includes("全局开关"));
+const globalHTML = context.globalHTML;
 const globalSwitch = (key) => {
-  const m = new RegExp(`<button[^>]*data-switch-id="${key}"[^>]*>`).exec(groupHTML);
+  const m = new RegExp(`<button[^>]*data-switch-id="${key}"[^>]*>`).exec(globalHTML);
   return m ? m[0] : "";
 };
 assert(globalSwitch("notify_all_done").includes('aria-checked="false"'));
 assert(globalSwitch("notify_rewards").includes('aria-checked="true"'));
-// 不再渲染通知类型表。
+// 切换视图不影响全局开关块。
+assert.equal(context.globalHTMLAfterSwitch, globalHTML);
+// 不再渲染通知类型表，也不再渲染群命令对照表。
 assert(!groupHTML.includes("通知类型"));
+assert(!groupHTML.includes("群内等价命令"));
+assert(!context.peopleHTML.includes("群内等价命令"));
 
 const peopleHTML = context.peopleHTML;
 const peopleVisible = peopleHTML.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
@@ -1598,7 +1609,6 @@ notifications.data = {
     effective_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
     notify_card: false, reminder_windows: ["18:00-24:00"], workday_dnd: true, failure_notify: true,
   }],
-  commands: [],
 };
 notifications.view = "people";
 notifications.editing = notifyEditingFor({dataset: {qq: "1001", platform: "aiocqhttp"}});

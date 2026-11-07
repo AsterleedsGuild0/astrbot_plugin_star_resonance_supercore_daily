@@ -1757,14 +1757,14 @@ function notifyGlobalHTML(data) {
   const switches = data.switches || {};
   const busyAllDone = notifications.saving.has("notify_all_done");
   const busyRewards = notifications.saving.has("notify_rewards");
-  return `<section class="notify-block">
-    <h3 class="notify-block-title">全局开关</h3>
-    <p class="section-note">影响所有群与所有人。关闭后只是不发这类消息，领取与去重台账照旧，重新打开当天仍可补发。</p>
-    <div class="switch-list notify-switch-list">
+  // 固定在页签顶部、两种视图共用：与下面的「某个群 / 某个人」互不影响。
+  return `<section class="notify-global">
+    <h3 class="notify-global-title">全局开关</h3>
+    <div class="notify-global-switches">
       ${notifySwitch({
         id: "notify_all_done",
         label: "全员已签提示",
-        note: "全员签到时发一次完成提示与卡片；关闭后该时刻不再发送，凭证失效提示照常",
+        note: "全员签到时发一次完成提示与卡片",
         checked: switches.notify_all_done !== false,
         busy: busyAllDone,
         action: "notify-toggle-global",
@@ -1772,12 +1772,13 @@ function notifyGlobalHTML(data) {
       ${notifySwitch({
         id: "notify_rewards",
         label: "领奖提示与代领回执",
-        note: "催促未领取的奖励并回执已代领的奖励；关闭后签到提醒与凭证失效提示不受影响",
+        note: "催促未领取的奖励并回执已代领的奖励",
         checked: switches.notify_rewards !== false,
         busy: busyRewards,
         action: "notify-toggle-global",
       })}
     </div>
+    <p class="notify-global-note">影响所有群与所有人。关闭后只是不发这类消息，领取与去重台账照旧，重新打开当天仍可补发。</p>
   </section>`;
 }
 
@@ -1989,41 +1990,24 @@ function notifyPeopleHTML(data) {
 
 /* ---------------------------------------------------------------- 命令对照 */
 
-function notifyCommandsHTML(data) {
-  const commands = data.commands || [];
-  if (!commands.length) return "";
-  const rows = commands.map((row) => `<tr>
-    <td><code>${esc(row.usage)}</code></td>
-    <td>${esc(row.summary)}${row.admin_badge ? `<span class="cell-sub">${esc(row.admin_badge)}</span>` : ""}</td>
-  </tr>`).join("");
-  return `<details class="notify-block notify-details">
-    <summary>群内等价命令（成员也可以自己在群里改）</summary>
-    <p class="section-note">上面的每一项都能在群里直接改，效果与本页完全相同。用法串按当前唤醒词生成。</p>
-    <div class="notify-table-wrap"><table class="bindings notify-table">
-      <thead><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>
-  </details>`;
-}
-
 function renderNotifications() {
   const container = $("notify-content");
   if (!container) return;
   const data = notifications.data;
+  const globalSlot = $("notify-global");
   if (data === null) {
     container.innerHTML = notifications.loading
       ? '<div class="loading"><div class="skeleton skeleton-head"></div><div class="skeleton skeleton-card"></div></div>'
       : "";
+    if (globalSlot) globalSlot.innerHTML = "";
     return;
   }
+  // 全局开关固定在页签顶部，不随「按群 / 按成员」切换而重绘位置。
+  if (globalSlot) globalSlot.innerHTML = notifyGlobalHTML(data);
   const body = notifications.view === "people"
     ? notifyPeopleHTML(data)
     : notifyGroupsHTML(data);
-  container.innerHTML = [
-    notifyViewTabsHTML(data),
-    notifyGlobalHTML(data),
-    body,
-    notifyCommandsHTML(data),
-  ].join("");
+  container.innerHTML = [notifyViewTabsHTML(data), body].join("");
 }
 
 function notifyEditingFor(button) {
@@ -2162,25 +2146,27 @@ async function changeNotifyQueue(button) {
 
 $("notify-refresh")?.addEventListener("click", () => loadNotifications());
 
-$("notify-content")?.addEventListener("click", async (event) => {
+// 全局开关在 #notify-global，视图主体在 #notify-content，两者都会被重绘替换，
+// 所以统一挂在页签容器 #panel-notifications 上（它不随渲染重建）。
+$("panel-notifications")?.addEventListener("click", async (event) => {
   const target = event.target.closest("[data-action]");
   if (!target || target.disabled) return;
   const action = target.dataset.action;
   const fromKeyboard = event.detail === 0;
-  const onSwitch = (name) => fromKeyboard || Boolean(event.target.closest(".switch-track"));
+  const onSwitch = () => fromKeyboard || Boolean(event.target.closest(".switch-track"));
 
+  if (action === "notify-toggle-global") {
+    if (!onSwitch()) return;
+    await toggleNotifyGlobal(target);
+    return;
+  }
   if (action === "notify-view") {
     notifications.view = target.dataset.view === "people" ? "people" : "groups";
     renderNotifications();
     return;
   }
-  if (action === "notify-toggle-global") {
-    if (!onSwitch("global")) return;
-    await toggleNotifyGlobal(target);
-    return;
-  }
   if (action === "notify-toggle-group-sub") {
-    if (!onSwitch("group-sub")) return;
+    if (!onSwitch()) return;
     await toggleGroupSubscription(target);
     return;
   }
@@ -2234,7 +2220,7 @@ $("notify-content")?.addEventListener("click", async (event) => {
     return;
   }
   if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-card") {
-    if (!onSwitch("person")) return;
+    if (!onSwitch()) return;
     const editor = notifications.editing;
     if (!editor || editor.saving) return;
     if (action === "notify-toggle-dnd") editor.workdayDnd = !editor.workdayDnd;

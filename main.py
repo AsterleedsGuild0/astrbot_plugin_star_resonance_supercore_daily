@@ -4649,28 +4649,8 @@ class SupercoreCheckin(Star):
 
     # ------------------------------------------------ 通知页签（#40）
 
-    def _notification_commands(self, umo: str) -> list[dict[str, str]]:
-        """通知相关群命令的当前用法串，与帮助卡片同源。"""
-        registered = self.registered_subcommands()
-        rows: list[dict[str, str]] = []
-        for spec in SUPERCORE_COMMAND_SPECS:
-            if spec["name"] not in notify.NOTIFY_COMMAND_NAMES:
-                continue
-            if spec["name"] not in registered:
-                continue
-            rows.append(
-                {
-                    "name": spec["name"],
-                    "usage": self._cmd(umo, spec["usage_suffix"]),
-                    "summary": spec["summary"],
-                    "category": spec["category"],
-                    "admin_badge": spec["admin_badge"],
-                }
-            )
-        return rows
-
     async def panel_notifications(self):
-        """「通知」页签的只读快照：全局生效值、投递清单、按群矩阵、按人设置、命令表。"""
+        """「通知」页签的只读快照：全局开关、按群成员订阅状态、按人设置。"""
         denied = self._panel_denied()
         if denied is not None:
             return denied
@@ -4820,12 +4800,6 @@ class SupercoreCheckin(Star):
                 }
             )
 
-        # 全局生效值：只读展示，写入入口仍在「定时」「设置」页。
-        umo = (
-            f"{bindings[0]['platform_id']}:GroupMessage:{bindings[0]['group_id']}"
-            if bindings
-            else ""
-        )
         return json_response(
             {
                 "version": PLUGIN_VERSION,
@@ -4854,7 +4828,6 @@ class SupercoreCheckin(Star):
                 ],
                 "groups": groups,
                 "people": people,
-                "commands": self._notification_commands(umo),
             }
         )
 
