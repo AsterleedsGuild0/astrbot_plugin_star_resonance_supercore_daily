@@ -2483,3 +2483,82 @@ def test_wechat_credential_auto_refreshes_on_7001_and_completes_claim(harness):
         assert saved["refresh_token"] == "SYNTHETIC_WX_NEW_REFRESH"
 
     asyncio.run(run())
+
+
+def test_wechat_write_7001_refreshes_once_and_failed_refresh_marks_invalid(harness):
+    """写接口（如 522114）返回 7001 时同样触发单次续期并重试；续期失败或重试仍 7001 时标记失效且不循环。"""
+    async def run():
+        wx_uid = "wxSyntheticMember00000000002"
+        team_mates = mates(wx_uid)
+        team_mates[3]["uid"] = wx_uid
+        team_mates[3]["self"] = 0
+        team_mates[2]["self"] = 1
+        team = await harness.create(members=team_mates)
+        wx_headers = {
+            "T-OPENID": wx_uid,
+            "T-APPID": "wxfa0c35392d06b82f",
+            "T-ACCESS-TOKEN": "SYNTHETIC_WX_WRITE_OLD_TOKEN",
+            "T-ACCOUNT-TYPE": "wx",
+        }
+        harness.credentials.save(
+            wx_uid,
+            wx_headers,
+            verified=True,
+            consent_at=CONSENT_AT,
+            initiator_qq=REMINDER_WX,
+            team_id=SERVER_ID,
+            team_name="虚构服务器小队",
+            role=ROLE,
+            nickname="虚构海风",
+            avatar="https://example.invalid/wx.jpg",
+            refresh_token="SYNTHETIC_WX_WRITE_OLD_REFRESH",
+        )
+        old_rev = harness.credentials.usable(wx_uid)["revision"]
+        harness.store.map_member(team["team_id"], "404", REMINDER_WX, GROUP)
+        wx_self_mates = mates(wx_uid)
+        wx_self_mates[3]["uid"] = wx_uid
+        wx_self_mates[3]["self"] = 1
+
+        # Part A: 522109 and 521971 succeed, 522114 returns 7001 -> refreshes once -> retries 522114 -> succeeds
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(wx_uid, members=wx_self_mates),
+            quota(rewards={"522114": {"giftQualified": 1, "remain": 1, "total": 1}}),
+            ({"ret": 7001, "msg": "access token is illegal", "data": {}}, 200),
+            ({
+                "access_token": "SYNTHETIC_WX_WRITE_NEW_TOKEN",
+                "refresh_token": "SYNTHETIC_WX_WRITE_NEW_REFRESH",
+                "openid": wx_uid,
+                "expires_in": 7200,
+            }, 200),
+            envelope({"ret": 0, "msg": "ok"}),
+            quota(rewards={"522114": {"giftQualified": 1, "remain": 0, "total": 1}}),
+        ])
+        results = await harness.service.claim_daily(
+            team["team_id"], target_qq=REMINDER_WX
+        )
+        assert results[0]["status"] == "claimed"
+        saved = harness.credentials.usable(wx_uid)
+        assert saved["headers"]["T-ACCESS-TOKEN"] == "SYNTHETIC_WX_WRITE_NEW_TOKEN"
+        assert saved["revision"] != old_rev
+
+        # Part B: When 7001 occurs and refresh_wechat_token fails (e.g. errcode=40030),
+        # it does not loop, marks credential invalid, and records pending_invalid_owners.
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            ({"ret": 7001, "msg": "access token is illegal", "data": {}}, 200),
+            ({"errcode": 40030, "errmsg": "invalid refresh_token"}, 200),
+        ])
+        results_fail = await harness.service.claim_daily(
+            team["team_id"], target_qq=REMINDER_WX
+        )
+        assert results_fail[0]["status"] == "invalid_credential"
+        assert harness.credentials.usable(wx_uid) is None
+        assert harness.credentials.get(wx_uid)["invalid"] is True
+        assert wx_uid in harness.store.get_team(team["team_id"])["pending_invalid_owners"]
+        refresh_gets = [
+            url for url, _ in harness.client.calls if "sns/oauth2/refresh_token" in url
+        ]
+        assert len(refresh_gets) == 1
+
+    asyncio.run(run())

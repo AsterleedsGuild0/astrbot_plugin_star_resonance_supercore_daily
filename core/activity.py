@@ -549,13 +549,50 @@ class ActivityService:
             if not fresh or fresh.get("invalid"):
                 return False
             record["headers"] = fresh["headers"]
+            if "revision" in fresh:
+                record["revision"] = fresh["revision"]
             if "refresh_token" in fresh:
                 record["refresh_token"] = fresh["refresh_token"]
-            logger.info("[超核签到] 微信凭证已自动续期 owner=%s", owner)
+            logger.debug("[超核签到] 微信凭证已自动续期 owner=%s", owner)
             return True
         except CredentialError:
             return False
 
+    async def _write_outcome(
+        self,
+        record: dict,
+        flow_id: int,
+        *,
+        daily_flow_id: int | None = None,
+    ) -> str:
+        scope = self.scope()
+        payload = await request_activity(
+            record["headers"],
+            flow_id,
+            client=self.client,
+            role=record["role"],
+            nickname=record.get("nickname", ""),
+            avatar=record.get("avatar", ""),
+            scope=scope,
+        )
+        status = claim_outcome(
+            payload, flow_id=flow_id, daily_flow_id=daily_flow_id
+        )
+        if status == "invalid_credential":
+            if await self._try_refresh_credential(record):
+                payload = await request_activity(
+                    record["headers"],
+                    flow_id,
+                    client=self.client,
+                    role=record["role"],
+                    nickname=record.get("nickname", ""),
+                    avatar=record.get("avatar", ""),
+                    scope=scope,
+                )
+                status = claim_outcome(
+                    payload, flow_id=flow_id, daily_flow_id=daily_flow_id
+                )
+        return status
     async def _claim_role(
         self, record: dict, role: dict, team_id: str | None = None
     ) -> dict:
@@ -704,18 +741,9 @@ class ActivityService:
                             role_checked = True
                         if not record or not record.get("role"):
                             raise ActivityError("missing_role")
-                        payload = await request_activity(
-                            record["headers"],
+                        status = await self._write_outcome(
+                            record,
                             flow_id,
-                            client=self.client,
-                            role=record["role"],
-                            nickname=record.get("nickname", ""),
-                            avatar=record.get("avatar", ""),
-                            scope=self.scope(),
-                        )
-                        status = claim_outcome(
-                            payload,
-                            flow_id=flow_id,
                             daily_flow_id=self.scope()["allowed"].get("daily_checkin"),
                         )
                         if status == "invalid_credential":
@@ -1188,18 +1216,9 @@ class ActivityService:
                                     result["status"] = "not_logged_in"
                                 else:
                                     daily_flow = self.flow("daily_checkin")
-                                    payload = await request_activity(
-                                        record["headers"],
+                                    result["status"] = await self._write_outcome(
+                                        record,
                                         daily_flow,
-                                        client=self.client,
-                                        role=record["role"],
-                                        nickname=record.get("nickname", ""),
-                                        avatar=record.get("avatar", ""),
-                                        scope=self.scope(),
-                                    )
-                                    result["status"] = claim_outcome(
-                                        payload,
-                                        flow_id=daily_flow,
                                         daily_flow_id=daily_flow,
                                     )
                                     if result["status"] == "invalid_credential":
@@ -1325,17 +1344,10 @@ class ActivityService:
                     result["status"] = "not_logged_in"
                 else:
                     daily_flow = self.flow("daily_checkin")
-                    payload = await request_activity(
-                        record["headers"],
+                    result["status"] = await self._write_outcome(
+                        record,
                         daily_flow,
-                        client=self.client,
-                        role=record["role"],
-                        nickname=record.get("nickname", ""),
-                        avatar=record.get("avatar", ""),
-                        scope=self.scope(),
-                    )
-                    result["status"] = claim_outcome(
-                        payload, flow_id=daily_flow, daily_flow_id=daily_flow
+                        daily_flow_id=daily_flow,
                     )
                     if result["status"] == "invalid_credential":
                         try:
@@ -1450,16 +1462,7 @@ class ActivityService:
                             if wrote:
                                 await wait(interval)
                             wrote = True
-                            payload = await request_activity(
-                                record["headers"],
-                                flow,
-                                client=self.client,
-                                role=record["role"],
-                                nickname=record.get("nickname", ""),
-                                avatar=record.get("avatar", ""),
-                                scope=self.scope(),
-                            )
-                            claimed[key] = claim_outcome(payload, flow_id=flow)
+                            claimed[key] = await self._write_outcome(record, flow)
                             if claimed[key] == "invalid_credential":
                                 self._panel_invalidate(record, team_id)
                                 raise ActivityError("invalid_credential")
@@ -1595,21 +1598,17 @@ class ActivityService:
             wrote = False
             current_task_waited = False
 
-            async def send_write(active_record: dict, flow: int) -> object:
+            async def send_write(
+                active_record: dict, flow: int, *, daily_flow_id: int | None = None
+            ) -> str:
                 nonlocal wrote, current_task_waited
                 if wrote and not current_task_waited:
                     await wait(interval)
                     current_task_waited = True
                 wrote = True
                 current_task_waited = True
-                return await request_activity(
-                    active_record["headers"],
-                    flow,
-                    client=self.client,
-                    role=active_record["role"],
-                    nickname=active_record.get("nickname", ""),
-                    avatar=active_record.get("avatar", ""),
-                    scope=self.scope(),
+                return await self._write_outcome(
+                    active_record, flow, daily_flow_id=daily_flow_id
                 )
 
             for index, (task, flow_ids) in enumerate(plan):
@@ -1725,8 +1724,7 @@ class ActivityService:
             return "already", quota
         if not _hold_qualified(quota, flow):
             return "not_logged_in", quota
-        payload = await send_write(record, flow)
-        status = claim_outcome(payload, flow_id=flow, daily_flow_id=flow)
+        status = await send_write(record, flow, daily_flow_id=flow)
         if status == "invalid_credential":
             self._panel_invalidate(record, team_id)
             raise ActivityError("invalid_credential")
@@ -1758,13 +1756,13 @@ class ActivityService:
         if share_left == 0 and claim_left == 0:
             return "already", quota
         if share_left > 0:
-            outcome = claim_outcome(await send_write(record, share_flow), flow_id=share_flow)
+            outcome = await send_write(record, share_flow)
             if outcome == "invalid_credential":
                 self._panel_invalidate(record, team_id)
                 raise ActivityError("invalid_credential")
             if outcome not in {"claimed", "already"}:
                 return outcome, quota
-        outcome = claim_outcome(await send_write(record, claim_flow), flow_id=claim_flow)
+        outcome = await send_write(record, claim_flow)
         if outcome == "invalid_credential":
             self._panel_invalidate(record, team_id)
             raise ActivityError("invalid_credential")
@@ -1808,8 +1806,7 @@ class ActivityService:
             return "ineligible" if ineligible else "failed", quota
         outcomes: list[tuple[int, str]] = []
         for flow in sent:
-            payload = await send_write(record, flow)
-            outcome = claim_outcome(payload, flow_id=flow)
+            outcome = await send_write(record, flow)
             if outcome == "invalid_credential":
                 self._panel_invalidate(record, team_id)
                 raise ActivityError("invalid_credential")

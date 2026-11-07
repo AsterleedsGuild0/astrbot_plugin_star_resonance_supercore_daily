@@ -496,7 +496,7 @@ class CredentialStore:
             or record["owner_qq"] != owner
         ):
             raise CredentialError("identity")
-        if "initiator_qq" in record and not _owner_id(record["initiator_qq"]):
+        if "initiator_qq" in record and not _qq(record["initiator_qq"]):
             raise CredentialError("identity")
         if (
             "refresh_token" in record
@@ -665,6 +665,7 @@ class CredentialStore:
             "headers": _headers(new_headers),
             "last_used_at": datetime.now(timezone.utc).isoformat(),
             "invalid": False,
+            "revision": uuid.uuid4().hex,
         }
         if refresh_token is not None:
             updated["refresh_token"] = refresh_token

@@ -16,6 +16,7 @@ _SENSITIVE_KEY = re.compile(
     r"(?:"
     r"^t-access-token$"
     r"|access[_-]?token"
+    r"|refresh[_-]?token"
     r"|^authorization$"
     r"|(?:^|[_-])cookie$"
     r"|password"
@@ -28,6 +29,8 @@ _SENSITIVE_KEY = re.compile(
     r"|ptsigx"
     r"|g[_-]?tk"
     r"|qc[_-]?code"
+    r"|wx[_-]?code"
+    r"|(?:^|[_-])uuid$"
     r"|p_skey"
     r"|p_skey_forbid"
     r"|(?<![A-Za-z0-9_])skey"
@@ -52,6 +55,7 @@ _SENSITIVE_TEXT = re.compile(
     r"(?<![A-Za-z0-9_-])"
     r"(?P<key_quote>(?:\\?[\"'])?)"
     r"(?P<key>"
+    r"(?:window\.)?wx_code|wxcode|uuid|refresh[_-]?token|"
     r"t-access-token|access[_-]?token|authorization|set-cookie|cookie|password|secret|ticket|"
     r"qrsig|ptqrtoken|login[_-]?sig|pt_login_sig|ptsigx|g[_-]?tk|qc[_-]?code|"
     r"p_skey_forbid|p_skey|skey|pt4_token|supertoken|superkey|pt_oauth_token|airkey|"
@@ -64,6 +68,10 @@ _SENSITIVE_TEXT = re.compile(
     re.IGNORECASE,
 )
 _EMBEDDED_URL = re.compile(r"https?://[^\s\"'<>`\\),;]+", re.IGNORECASE)
+_WX_QRCODE_PATH = re.compile(
+    r"(/connect/qrcode/)(?!\[REDACTED\])([A-Za-z0-9_-]{4,64})",
+    re.IGNORECASE,
+)
 _JSONP_CALL = re.compile(
     r"^(?P<prefix>\s*(?:try\s*\{\s*)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(\s*)"
     r"(?P<payload>\{[\s\S]*\}|\[[\s\S]*\])"
@@ -72,7 +80,6 @@ _JSONP_CALL = re.compile(
 _PTUICB_CALL = re.compile(r"^\s*ptuiCB\((?P<args>[\s\S]*)\)\s*;?\s*$")
 _COOKIE_PAIR = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*)\s*$")
 _CONTROL_CHARS = re.compile(r"[\r\n\t]+")
-
 _VALUE_LOCK = RLock()
 _CREDENTIAL_SOURCES: list[Callable[[], Iterable[str]]] = []
 _SESSION_SECRETS: dict[int, set[str]] = {}
@@ -202,12 +209,13 @@ def _redact_cookie_string(value: str) -> str | None:
 
 
 def _redact_regex(value: str) -> str:
+    redacted = _WX_QRCODE_PATH.sub(rf"\1{_REDACTED}", value)
     return _SENSITIVE_TEXT.sub(
         lambda match: (
             f"{match.group('key_quote')}{match.group('key')}{match.group('key_quote')}"
             f"{match.group('separator')}{match.group('quote')}{_REDACTED}"
         ),
-        value,
+        redacted,
     )
 
 
@@ -216,6 +224,7 @@ def _redact_url(value: str) -> str:
         parsed = urlsplit(value)
         if not parsed.scheme or not parsed.netloc:
             return _redact_regex(value)
+        path = _WX_QRCODE_PATH.sub(rf"\1{_REDACTED}", parsed.path)
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
         query = urlencode(
             [
@@ -228,10 +237,9 @@ def _redact_url(value: str) -> str:
                 for key, item in pairs
             ]
         )
-        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
+        return urlunsplit((parsed.scheme, parsed.netloc, path, query, ""))
     except (TypeError, ValueError):
         return _redact_regex(value)
-
 
 def _redact_embedded_urls(value: str) -> str:
     return _EMBEDDED_URL.sub(lambda match: _redact_url(match.group(0)), value)
@@ -347,10 +355,11 @@ def _host_and_path(url: str) -> str:
     try:
         parsed = urlsplit(url)
         if parsed.scheme and parsed.netloc:
-            return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+            path = _WX_QRCODE_PATH.sub(rf"\1{_REDACTED}", parsed.path)
+            return f"{parsed.scheme}://{parsed.netloc}{path}"
     except ValueError:
         pass
-    return url.split("?", 1)[0]
+    return _WX_QRCODE_PATH.sub(rf"\1{_REDACTED}", url.split("?", 1)[0])
 
 
 def _extract_flow_id(

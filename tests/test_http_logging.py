@@ -460,3 +460,204 @@ def test_issue29_info_log_volume_upper_bounds_for_qr_poll_and_daily_claim(
         if r.levelno == logging.INFO and r.getMessage().startswith("[超核签到]")
     ]
     assert len(avatar_info_lines) == 0
+
+
+def test_wechat_secrets_and_qr_tickets_are_redacted_across_logs_and_urls(
+    tmp_path, monkeypatch, caplog
+):
+    """Verify refresh_token, wxcode/wx_code, state, and QR ticket uuid are redacted."""
+    from core.credentials import refresh_wechat_token
+    from core.http_logging import sanitize_log_message
+    from core.store import Store
+    from conftest import apply_test_activity
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    # 1. Static key/path redaction without prior session registration
+    static_samples = [
+        request_url(
+            "https://api.weixin.qq.com/sns/oauth2/refresh_token",
+            {
+                "appid": "wxfa0c35392d06b82f",
+                "grant_type": "refresh_token",
+                "refresh_token": "STATIC_WX_REFRESH_SECRET_111",
+            },
+        ),
+        request_url(
+            "https://apps.game.qq.com/ams/ame/codeToOpenId.php",
+            {
+                "wxcode": "STATIC_WX_OAUTH_CODE_222",
+                "uuid": "STATIC_WX_QR_UUID_333",
+                "state": "STATIC_WX_STATE_444",
+            },
+        ),
+        sanitize_log_message(
+            '{"access_token":"STATIC_WX_ACCESS_555","refresh_token":"STATIC_WX_REFRESH_SECRET_111","openid":"wxSyntheticOpenid00000000001"}'
+        ),
+        sanitize_log_message(
+            '<html><img class="qrcode lightBorder" src="/connect/qrcode/041StaticQrTicketUuid666" /></html>'
+        ),
+        sanitize_log_message(
+            "window.wx_errcode=405;window.wx_code='STATIC_WX_OAUTH_CODE_222';"
+        ),
+    ]
+    combined_static = "\n".join(static_samples)
+    for secret in (
+        "STATIC_WX_REFRESH_SECRET_111",
+        "STATIC_WX_OAUTH_CODE_222",
+        "STATIC_WX_QR_UUID_333",
+        "STATIC_WX_STATE_444",
+        "STATIC_WX_ACCESS_555",
+        "041StaticQrTicketUuid666",
+    ):
+        assert secret not in combined_static, f"Static redaction missed: {secret}"
+    assert "wxSyntheticOpenid00000000001" in combined_static
+
+    # 2. End-to-end WeChatQRLogin + refresh_wechat_token at DEBUG level
+    astrbot_logger = logging.getLogger("astrbot")
+    buffer = PluginLogBuffer(max_records=500)
+    attach_log_buffer(astrbot_logger, buffer)
+    caplog.set_level(logging.DEBUG, logger="astrbot")
+
+    wx_openid = "wxSyntheticOpenid00000000001"
+    wx_uuid = "041DynamicWxUuidTicket999"
+    wx_code = "081DynamicWxOAuthCode888"
+    wx_access = "DYNAMIC_WX_ACCESS_SECRET_111"
+    wx_refresh = "DYNAMIC_WX_REFRESH_SECRET_222"
+    wx_new_access = "DYNAMIC_WX_NEW_ACCESS_SECRET_333"
+    wx_new_refresh = "DYNAMIC_WX_NEW_REFRESH_SECRET_444"
+    jpeg_bytes = b"\xff\xd8\xff\xe0FAKE_JPEG_QR"
+    captured_states: list[str] = []
+
+    class WxResp:
+        def __init__(self, body, status=200):
+            self.status = status
+            self._body = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_chunked(self, n):
+            yield self._body
+
+        async def json(self, **kwargs):
+            return json.loads(self._body.decode("utf-8"))
+
+    class WxSess:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def request(self, method, url, **kwargs):
+            if url == qr.WX_QRCONNECT:
+                st = (kwargs.get("params") or {}).get("state", "")
+                if st:
+                    captured_states.append(st)
+                return WxResp(
+                    f'<html><img class="qrcode lightBorder" src="/connect/qrcode/{wx_uuid}" /></html>'
+                )
+            if url == qr.WX_QRCODE_PREFIX + wx_uuid:
+                return WxResp(jpeg_bytes)
+            if url == qr.WX_POLL:
+                return WxResp(f"window.wx_errcode=405;window.wx_code='{wx_code}';")
+            if url == qr.WX_CODE_EXCHANGE:
+                inner = json.dumps(
+                    {
+                        "access_token": wx_access,
+                        "refresh_token": wx_refresh,
+                        "openid": wx_openid,
+                        "expires_in": 7200,
+                    }
+                )
+                return WxResp(json.dumps({"iRet": 0, "sMsg": inner}))
+            raise AssertionError(url)
+
+        def post(self, url, **kwargs):
+            team = {
+                "exist": 1,
+                "team_id": "990000001",
+                "team_name": "Fake team",
+                "team_mates": [
+                    {
+                        "self": 1,
+                        "uid": wx_openid,
+                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                        "partitionId": 1001,
+                        "roleName": "RmljdGlvbmFsUm9sZQ==",
+                        "roleId": "317823",
+                        "gameOpenid": "FAKE_GAME_OPEN_ID",
+                        "gameGopenid": "wx5f5e2ad064dcdefc",
+                        "areaId": 1001,
+                        "platId": 1,
+                        "name": "虚构微信队员",
+                        "avatar": "",
+                    }
+                ],
+            }
+            return WxResp(
+                json.dumps(
+                    {"ret": 0, "data": json.dumps({"ret": 0, "status": 0, "data": team})}
+                )
+            )
+
+        def get(self, url, **kwargs):
+            return WxResp(
+                json.dumps(
+                    {
+                        "access_token": wx_new_access,
+                        "refresh_token": wx_new_refresh,
+                        "openid": wx_openid,
+                        "expires_in": 7200,
+                    }
+                )
+            )
+
+        async def close(self):
+            self.closed = True
+
+    async def fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(qr.aiohttp, "ClientSession", WxSess)
+    monkeypatch.setattr(qr.asyncio, "sleep", fast_sleep)
+    fixed_now = _dt(2026, 11, 7, 10, 0, tzinfo=_ZoneInfo("Asia/Shanghai"))
+    scope_store = Store(tmp_path / "wx-scope", clock=lambda: fixed_now)
+    apply_test_activity(scope_store)
+    sc = activity_scope(scope_store.settings_snapshot())
+
+    try:
+        async def run_wx():
+            async with qr.WeChatQRLogin() as login:
+                await login.start()
+                headers, meta = await login.finish("100001", scope=sc)
+                await refresh_wechat_token(
+                    headers, meta["refresh_token"], client=WxSess()
+                )
+
+        asyncio.run(run_wx())
+        assert captured_states
+        combined = "\n".join(
+            [r.getMessage() for r in caplog.records]
+            + [row["message"] for row in buffer.snapshot(limit=500)]
+        )
+        for secret in (
+            wx_uuid,
+            wx_code,
+            wx_access,
+            wx_refresh,
+            wx_new_access,
+            wx_new_refresh,
+            *captured_states,
+        ):
+            assert secret and secret not in combined, f"Leaked WeChat secret: {secret}"
+        assert wx_openid in combined
+    finally:
+        detach_log_buffer(astrbot_logger, buffer)
+        buffer.close()

@@ -1114,6 +1114,7 @@ class WeChatQRLogin:
                 allowed_endpoints={WX_QRCONNECT},
                 params=params,
                 headers={"Referer": WX_REFERER},
+                suppress_log_response=True,
             )
             uuid_val = _wx_qr_uuid(body.decode("utf-8"))
             body = b""

@@ -21,6 +21,7 @@ def suspected_credential(text: str) -> bool:
             "T-OPENID",
             "T-ACCOUNT-TYPE",
             "T-APPID",
+            "REFRESH_TOKEN",
         )
     )
 

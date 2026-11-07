@@ -810,3 +810,56 @@ def test_wechat_verified_credential_store_and_refresh_token(tmp_path):
     assert updated["refresh_token"] == "FAKE_WX_REFRESH_TOKEN_2"
     assert store.delete(OWNER) is True
     assert store.usable(wx_uid) is None
+
+
+def test_v0142_encrypted_credentials_upgrade_compatibility(tmp_path):
+    """v0.14.2 加密的 credentials.enc（无 refresh_token 字段）在升级后照常加载与使用。"""
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key()
+    (tmp_path / "credentials.key").write_bytes(key)
+    fernet = Fernet(key)
+    v0142_records = {
+        OWNER: {
+            "owner_qq": OWNER,
+            "initiator_qq": OWNER,
+            "headers": dict(HEADERS),
+            "verified": True,
+            "consent_at": CONSENT_AT,
+            "team_id": 990039,
+            "team_name": "虚构测试队",
+            "role": dict(ROLE),
+            "nickname": "旧版队员甲",
+            "avatar": "https://thirdqq.qlogo.cn/g?b=oidb&k=1&s=100",
+            "origin_platform_id": "aiocqhttp",
+            "origin_group_id": "990100001",
+            "last_used_at": CONSENT_AT,
+            "invalid": False,
+            "revision": "a" * 32,
+        },
+        OTHER: {
+            "owner_qq": OTHER,
+            "initiator_qq": OWNER,
+            "headers": {**HEADERS, "T-OPENID": "OPENID_OTHER_99"},
+            "verified": True,
+            "consent_at": CONSENT_AT,
+            "team_id": 888888,
+            "team_name": "独立队伍",
+            "role": {},
+            "nickname": "独立成员乙",
+            "avatar": "",
+            "origin_platform_id": None,
+            "origin_group_id": None,
+            "last_used_at": CONSENT_AT,
+            "invalid": False,
+            "revision": "b" * 32,
+        },
+    }
+    (tmp_path / "credentials.enc").write_bytes(
+        fernet.encrypt(json.dumps(v0142_records, ensure_ascii=False).encode("utf-8"))
+    )
+    store = CredentialStore(tmp_path)
+    assert store.usable(OWNER) is not None
+    assert "refresh_token" not in store.usable(OWNER)
+    assert store.usable(OTHER) is not None
+    assert {row["owner_qq"] for row in store.rows()} == {OWNER, OTHER}
