@@ -52,7 +52,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.14.0"
+PLUGIN_VERSION = "v0.14.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -190,27 +190,27 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     {
         "name": "失败提醒",
         "handler": "cmd_failure_notify",
-        "category": "签到",
+        "category": "个人提醒",
         "usage_suffix": "失败提醒 [开|关|查看]",
-        "summary": "设置个人自动领取遇到未登录游戏、未确认或失败时是否 @ 本人",
+        "summary": "没有登记小队、由插件单独代领时，领取失败是否 @ 你",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
         "name": "提醒时段",
         "handler": "cmd_reminder_windows",
-        "category": "签到",
+        "category": "个人提醒",
         "usage_suffix": "提醒时段 [HH:MM-HH:MM,...|清除]",
-        "summary": "查看或设置本人可被 @ 提醒的时段（如 18:00-24:00）",
+        "summary": "查看或设置你可以被 @ 的时段（如 18:00-24:00）",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
         "name": "工作日免打扰",
         "handler": "cmd_workday_dnd",
-        "category": "签到",
+        "category": "个人提醒",
         "usage_suffix": "工作日免打扰 [开|关]",
-        "summary": "设置本人工作日工作时间（08:00–18:00）是否不 @",
+        "summary": "法定工作日 08:00–18:00 不 @ 你",
         "scopes": ("group",),
         "admin_badge": "",
     },

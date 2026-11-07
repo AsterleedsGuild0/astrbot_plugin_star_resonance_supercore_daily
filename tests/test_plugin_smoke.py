@@ -1012,6 +1012,21 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     assert "删除凭证" not in group_names
     assert "设置链接" in group_names
     assert "签到" in group_names and "签到" not in private_names
+    assert [grp["category"] for grp in group_groups] == [
+        "登录与凭证",
+        "小队",
+        "签到",
+        "个人提醒",
+        "设置",
+    ]
+    personal_group = next(
+        grp for grp in group_groups if grp["category"] == "个人提醒"
+    )
+    assert [item["name"] for item in personal_group["commands"]] == [
+        "失败提醒",
+        "提醒时段",
+        "工作日免打扰",
+    ]
 
 
 def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
@@ -1475,3 +1490,73 @@ def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
     assert meta["version"] == module.PLUGIN_VERSION
     assert meta["version"] == f"v{pyproject['project']['version']}"
     assert lock_pkg["version"] == pyproject["project"]["version"]
+
+
+def test_readme_command_table_links_images_and_package_dependency_hint(tmp_path):
+    import re
+    import subprocess
+    from PIL import Image
+
+    root = Path(__file__).resolve().parent.parent
+    readme_text = (root / "README.md").read_text(encoding="utf-8")
+    module, _, _ = load_plugin(tmp_path)
+
+    # 1) README 常用命令表与 SUPERCORE_COMMAND_SPECS 完全一致（顺序、分组、命令用法、说明）
+    cmd_section = readme_text.split("## 常用命令", 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in cmd_section.splitlines():
+        line = line.strip()
+        if not line.startswith("|") or line.startswith("| ---") or line.startswith("| 分组"):
+            continue
+        cells = [
+            c.strip().replace(r"\|", "|")
+            for c in re.split(r"(?<!\\)\|", line)[1:-1]
+        ]
+        assert len(cells) == 5
+        rows.append((cells[0], cells[1].strip("`"), cells[4]))
+
+    expected_rows = [
+        (spec["category"], f"超核 {spec['usage_suffix']}", spec["summary"])
+        for spec in module.SUPERCORE_COMMAND_SPECS
+    ]
+    assert rows == expected_rows
+
+    # 2) README 中的本地相对链接与图片均存在且可读
+    targets = set(re.findall(r"!\[[^\]]*\]\(([^)]+)\)|\[[^\]]+\]\(([^)]+)\)", readme_text))
+    local_paths = {t[0] or t[1] for t in targets} | set(
+        re.findall(r'<img\s+[^>]*src="([^"]+)"', readme_text)
+    )
+    for ref in sorted(local_paths):
+        if ref.startswith(("http://", "https://", "#")):
+            continue
+        target_path = root / ref.split("#", 1)[0]
+        assert target_path.is_file(), f"Missing README target: {ref}"
+        if target_path.suffix.lower() == ".png":
+            with Image.open(target_path) as im:
+                assert im.size[0] > 0 and im.size[1] > 0
+
+    for required_img in (
+        "docs/images/status-light.png",
+        "docs/images/status-dark.png",
+        "docs/images/help-light.png",
+        "docs/images/help-dark.png",
+        "docs/images/manage-light.png",
+        "docs/images/manage-dark.png",
+    ):
+        assert required_img in local_paths
+
+    # 3) 打包脚本缺少 PyYAML 时打印可执行的安装与打包提示
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import builtins, runpy; real_import = builtins.__import__; "
+            "builtins.__import__ = lambda name, *a, **k: (_ for _ in ()).throw(ImportError('no yaml')) if name == 'yaml' else real_import(name, *a, **k); "
+            f"runpy.run_path({str(root / 'scripts/package_plugin.py')!r}, run_name='__main__')",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "uv run --extra dev python scripts/package_plugin.py" in proc.stderr
+    assert "PyYAML" in proc.stderr

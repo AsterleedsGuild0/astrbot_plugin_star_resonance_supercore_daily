@@ -13,9 +13,13 @@ from pathlib import Path
 
 try:
     import yaml
-except ImportError as exc:
-    raise SystemExit("PyYAML is required to read metadata.yaml") from exc
-
+except ImportError:
+    raise SystemExit(
+        "缺少打包依赖 PyYAML。请执行：\n"
+        "  uv run --extra dev python scripts/package_plugin.py\n"
+        "或先安装 PyYAML 后打包：\n"
+        "  python3 -m pip install 'PyYAML>=6.0' && python3 scripts/package_plugin.py"
+    ) from None
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "dist"
