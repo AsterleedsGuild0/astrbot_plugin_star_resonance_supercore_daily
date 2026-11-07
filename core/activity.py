@@ -913,10 +913,40 @@ class ActivityService:
                 if fresh is None:
                     return "unknown"
                 record = fresh
-                await self._write_outcome(record, flow_id)
+                status = await self._write_outcome(record, flow_id)
+                if status == "invalid_credential":
+                    try:
+                        self.credentials.mark_invalid(
+                            actual_owner, expected_headers=record["headers"]
+                        )
+                    except (CredentialError, OSError):
+                        raise ActivityError("storage") from None
+                    raise ActivityError("invalid_credential")
                 self._used(record)
-            except (CredentialError, ActivityError):
-                pass
+            except CredentialError as error:
+                if error.reason == "invalid_credential":
+                    logger.info(
+                        "[超核签到] 超核身份探测 owner=%s 凭证已失效",
+                        actual_owner,
+                    )
+                else:
+                    logger.info(
+                        "[超核签到] 超核身份探测失败 owner=%s code=%s",
+                        actual_owner,
+                        error.reason or error.category,
+                    )
+            except ActivityError as error:
+                if error.code == "invalid_credential":
+                    logger.info(
+                        "[超核签到] 超核身份探测 owner=%s 凭证已失效",
+                        actual_owner,
+                    )
+                else:
+                    logger.info(
+                        "[超核签到] 超核身份探测失败 owner=%s code=%s",
+                        actual_owner,
+                        error.code,
+                    )
         platforms = self._owner_platforms(record)
         if platform_id and platform_id.strip():
             platforms = [platform_id.strip()]

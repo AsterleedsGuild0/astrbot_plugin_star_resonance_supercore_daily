@@ -1637,6 +1637,17 @@ class Store:
                         qq for qq in pending if qq != owner_qq
                     ]
                     self._replace_team(team_id, team)
+            changed = False
+            for day_bucket in self.state.get("notices", {}).values():
+                if not isinstance(day_bucket, dict):
+                    continue
+                owner_bucket = day_bucket.get(str(owner_qq))
+                if isinstance(owner_bucket, dict) and "invalid_credential" in owner_bucket:
+                    owner_bucket.pop("invalid_credential", None)
+                    changed = True
+            if changed:
+                self._save_state()
+
     def delete_team(self, team_id: str) -> bool:
         with self._locked():
             removed = self.state["teams"].pop(team_id, None) is not None
@@ -2004,6 +2015,17 @@ class Store:
             )
             kinds[str(kind)] = self._clock().isoformat(timespec="seconds")
             self._save_state()
+
+    def notice_sent_ever(self, owner_qq: str, kind: str) -> bool:
+        """同一次失效（或同一种跨天单次提醒）是否已经发过提醒。"""
+        with self._locked():
+            owner_key = str(owner_qq)
+            kind_key = str(kind)
+            return any(
+                isinstance(day_bucket, dict)
+                and kind_key in (day_bucket.get(owner_key) or {})
+                for day_bucket in self.state.get("notices", {}).values()
+            )
 
     def probe_attempted(self, owner_qq: str, day: str | None = None) -> bool:
         """当天是否已对该所有者执行过超核身份补探测（每天最多一次）。"""

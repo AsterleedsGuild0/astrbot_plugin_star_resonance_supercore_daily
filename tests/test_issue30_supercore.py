@@ -939,3 +939,163 @@ def test_parse_activity_failure_returns_fixed_copy_and_logs_warning_only(
             assert any(
                 type(exc).__name__ in w and str(exc) in w for w in warnings
             )
+
+
+def test_personal_credential_invalidated_in_probe_notifies_once_and_resets_on_relogin(
+    tmp_path, monkeypatch
+):
+    module, plugin, context = setup(tmp_path)
+    bot = context.get_platform_inst("aiocqhttp").bot
+    bot.members.append(
+        {"user_id": int(UNKNOWN_OWNER), "nickname": "独立真红", "card": "独立真红"}
+    )
+    info_logs: list[str] = []
+    orig_info = module.logger.info
+    monkeypatch.setattr(
+        module.logger,
+        "info",
+        lambda msg, *args: (
+            info_logs.append(msg % args if args else str(msg)),
+            orig_info(msg, *args),
+        ),
+    )
+
+    # 1) 凌晨 01:07 启动补探测时，按个人领取的凭证在 _claim_role 遇到 7001 失效：
+    #    记录 INFO 日志「凭证已失效」（不含响应原文），夜里不立即 @。
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 8, 1, 7, tzinfo=module.timeutil.TZ),
+    )
+    save_credential(plugin, owner=UNKNOWN_OWNER, team_id=88001)
+    plugin.credentials.save(
+        UNKNOWN_OWNER,
+        {**HEADERS, "T-OPENID": HEADERS["T-OPENID"] + UNKNOWN_OWNER},
+        verified=True,
+        consent_at="2026-11-02T08:00:00+08:00",
+        team_id=88001,
+        team_name="独立测试队",
+        role={**ROLE, "game_app_id": "1488"},
+        nickname="独立真红",
+        avatar="https://example.invalid/avatar.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+    )
+    # 让 _claim_role (GetRecentRoleList) 返回 7001
+    import importlib
+
+    activity_mod = importlib.import_module(module.__package__ + ".core.activity")
+    orig_resolve = activity_mod.resolve_claim_role
+
+    async def fail_role_7001(*args, **kwargs):
+        raise module.CredentialError("activity", "invalid_credential")
+
+    monkeypatch.setattr(activity_mod, "resolve_claim_role", fail_role_7001)
+    asyncio.run(plugin._probe_unknown_credentials_on_startup())
+    assert plugin.credentials.get(UNKNOWN_OWNER)["invalid"] is True
+    assert any(
+        f"owner={UNKNOWN_OWNER}" in line and "凭证已失效" in line
+        for line in info_logs
+    )
+    assert context.sent == []
+    monkeypatch.setattr(activity_mod, "resolve_claim_role", orig_resolve)
+    # 2) 当天第一个领取时刻（09:50）：补发一次凭证失效 @ 提醒
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 8, 9, 50, tzinfo=module.timeutil.TZ),
+    )
+    asyncio.run(plugin._run_claims())
+    assert len(context.sent) == 1
+    umo, msg = context.sent[0]
+    assert umo == f"aiocqhttp:GroupMessage:{GROUP}"
+    assert any(getattr(seg, "qq", None) == UNKNOWN_OWNER for seg in msg.chain)
+    assert any("活动凭证已失效" in getattr(seg, "text", "") for seg in msg.chain)
+
+    # 3) 当天后续领取时刻（18:50）与第二天（11-09 09:50）：同一次失效不再重复 @
+    context.sent.clear()
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 8, 18, 50, tzinfo=module.timeutil.TZ),
+    )
+    asyncio.run(plugin._run_claims())
+    assert context.sent == []
+
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ),
+    )
+    asyncio.run(plugin._run_claims())
+    assert context.sent == []
+
+    # 4) 重新登录后（白天 10:30），如果在探测中再次遇到 7001（例如 521976 返回 7001），
+    #    白天立即 @ 一次，且之后领取时刻不再重复 @
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 9, 10, 30, tzinfo=module.timeutil.TZ),
+    )
+    save_credential(plugin, owner=UNKNOWN_OWNER, team_id=88001)
+    assert not plugin.store.notice_sent_ever(UNKNOWN_OWNER, "invalid_credential")
+    plugin.client.responses.extend([{"ret": 7001, "msg": "SECRET_RAW_7001", "data": {}}])
+    info_logs.clear()
+    asyncio.run(plugin._refresh_after_login(UNKNOWN_OWNER, "aiocqhttp"))
+    assert plugin.credentials.get(UNKNOWN_OWNER)["invalid"] is True
+    assert any(
+        f"owner={UNKNOWN_OWNER}" in line and "凭证已失效" in line
+        for line in info_logs
+    )
+    assert not any("SECRET_RAW_7001" in line for line in info_logs)
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == UNKNOWN_OWNER
+        for seg in context.sent[0][1].chain
+    )
+
+    # 18:50 领取时刻不再重复 @
+    context.sent.clear()
+    freeze_clock(
+        module,
+        plugin,
+        monkeypatch,
+        datetime(2026, 11, 9, 18, 50, tzinfo=module.timeutil.TZ),
+    )
+    asyncio.run(plugin._run_claims())
+    assert context.sent == []
+
+    # 5) 微信凭证按个人领取且失效时，@ initiator_qq；探测遇到非 7001 的 ActivityError 记录 code=...
+    save_credential(
+        plugin,
+        owner=WX_OWNER,
+        initiator_qq=PERSONAL_OWNER,
+        origin=GROUP,
+        team_id=88002,
+    )
+    info_logs.clear()
+    plugin.client.responses.extend([OSError("synthetic network error")])
+    asyncio.run(plugin.activity.probe_supercore_identity(WX_OWNER, platform_id="aiocqhttp"))
+    assert any(
+        f"owner={WX_OWNER}" in line and "code=network" in line
+        for line in info_logs
+    )
+
+    plugin.credentials.mark_invalid(WX_OWNER)
+    context.sent.clear()
+    asyncio.run(
+        plugin._notify_pending_invalid_personal_credentials(
+            datetime(2026, 11, 9, 12, 0, tzinfo=module.timeutil.TZ),
+            daytime_only=True,
+        )
+    )
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == PERSONAL_OWNER
+        for seg in context.sent[0][1].chain
+    )

@@ -61,7 +61,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.20.1"
+PLUGIN_VERSION = "v0.20.2"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -853,6 +853,9 @@ class SupercoreCheckin(Star):
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
             await self.activity.probe_supercore_identity(owner, platform_id=plat)
+        await self._notify_pending_invalid_personal_credentials(
+            now_dt, daytime_only=True
+        )
     async def _probe_unknown_credentials_for_today(self, today: str) -> None:
         """每天第一个领取时刻，对已尝试过首次探测但结果仍为「未知」的可用凭证补探测一次（每份凭证每天最多一次）。"""
         usable_rows = self._usable_credential_rows()
@@ -880,6 +883,9 @@ class SupercoreCheckin(Star):
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
             await self.activity.probe_supercore_identity(owner, platform_id=plat)
+        await self._notify_pending_invalid_personal_credentials(
+            timeutil.now(), daytime_only=True
+        )
 
     async def _refresh_after_login(
         self,
@@ -924,6 +930,9 @@ class SupercoreCheckin(Star):
             today = timeutil.today(timeutil.now())
             self.store.mark_probe_attempted(owner, today)
             await self.activity.probe_supercore_identity(owner, platform_id=plat)
+            await self._notify_pending_invalid_personal_credentials(
+                timeutil.now(), daytime_only=True
+            )
     # ---------------------------------------------------------------- 指令：群管理
 
     def _consent_pending(self, platform_id: str, owner: str) -> bool:
@@ -3191,9 +3200,72 @@ class SupercoreCheckin(Star):
                 )
         return sorted(targets, key=lambda item: item[0])
 
+    def _is_daytime_for_invalid_notice(self, now_dt: datetime) -> bool:
+        """凭证在白天（当天第一个领取时刻到最后一个提醒时刻之间）失效时立即提醒。"""
+        claim_times = sorted(t for t in self._claim_times() if t)
+        reminder_times = sorted(t for t in self._reminder_times() if t)
+        if not claim_times or not reminder_times:
+            return False
+        first_claim = claim_times[0]
+        last_reminder = reminder_times[-1]
+        if first_claim > last_reminder:
+            return False
+        hhmm = now_dt.astimezone(timeutil.TZ).strftime("%H:%M")
+        return first_claim <= hhmm <= last_reminder
+
+    async def _notify_pending_invalid_personal_credentials(
+        self, now_dt: datetime, *, daytime_only: bool = False
+    ) -> None:
+        """检查按个人领取且处于失效状态、尚未发过失效提醒的凭证并 @ 本人一次。"""
+        if daytime_only and not self._is_daytime_for_invalid_notice(now_dt):
+            return
+        try:
+            invalid_rows = [
+                row
+                for row in self.credentials.rows()
+                if row.get("verified")
+                and row.get("invalid")
+                and row.get("team_id") is not None
+                and not self.store.notice_sent_ever(
+                    str(row.get("owner_qq") or ""), "invalid_credential"
+                )
+            ]
+        except CredentialError:
+            return
+        if not invalid_rows:
+            return
+        today = timeutil.today(now_dt)
+        routing = await self._resolve_credential_routing(invalid_rows)
+        for row in sorted(
+            invalid_rows, key=lambda item: str(item.get("owner_qq") or "")
+        ):
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
+                continue
+            info = routing.get(owner)
+            if (
+                not info
+                or info.get("claim_mode") != "personal"
+                or not info.get("platform_id")
+                or not info.get("group_id")
+            ):
+                continue
+            await self._notify_personal_failure(
+                owner,
+                str(info.get("notify_qq") or owner),
+                "invalid_credential",
+                str(info["platform_id"]),
+                str(info["group_id"]),
+                today,
+                now_dt=now_dt,
+            )
+
     async def _run_personal_claims(self, slot: str, today: str) -> None:
         """按个人路径领取与小队相同的签到及符合资格的奖励。"""
         now_dt = timeutil.now()
+        await self._notify_pending_invalid_personal_credentials(
+            now_dt, daytime_only=False
+        )
         targets = await self._personal_claim_targets()
         if not targets:
             return
@@ -3367,7 +3439,10 @@ class SupercoreCheckin(Star):
             )
             if not timeutil.can_mention_member(check_dt, effective_prefs):
                 return
-        if self.store.notice_sent(owner, kind, day=today):
+        if kind == "invalid_credential":
+            if self.store.notice_sent_ever(owner, kind):
+                return
+        elif self.store.notice_sent(owner, kind, day=today):
             return
         umo = f"{platform_id}:GroupMessage:{group_id}"
         if kind == "invalid_credential":
@@ -5815,6 +5890,10 @@ class SupercoreCheckin(Star):
             return error_response("签到执行失败，请稍后重试", status_code=502)
         finally:
             self._claim_progress.pop(key, None)
+        if str(result.get("status")) == "invalid_credential":
+            await self._notify_pending_invalid_personal_credentials(
+                now, daytime_only=True
+            )
         return json_response({"results": [
             {"task": row["task"], "status": row["status"],
              "message": panel_task_message(row["task"], row["status"])}
