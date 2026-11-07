@@ -1765,3 +1765,215 @@ this.btn = (key) => ({dataset: {switchId: key}});
         errors="replace",
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_notify_group_checkin_switch_confirms_only_when_turning_off():
+    """#41：群级签到提醒开关关闭时要二次确认，开启直接生效。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const posted = [];
+const confirmCalls = [];
+const context = vm.createContext({
+  posted,
+  confirmCalls,
+  window: {
+    AstrBotPluginPage: {
+      apiPost: async (route, body) => { posted.push([route, body]); return {}; },
+      apiGet: async () => ({}),
+    },
+    matchMedia: () => ({matches: false}),
+  },
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: () => stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+openConfirm = (opts) => confirmCalls.push(opts);
+showToast = () => {};
+loadOverview = async () => ({});
+renderAll = () => {};
+notifications.data = {groups: [{platform_id: "aiocqhttp", group_id: "123456", checkin_muted: false}]};
+this.btn = () => ({dataset: {platform: "aiocqhttp", group: "123456"}});
+`, context);
+
+(async () => {
+  // 关闭方向：先确认，不直接写。
+  await context.toggleGroupCheckin(context.btn());
+  assert.equal(context.posted.length, 0, "turning off must not write before confirming");
+  assert.equal(context.confirmCalls.length, 1);
+  const call = context.confirmCalls[0];
+  assert(call.title.includes("签到提醒"), call.title);
+  assert(call.confirmText);
+  // 说明必须写清「自动领取照常」，避免管理员以为连领取也停了。
+  assert(call.text.includes("自动领取"));
+  assert(call.text.includes("状态卡片"));
+
+  // 确认后才真正写入。
+  await call.onConfirm();
+  assert.equal(context.posted.length, 1);
+  assert.equal(context.posted[0][0], "panel/group-checkin");
+  assert.equal(
+    JSON.stringify(context.posted[0][1]),
+    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", muted: true}),
+  );
+
+  // 开启方向：直接生效，不弹确认。
+  context.posted.length = 0;
+  vm.runInContext('notifications.data.groups[0].checkin_muted = true;', context);
+  await context.toggleGroupCheckin(context.btn());
+  assert.equal(context.confirmCalls.length, 1, "turning on must not confirm");
+  assert.equal(
+    JSON.stringify(context.posted[0][1]),
+    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", muted: false}),
+  );
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_notify_group_card_shows_muted_warning():
+    """#41：关掉签到提醒的群卡片要有红字提示，且开关状态跟着数据走。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const stub = () => ({
+  value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+  setAttribute() {}, addEventListener() {},
+});
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: () => stub(),
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + notifyPart, context);
+vm.runInContext(`
+const base = {
+  platform_id: "aiocqhttp", group_id: "123456", group_name: "测试群",
+  full_delivery: true, team_count: 1, subscriber_count: 1, card_count: 0,
+  members: [],
+};
+this.htmlOn = notifyGroupsHTML({groups: [{...base, checkin_muted: false}]});
+this.htmlOff = notifyGroupsHTML({groups: [{...base, checkin_muted: true}]});
+`, context);
+
+// 开启时：开关 aria-checked=true，不显示红字。
+assert(context.htmlOn.includes('data-action="notify-toggle-group-checkin"'));
+assert(context.htmlOn.includes('aria-checked="true"'));
+assert(!context.htmlOn.includes("notify-warn"));
+
+// 关闭时：aria-checked=false，红字说明「收不到 @ 与状态卡片」且「自动领取照常」。
+assert(context.htmlOff.includes('aria-checked="false"'));
+assert(context.htmlOff.includes("notify-warn"));
+assert(context.htmlOff.includes("收不到 @ 与状态卡片"));
+assert(context.htmlOff.includes("自动领取照常"));
+assert(context.htmlOff.includes("is-muted"));
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_schedule_checkin_muted_note_lists_muted_groups():
+    """#41：定时页「签到提醒」卡片要列出哪些群关了提醒。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const schedPart = full.split("/* ------------------------------------------------------------------ 定时与设置 */")[1]
+  .split("/* ------------------------------------------------------------------ 居中确认弹窗 */")[0];
+const elements = {};
+const getEl = (id) => {
+  if (!elements[id]) {
+    elements[id] = {
+      id, value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+      dataset: {}, attributes: {},
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+    };
+  }
+  return elements[id];
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: getEl,
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + schedPart, context);
+vm.runInContext(`
+state.times = ["10:00"];
+state.checkinMutedGroups = [];
+renderTimes();
+this.emptyHidden = $("checkin-muted-note").hidden;
+this.emptyText = $("checkin-muted-note").textContent;
+
+state.checkinMutedGroups = [
+  {platform_id: "aiocqhttp", group_id: "123456", group_name: "测试群"},
+  {platform_id: "aiocqhttp", group_id: "654321", group_name: null},
+];
+renderTimes();
+this.noteHidden = $("checkin-muted-note").hidden;
+this.noteText = $("checkin-muted-note").textContent;
+`, context);
+
+// 没有群关闭时不显示提示。
+assert.equal(context.emptyHidden, true);
+assert.equal(context.emptyText, "");
+
+// 有群关闭时显示，并逐群列名（缺名时回落到群号）。
+assert.equal(context.noteHidden, false);
+assert(context.noteText.includes("测试群"), context.noteText);
+assert(context.noteText.includes("654321"), context.noteText);
+assert(context.noteText.includes("自动领取照常"), context.noteText);
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
