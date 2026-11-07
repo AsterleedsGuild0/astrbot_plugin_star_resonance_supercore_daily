@@ -362,6 +362,36 @@ def test_probing_on_save_startup_and_next_day_claim_slot(tmp_path, monkeypatch):
         plugin.store.supercore_identity("aiocqhttp", NON_SUPERCORE_OWNER)["status"]
         == "non_supercore"
     )
+    # 4) 现有凭证存储的 game_app_id 与 GetRecentRoleList 返回不一致（如 1488 vs 1112123139）时，
+    #    启动补探测正常调用 update_identity 更新角色，不抛 TypeError。
+    stale_role_owner = "990222004"
+    plugin.credentials.save(
+        stale_role_owner,
+        {**HEADERS, "T-OPENID": HEADERS["T-OPENID"] + stale_role_owner},
+        verified=True,
+        consent_at="2026-11-02T08:00:00+08:00",
+        team_id=71001,
+        team_name="虚构服务器小队",
+        role={**ROLE, "game_app_id": "1488"},
+        nickname="旧角色号",
+        avatar="https://example.invalid/avatar.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+    )
+    plugin.client.calls.clear()
+    plugin.client.responses.extend(
+        [envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"})]
+    )
+    asyncio.run(plugin._probe_unknown_credentials_on_startup())
+    assert plugin.client.calls == [521976]
+    assert (
+        plugin.credentials.get(stale_role_owner)["role"]["game_app_id"]
+        == ROLE["game_app_id"]
+    )
+    assert (
+        plugin.store.supercore_identity("aiocqhttp", stale_role_owner)["status"]
+        == "non_supercore"
+    )
 
 
 def test_supercore_personal_reward_times_defaults_enforcement_and_execution(

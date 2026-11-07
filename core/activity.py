@@ -903,7 +903,11 @@ class ActivityService:
                     self.credentials.update_identity(
                         actual_owner,
                         expected_headers=record["headers"],
+                        team_id=record.get("team_id"),
+                        team_name=record.get("team_name", ""),
                         role=corrected_role,
+                        nickname=record.get("nickname", ""),
+                        avatar=record.get("avatar", ""),
                     )
                 fresh = self.credentials.usable(actual_owner)
                 if fresh is None:
