@@ -2272,3 +2272,140 @@ def test_claim_team_rewards_returns_empty_for_manual_team(harness):
         assert harness.client.calls == []
 
     asyncio.run(run())
+
+
+# ------------------------------------- Issue #38：每日签到 40006 未登录游戏与复查仍可领
+
+
+def test_daily_checkin_40006_not_logged_in_across_paths_and_retries_next_slot(harness):
+    """每日签到返回 40006「请登录游戏后再来」时，小队、个人、面板手动领取均记 not_logged_in，下一时刻重试 522114。"""
+    async def run():
+        team = await harness.create()
+        harness.client.calls.clear()
+        not_logged_in_payload = envelope({"ret": 40006, "msg": "请登录游戏后再来"})
+        unclaimed_quota = quota(
+            rewards={"522114": {"giftQualified": 1, "remain": 1, "total": 1}}
+        )
+        claimed_quota = quota(
+            rewards={"522114": {"giftQualified": 1, "remain": 0, "total": 1}}
+        )
+
+        # 1) 小队路径：09:50 返回 40006 请登录游戏后再来 -> not_logged_in（不额外复查 521971）
+        harness.client.responses.extend([info(), unclaimed_quota, not_logged_in_payload])
+        first_run = await harness.service.claim_daily(
+            team["team_id"], slot="09:50", day="2026-11-07"
+        )
+        assert first_run[2]["status"] == "not_logged_in"
+        assert first_run[2]["checkin"] == "pending"
+        assert (
+            harness.store.owner_claim(OWNER, "09:50", day="2026-11-07")["status"]
+            == "not_logged_in"
+        )
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls] == [
+            522109,
+            521971,
+            522114,
+        ]
+
+        # 同一天下一领取时刻（16:50）再次请求 522114 并领取成功
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            info(),
+            unclaimed_quota,
+            envelope({"ret": 0}),
+            claimed_quota,
+        ])
+        second_run = await harness.service.claim_daily(
+            team["team_id"], slot="16:50", day="2026-11-07"
+        )
+        assert second_run[2]["status"] == "claimed"
+        assert second_run[2]["checkin"] == "done"
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls] == [
+            522109,
+            521971,
+            522114,
+            521971,
+        ]
+
+        # 2) 个人路径 claim_one_owner：同样记为 not_logged_in
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), unclaimed_quota, not_logged_in_payload])
+        personal_res = await harness.service.claim_one_owner(OWNER)
+        assert personal_res["status"] == "not_logged_in"
+        assert personal_res["checkin"] == "pending"
+        assert [request["json"]["flow_id"] for _, request in harness.client.calls] == [
+            522109,
+            521971,
+            522114,
+        ]
+
+        # 3) 管理页手动领取 run_panel_tasks：同样记为 not_logged_in，并写入小队当日台账
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), unclaimed_quota, not_logged_in_payload])
+        panel_res = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin"],
+            sleep=SleepRecorder(),
+        )
+        assert panel_res[0]["status"] == "not_logged_in"
+        assert (
+            harness.store.day_record(team["team_id"])["claims"]["403"]["status"]
+            == "not_logged_in"
+        )
+        assert (
+            harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"]
+            == "pending"
+        )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("remain_after,expected_status,expected_checkin", [
+    (1, "unconfirmed", "pending"),
+    (0, "already", "done"),
+])
+def test_daily_checkin_40006_unknown_msg_rechecks_quota_across_paths(
+    harness, remain_after, expected_status, expected_checkin
+):
+    """每日签到 40006 为未知文案时，复查仍可领记 unconfirmed，复查已领记 already。"""
+    async def run():
+        team = await harness.create()
+        unknown_40006 = envelope({"ret": 40006, "msg": "未知的服务端提示文案"})
+        before_quota = quota(
+            rewards={"522114": {"giftQualified": 1, "remain": 1, "total": 1}}
+        )
+        after_quota = quota(
+            rewards={"522114": {"giftQualified": 1, "remain": remain_after, "total": 1}}
+        )
+
+        # 小队路径
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), before_quota, unknown_40006, after_quota])
+        team_res = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert team_res["status"] == expected_status
+        assert team_res["checkin"] == expected_checkin
+
+        # 个人路径
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), before_quota, unknown_40006, after_quota])
+        personal_res = await harness.service.claim_one_owner(OWNER)
+        assert personal_res["status"] == expected_status
+        assert personal_res["checkin"] == expected_checkin
+
+        # 管理页手动领取
+        harness.client.calls.clear()
+        harness.client.responses.extend([info(), before_quota, unknown_40006, after_quota])
+        panel_res = await harness.service.run_panel_tasks(
+            team["team_id"],
+            target_qq=OWNER,
+            tasks=["daily_checkin"],
+            sleep=SleepRecorder(),
+        )
+        assert panel_res[0]["status"] == expected_status
+        assert (
+            harness.store.get_team(team["team_id"])["gift_states"]["403"]["checkin"]
+            == expected_checkin
+        )
+
+    asyncio.run(run())

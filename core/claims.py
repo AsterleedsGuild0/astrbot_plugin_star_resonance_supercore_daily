@@ -139,8 +139,8 @@ def claim_outcome(
 ) -> str:
     """Classify a write-flow response without echoing arbitrary server text.
 
-    daily_flow_id 是本期的每日签到积分编号：该流程的 40006 一律按「已领」
-    处理，其余流程要看服务端文案。编号随期次变化，所以由调用方传入。
+    daily_flow_id 是本期的每日签到积分编号：该流程的 40006 除明确提示未登录游戏外
+    按「已领」处理（调用方仍需复查 521971），其余流程要看服务端文案。编号随期次变化，所以由调用方传入。
     """
     if not isinstance(payload, dict):
         return "failed"
@@ -170,6 +170,8 @@ def claim_outcome(
             return "not_supercore"
         if "尚未满足条件" in msg or "天数不足" in msg:
             return "ineligible"
+        if flow_id == daily_flow_id and "登录游戏" in msg:
+            return "not_logged_in"
         if flow_id == daily_flow_id or "已领" in msg or "次数已用完" in msg:
             return "already"
         return "ineligible"

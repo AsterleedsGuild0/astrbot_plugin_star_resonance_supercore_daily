@@ -369,6 +369,11 @@ def _personal_quota_state(
     return state, remaining, qualified
 
 
+
+def _confirm_daily_status(status: str, *, done: bool) -> str:
+    """写请求返回 claimed/already 但复查 521971 仍未归零时，统一改记为 unconfirmed。"""
+    return status if done else "unconfirmed"
+
 class ActivityService:
     def __init__(
         self,
@@ -1139,11 +1144,10 @@ class ActivityService:
                                             gift_flow=self.optional_flow("team_gift"),
                                             reward_flows=self.reward_flows(),
                                         )
-                                        if state["checkin"] != "done":
-                                            if result["status"] == "claimed":
-                                                result["status"] = "unconfirmed"
-                                            else:
-                                                result["status"] = "already"
+                                        result["status"] = _confirm_daily_status(
+                                            result["status"],
+                                            done=state["checkin"] == "done",
+                                        )
                                 self._used(record)
                         except CredentialError as error:
                             if error.category == "network":
@@ -1270,12 +1274,10 @@ class ActivityService:
                             gift_flow=self.optional_flow("team_gift"),
                             reward_flows=self.reward_flows(),
                         )
-                        if state["checkin"] != "done":
-                            result["status"] = (
-                                "unconfirmed"
-                                if result["status"] == "claimed"
-                                else "already"
-                            )
+                        result["status"] = _confirm_daily_status(
+                            result["status"],
+                            done=state["checkin"] == "done",
+                        )
                 result["checkin"] = state["checkin"]
                 self._used(record)
             except CredentialError as error:
@@ -1649,9 +1651,12 @@ class ActivityService:
         if status not in {"claimed", "already"}:
             return status, quota
         confirmed = await self._query(record, "quota", team_id)
-        if _hold_remain(confirmed, flow) != 0:
-            return ("unconfirmed" if status == "claimed" else status), confirmed
-        return status, confirmed
+        return (
+            _confirm_daily_status(
+                status, done=_hold_remain(confirmed, flow) == 0
+            ),
+            confirmed,
+        )
 
     async def _panel_share(
         self, record: dict, quota: dict, team_id: str, flow_ids: list[int], send_write

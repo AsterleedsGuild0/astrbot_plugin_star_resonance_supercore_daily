@@ -789,3 +789,87 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
         plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-03")
         is True
     )
+
+
+def test_personal_40006_not_logged_in_retries_next_slot_and_mentions_once_within_window(
+    tmp_path,
+):
+    """522114 返回 40006「请登录游戏后再来」时：个人路径记 not_logged_in、遵守提醒时段 @ 一次，下一领取时刻继续请求 522114。"""
+    module, plugin, context = setup(tmp_path)
+    plugin.store.update_settings(
+        {
+            "claim_time_source": "custom",
+            "claim_times": ["09:50", "16:50", "20:50"],
+            "auto_team_rewards": False,
+        }
+    )
+    save_credential(plugin, owner=PERSONAL_OWNER, origin=GROUP, team_id=82002)
+    consume(
+        plugin.cmd_reminder_windows(
+            group_event(sender=PERSONAL_OWNER, text="超核 提醒时段 16:00-24:00"),
+            "16:00-24:00",
+        )
+    )
+    consume(plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "开"))
+
+    real_40006 = envelope({"ret": 40006, "msg": "请登录游戏后再来"})
+
+    # 1) 09:50（时段外）：521971 显示 giftQualified=1, remain=1，522114 返回 40006 请登录游戏后再来
+    #    -> 记为 not_logged_in，时段外不发 @，不记 notice_sent
+    plugin.client.responses.extend(
+        [
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=1),
+            real_40006,
+        ]
+    )
+    run_claims(plugin, day=7, hhmm="09:50")
+    assert (
+        plugin.store.owner_claim(PERSONAL_OWNER, "09:50", day="2026-11-07")["status"]
+        == "not_logged_in"
+    )
+    assert context.sent == []
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-07")
+        is False
+    )
+    assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 1
+
+    # 2) 16:50（进入 16:00-24:00 时段内）：再次请求 522114，仍返回 40006 请登录游戏后再来
+    #    -> 记为 not_logged_in，触发一次 @，文案为固定安全提示
+    plugin.client.responses.extend(
+        [
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=1),
+            real_40006,
+        ]
+    )
+    run_claims(plugin, day=7, hhmm="16:50")
+    assert (
+        plugin.store.owner_claim(PERSONAL_OWNER, "16:50", day="2026-11-07")["status"]
+        == "not_logged_in"
+    )
+    assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 2
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
+    )
+    assert any(
+        "今天尚未登录游戏" in getattr(seg, "text", "") for seg in context.sent[0][1].chain
+    )
+    assert (
+        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-07")
+        is True
+    )
+
+    # 3) 20:50（同一天下一时刻）：仍未登录游戏时继续请求 522114，但当天已 @ 过不再重复 @
+    plugin.client.responses.extend(
+        [
+            team_info(PERSONAL_OWNER, team_id=82002),
+            quota(1, qualified=1),
+            real_40006,
+        ]
+    )
+    run_claims(plugin, day=7, hhmm="20:50")
+    assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 3
+    assert len(context.sent) == 1
