@@ -321,11 +321,11 @@ class SupercoreCheckin(Star):
         # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
         self._claim_progress: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
-        # 单次提醒运行内的群成员与 Bot 身份缓存，跨运行即清空。
+        # 单次提醒运行内的群成员与 Bot 身份缓存，仅在 _run_reminders 内启用。
         self._reminder_member_cache: dict[
             tuple[str, str], list[dict[str, Any]] | None
-        ] = {}
-        self._reminder_self_id_cache: dict[str, str | None] = {}
+        ] | None = None
+        self._reminder_self_id_cache: dict[str, str | None] | None = None
         self._log_buffer = PluginLogBuffer()
         self._log_buffer_attached = attach_log_buffer(logger, self._log_buffer)
         binding.consent_pending = self._consent_pending
@@ -690,7 +690,7 @@ class SupercoreCheckin(Star):
             pairs.append(registered)
         merged: dict[str, dict[str, Any]] = {}
         for _, group_id in pairs:
-            members = await group_members(self.context, platform_id, group_id)
+            members = await self._cached_group_members(platform_id, group_id)
             if members is None:
                 # 任何一个群读不到名单就无法判断「他是否在已绑定群里」，直接放弃。
                 return None
@@ -749,9 +749,12 @@ class SupercoreCheckin(Star):
         """失败只记录固定错误码；卡片继续使用上次成功快照。"""
         if members is None:
             return team, "群成员读取失败，已保留最近同步数据。"
+        all_members = await self._mapping_candidates(team)
+        if all_members is None:
+            all_members = members
         try:
             refreshed = await self.activity.refresh(
-                team["team_id"], members, owner_qq=owner_qq, slot=slot
+                team["team_id"], all_members, owner_qq=owner_qq, slot=slot
             )
             return refreshed, None
         except (ActivityError, TeamError) as exc:
@@ -807,9 +810,7 @@ class SupercoreCheckin(Star):
             return
         if not self.store.is_bound(team["platform_id"], team["group_id"]):
             return
-        members = await group_members(
-            self.context, team["platform_id"], team["group_id"]
-        )
+        members = await self._mapping_candidates(team)
         if members is None:
             return
         present = {str(item.get("user_id")) for item in members}
@@ -1179,10 +1180,8 @@ class SupercoreCheckin(Star):
                         None,
                     )
                     if registered is not None:
-                        group_members_list = await group_members(
-                            self.context,
-                            registered["platform_id"],
-                            registered["group_id"],
+                        group_members_list = await self._mapping_candidates(
+                            registered
                         )
                     mapped_name = self._apply_scanned_team_check(
                         owner, metadata, group_members_list
@@ -2608,8 +2607,8 @@ class SupercoreCheckin(Star):
                 for team in self.store.teams(umo):
                     await self._remind_team(team, members, self_id, now_dt, settings)
         finally:
-            self._reminder_member_cache = {}
-            self._reminder_self_id_cache = {}
+            self._reminder_member_cache = None
+            self._reminder_self_id_cache = None
         await self._flush_pending_personal_failure_notices(now_dt)
 
     async def _cached_group_members(
@@ -3619,6 +3618,7 @@ class SupercoreCheckin(Star):
                 auto_claimed_notices=auto_claimed_notices,
                 goal_reached=goal_reached,
                 all_done_sent=bool(day["all_done_sent"]),
+                baseline_early=baseline_early,
             )
             return
         team_name = team.get("name") or "小队"
@@ -3745,8 +3745,8 @@ class SupercoreCheckin(Star):
             auto_claimed_notices=auto_claimed_notices,
             goal_reached=goal_reached,
             all_done_sent=bool(day["all_done_sent"]),
+            baseline_early=baseline_early,
         )
-
     async def _send_subscription_reminders(
         self,
         *,
@@ -3762,6 +3762,7 @@ class SupercoreCheckin(Star):
         auto_claimed_notices: list[tuple[str, str, list[str]]],
         goal_reached: bool,
         all_done_sent: bool,
+        baseline_early: bool = False,
     ) -> None:
         """登记群以外的订阅群：同一小队同一时刻合并成一条文字提醒。
 
@@ -3836,6 +3837,10 @@ class SupercoreCheckin(Star):
                 and not here_auto_claimed
                 and not here_invalid
             ):
+                logger.debug(
+                    "[超核签到] stage=subscription_reminder group=%s reason=no_content",
+                    group_id,
+                )
                 continue
             chain: list[Any] = []
             team_name = team.get("name") or "小队"
@@ -3871,6 +3876,8 @@ class SupercoreCheckin(Star):
                 if allow_here(qq)
             )
             if want_card:
+                all_candidates = await self._mapping_candidates(team)
+                sub_labels = self._member_labels(all_candidates or members)
                 card_url = await self._render_card(
                     reminder.compose_status_card(
                         team=team,
@@ -3879,7 +3886,8 @@ class SupercoreCheckin(Star):
                         points=points,
                         settings=settings,
                         notes=[],
-                        member_labels={},
+                        baseline_early=baseline_early,
+                        member_labels=sub_labels,
                     )
                 )
                 self._append_text(chain, "\n")
@@ -3933,34 +3941,36 @@ class SupercoreCheckin(Star):
         allow_here = self._group_mention_filter(
             team, queue, str(team["group_id"]), now_dt
         )
+        notify_rewards = bool(settings.get("notify_rewards", True))
         unconfirmed: list[str] = []
         tier_unconfirmed: dict[str, list[str]] = {}
-        if team.get("server_team_id") is not None:
-            for member_id in team.get("activity_order", []):
-                mate = team.get("activity_members", {}).get(member_id, {})
-                qq = mate.get("reminder_qq")
-                if (
-                    not qq
-                    or qq not in present_ids
-                    or qq not in queue
-                    or not allow_here(qq)
-                ):
-                    continue
-                state = team.get("gift_states", {}).get(member_id, {})
-                claims = state.get("rewards") or {}
+        if notify_rewards:
+            if team.get("server_team_id") is not None:
+                for member_id in team.get("activity_order", []):
+                    mate = team.get("activity_members", {}).get(member_id, {})
+                    qq = mate.get("reminder_qq")
+                    if (
+                        not qq
+                        or qq not in present_ids
+                        or qq not in queue
+                        or not allow_here(qq)
+                    ):
+                        continue
+                    state = team.get("gift_states", {}).get(member_id, {})
+                    claims = state.get("rewards") or {}
+                    for tier in crossed_tiers:
+                        if claims.get(str(tier)) != "claimed":
+                            t_list = tier_unconfirmed.setdefault(str(tier), [])
+                            if qq not in t_list:
+                                t_list.append(qq)
+                            if qq not in unconfirmed:
+                                unconfirmed.append(qq)
+            else:
+                for qq in team.get("members", []):
+                    if qq in present_ids and qq not in unconfirmed and allow_here(qq):
+                        unconfirmed.append(qq)
                 for tier in crossed_tiers:
-                    if claims.get(str(tier)) != "claimed":
-                        t_list = tier_unconfirmed.setdefault(str(tier), [])
-                        if qq not in t_list:
-                            t_list.append(qq)
-                        if qq not in unconfirmed:
-                            unconfirmed.append(qq)
-        else:
-            for qq in team.get("members", []):
-                if qq in present_ids and qq not in unconfirmed and allow_here(qq):
-                    unconfirmed.append(qq)
-            for tier in crossed_tiers:
-                tier_unconfirmed[str(tier)] = list(unconfirmed)
+                    tier_unconfirmed[str(tier)] = list(unconfirmed)
         card_url = await self._render_card(
             reminder.compose_tier_congrats_card(
                 team=team,
@@ -4761,23 +4771,37 @@ class SupercoreCheckin(Star):
                         "group_id": str(team["group_id"]),
                         "group_name": group_name,
                         "bound": self.store.is_bound(platform_id, str(team["group_id"])),
-                        "in_queue": qq in registered and qq not in opted_out,
+                        "in_queue": (qq in registered or qq in notify.team_people(team))
+                        and qq not in opted_out,
                         "opted_out": qq in opted_out,
                     }
                 )
         # 个人路径（只有凭证、没有登记小队）也需要出现在通知页。
+        registered_server_teams = {
+            str(team["server_team_id"])
+            for team in all_teams
+            if team.get("server_team_id") is not None
+            and self.store.is_bound(str(team["platform_id"]), str(team["group_id"]))
+        }
         personal_owners: dict[tuple[str, str], str] = {}
         for row in self._usable_credential_rows():
             owner = str(row.get("owner_qq") or "")
             if not owner:
                 continue
+            if (
+                row.get("team_id") is not None
+                and str(row["team_id"]) in registered_server_teams
+            ):
+                continue
+            notify_qq = str(row.get("initiator_qq") or owner).strip()
+            if not re.fullmatch(r"[1-9]\d{4,11}", notify_qq):
+                continue
             for platform_id, _ in (
                 (item["platform_id"], item["group_id"]) for item in bindings
             ):
-                if (platform_id, owner) in team_context:
+                if (platform_id, notify_qq) in team_context:
                     continue
-                personal_owners.setdefault((platform_id, owner), "personal")
-
+                personal_owners.setdefault((platform_id, notify_qq), "personal")
         people: list[dict[str, Any]] = []
         for key in sorted(set(team_context) | set(stored) | set(personal_owners)):
             platform_id, qq = key

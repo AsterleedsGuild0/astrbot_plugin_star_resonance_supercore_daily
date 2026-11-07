@@ -2087,3 +2087,66 @@ def test_notify_mode_tooltip_is_not_clipped_by_card():
     # 绿 / 橙两色分别用 --signed / --warn。
     assert "--signed" in block(".notify-mode-full .notify-mode-label")
     assert "--warn" in block(".notify-mode-light .notify-mode-label")
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_overview_syncs_checkin_muted_groups_for_schedule_tab_without_opening_notifications():
+    """M4 回归：未点开「通知」页签时，loadOverview 也能同步 checkinMutedGroups，使定时页显示红字提示。"""
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const schedPart = full.split("/* ------------------------------------------------------------------ 定时与设置 */")[1]
+  .split("/* ------------------------------------------------------------------ 居中确认弹窗 */")[0];
+const elements = {};
+const getEl = (id) => {
+  if (!elements[id]) {
+    elements[id] = {
+      id, value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+      dataset: {}, attributes: {},
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+    };
+  }
+  return elements[id];
+};
+const context = vm.createContext({
+  window: {
+    AstrBotPluginPage: {
+      apiGet: async () => ({
+        bindings: [{platform_id: "aiocqhttp", group_id: "123456", group_name: "大猫部落"}],
+        settings: {muted_checkin_groups: [{platform_id: "aiocqhttp", group_id: "123456"}]},
+      }),
+    },
+    matchMedia: () => ({matches: false}),
+  },
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: getEl,
+  },
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + schedPart, context);
+(async () => {
+  await context.loadOverview();
+  vm.runInContext('state.times = ["10:00"]; renderTimes();', context);
+  const note = getEl("checkin-muted-note");
+  assert.equal(note.hidden, false);
+  assert(note.textContent.includes("大猫部落"), note.textContent);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr

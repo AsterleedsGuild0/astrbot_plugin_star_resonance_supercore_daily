@@ -195,3 +195,87 @@ def test_auto_claimed_receipt_reaches_secondary_group_after_all_done(
         # 无论群 A 发不发，副群都不该因为群 A 的过滤结果为空而彻底收不到。
 
     asyncio.run(scenario())
+
+
+def test_secondary_group_member_stays_in_queue_after_refresh_and_card_has_labels(
+    tmp_path, monkeypatch
+):
+    """M1/M5 回归：只在副群的已对应队员在 _refresh_team 后仍保留在提醒队列（team['members']），
+    且副群开启通知卡片时能传入跨群成员昵称与 baseline_early。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    outsider = "990000505"
+    set_group_members(
+        plugin,
+        {
+            GROUP_A: members(OWNER, CAPTAIN),
+            GROUP_B: [
+                {"user_id": "42", "card": "签到机器人"},
+                {"user_id": outsider, "card": "副群云雀"},
+            ],
+        },
+    )
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin.activity.refresh_baseline(team["team_id"])
+        all_candidates = await plugin._mapping_candidates(team)
+        plugin.store.map_member(team["team_id"], "33", outsider, all_candidates)
+        assert outsider in plugin.store.get_team(team["team_id"])["members"]
+        plugin.store.update_user_settings(
+            PLATFORM,
+            outsider,
+            notify_groups=[{"platform_id": PLATFORM, "group_id": GROUP_B}],
+            notify_card=True,
+        )
+        captured_cards: list[dict] = []
+        orig_compose = module.reminder.compose_status_card
+
+        def spy_compose(**kwargs):
+            captured_cards.append(kwargs)
+            return orig_compose(**kwargs)
+
+        monkeypatch.setattr(module.reminder, "compose_status_card", spy_compose)
+
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        # _run_reminders 内部调用了 _refresh_team，副群队员不能被移出 members 队列。
+        refreshed = plugin.store.get_team(team["team_id"])
+        assert outsider in refreshed["members"]
+
+        # 副群收到带卡片的提醒，且 compose_status_card 拿到了副群成员的群名片。
+        group_b = sent_to(context, GROUP_B)
+        assert len(group_b) == 1
+        assert outsider in mentions(module, group_b[0])
+        assert len(captured_cards) >= 2
+        assert captured_cards[-1]["member_labels"].get(outsider) == "副群云雀"
+
+    asyncio.run(scenario())
+
+
+def test_tier_congrats_respects_notify_rewards_off(tmp_path, monkeypatch):
+    """M2 回归：关闭 notify_rewards 时，档位恭喜卡片不附带未领奖励 @ 催促，也不记入 reward_notices_sent。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    plugin.store.update_settings({"notify_rewards": False})
+
+    async def scenario():
+        team = await create(plugin)
+        # 初始建队时 13 分已记入 tier_congrats_sent=[10]；手动清空模拟新跨过 10 分档。
+        plugin.store.update_team(team["team_id"], tier_congrats_sent=[])
+        http.reward_remains = {"522116": 1}
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 2
+        congrats_chain = sent[0]
+        congrats_text = texts(module, congrats_chain)
+        assert "恭喜" in congrats_text
+        assert "请尚未领取该档奖励的队员前往活动页领取" not in congrats_text
+        assert mentions(module, congrats_chain) == []
+        day = plugin.store.day_record(team["team_id"])
+        assert not day.get("reward_notices_sent")
+
+    asyncio.run(scenario())

@@ -374,3 +374,63 @@ def test_panel_notification_queue_rejects_duplicate_team_membership(
         assert CROSS not in plugin.store.get_team(target["team_id"])["members"]
 
     asyncio.run(scenario())
+
+
+def test_panel_notifications_deduplicates_alt_and_wechat_credentials(
+    tmp_path, monkeypatch
+):
+    """M3 回归：小号扫码（initiator_qq != owner_qq）与微信凭证（28 位 uid）：
+    - 已在登记小队中的凭证不重复产生 personal 幽灵行；
+    - 个人路径凭证按 initiator_qq（群内 QQ）归入 people，且可在面板保存设置。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    module.request.username = "admin"
+    wx_team_uid = "wxRegisteredTeamMember000001"
+    wx_personal_uid = "wxPersonalPathMember00000002"
+    personal_initiator = "990000707"
+
+    async def scenario():
+        await create(plugin)
+        # 1) 已登记小队（team_id=8123）的微信凭证：owner 是 28 位 uid，不应出现在 personal_owners。
+        plugin.credentials.save(
+            wx_team_uid,
+            {
+                "T-OPENID": wx_team_uid,
+                "T-ACCESS-TOKEN": "tok-wx-team",
+                "T-APPID": "wxfa0c35392d06b82f",
+                "T-ACCOUNT-TYPE": "wx",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=8123,
+            team_name="虚构观测小队",
+            initiator_qq=OWNER,
+            origin_platform_id=PLATFORM,
+            origin_group_id=GROUP_A,
+        )
+        # 2) 未登记小队（team_id=9999）的微信凭证：按 initiator_qq 归入 personal。
+        plugin.credentials.save(
+            wx_personal_uid,
+            {
+                "T-OPENID": wx_personal_uid,
+                "T-ACCESS-TOKEN": "tok-wx-personal",
+                "T-APPID": "wxfa0c35392d06b82f",
+                "T-ACCOUNT-TYPE": "wx",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=9999,
+            team_name="独立小队",
+            initiator_qq=personal_initiator,
+            origin_platform_id=PLATFORM,
+            origin_group_id=GROUP_A,
+        )
+        payload = (await plugin.panel_notifications())[1]
+        qqs = {row["qq"] for row in payload["people"]}
+        assert wx_team_uid not in qqs
+        assert wx_personal_uid not in qqs
+        assert personal_initiator in qqs
+        personal_row = people_by_qq(payload, personal_initiator)
+        assert personal_row["source"] == "personal"
+
+    asyncio.run(scenario())

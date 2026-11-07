@@ -127,8 +127,26 @@ function showBanner(message) {
 
 /* ------------------------------------------------------------------ 数据 */
 
+function syncCheckinMutedGroupsFromOverview(overview) {
+  const muted = overview?.settings?.muted_checkin_groups;
+  if (!Array.isArray(muted)) return;
+  const bindings = overview?.bindings || [];
+  state.checkinMutedGroups = muted.map((item) => {
+    const found = bindings.find(
+      (b) => String(b.platform_id) === String(item.platform_id)
+        && String(b.group_id) === String(item.group_id),
+    );
+    return {
+      platform_id: item.platform_id,
+      group_id: item.group_id,
+      group_name: found?.group_name || item.group_name || null,
+    };
+  });
+}
+
 async function loadOverview() {
   state.overview = await bridge.apiGet("panel/overview");
+  syncCheckinMutedGroupsFromOverview(state.overview);
 }
 
 async function loadBots() {
@@ -2184,6 +2202,13 @@ async function applyGroupCheckin(platform, group, next) {
       (item) => String(item.platform_id) === platform && String(item.group_id) === group,
     );
     if (row) row.checkin_muted = !next;
+    const currentMuted = Array.isArray(state.checkinMutedGroups) ? state.checkinMutedGroups : [];
+    const filtered = currentMuted.filter(
+      (item) => !(String(item.platform_id) === platform && String(item.group_id) === group),
+    );
+    state.checkinMutedGroups = next
+      ? filtered
+      : [...filtered, { platform_id: platform, group_id: group, group_name: row?.group_name || null }];
     await loadOverview().catch(() => {});
     renderAll();
     showToast(next ? "已开启本群签到提醒" : "已关闭本群签到提醒");
