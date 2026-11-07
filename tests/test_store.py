@@ -604,7 +604,7 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
     })
     assert saved["claim_before_minutes"] == 15
     assert saved["monthly_summary_time"] == "09:05"
-    assert saved["daily_task_time"] == "18:30"
+    assert "daily_task_time" not in saved
     assert saved["activity_flow_map"]["paid_checkin"] == 522115
     # 只保留传入的键：代码里没有内置编号，不再自动补齐其它流程。
     assert set(saved["activity_flow_map"]) == {"paid_checkin"}

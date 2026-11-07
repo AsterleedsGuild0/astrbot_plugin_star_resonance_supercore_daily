@@ -324,7 +324,7 @@ def test_panel_http_identity_and_metadata_only(
             assert secret not in json.dumps(listed)
     else:
         assert plugin.credentials.rows() == []
-    assert len(client.calls) == 1
+    assert len(client.calls) == (2 if (accepted and verified) else 1)
 
 
 def test_panel_replaces_and_deletes_encrypted_record(tmp_path, monkeypatch):

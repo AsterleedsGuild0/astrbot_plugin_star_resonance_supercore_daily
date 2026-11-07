@@ -1016,6 +1016,7 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
         "小队",
         "签到",
         "个人提醒",
+        "超核奖励",
         "设置",
     ]
     personal_group = next(
@@ -1168,7 +1169,8 @@ def test_set_activity_url_command_requires_bot_admin_and_valid_url(tmp_path, mon
     monkeypatch.setattr(module, "parse_activity_page", failing_parse)
     bot_admin = FakeEvent(sender="1001", admin=True, text=f"超核 设置链接 {url}")
     failed = consume(plugin.cmd_set_activity_url(bot_admin, url))[0].payload[1]
-    assert "解析失败" in failed and "HTTP 404" in failed
+    assert "活动页解析失败，请检查链接或稍后重试" in failed
+    assert "HTTP 404" not in failed
     assert plugin.store.settings_snapshot()["activity_url"] == before
 
     # 4) 解析成功才写入，且回复里带 actId 与流程条数。
