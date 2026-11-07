@@ -95,12 +95,20 @@ function shortDate(text) {
   return match ? `${Number(match[2])}月${Number(match[3])}日` : "";
 }
 
-function avatar(url, label, extraClass = "") {
+function avatar(url, label, extraClass = "", title = "") {
   const initial = esc(Array.from(String(label || "?"))[0] || "?");
   const img = url && !root.dataset.offline ? `<img class="avatar-img" src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : "";
-  return `<span class="avatar ${extraClass}" aria-hidden="true"><span class="avatar-initial">${initial}</span>${img}</span>`;
+  const titleAttr = title ? ` title="${esc(title)}"` : ` aria-hidden="true"`;
+  return `<span class="avatar ${extraClass}"${titleAttr}><span class="avatar-initial">${initial}</span>${img}</span>`;
 }
 
+function supercoreAvatarMeta(entity) {
+  if (entity?.supercore_status !== "supercore") return { cls: "", title: "" };
+  return {
+    cls: "is-supercore",
+    title: entity.supercore_tooltip || "超核玩家",
+  };
+}
 const qqAvatar = (qq) => (qq && /^\d+$/.test(String(qq)) ? `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(qq)}&s=100` : null);
 const groupAvatar = (gid) => `https://p.qlogo.cn/gh/${encodeURIComponent(gid)}/${encodeURIComponent(gid)}/100`;
 
@@ -593,14 +601,28 @@ function statusChip(team) {
 // Panel task catalogue comes from the backend so the panel and the scheduled
 // jobs keep one mapping. Falls back to the daily sign-in only.
 const FALLBACK_CLAIM_TASKS = [{ id: "daily_checkin", label: "每日签到", note: "默认", default: true }];
+const SUPERCORE_EXCLUSIVE_TASK_IDS = new Set([
+  "daily_login_reward",
+  "daily_task",
+  "login_streak_reward",
+  "daily_spend_reward",
+  "spend_streak_reward",
+]);
+
+function isSupercoreExclusiveTask(task) {
+  return Boolean(task?.supercore_only || SUPERCORE_EXCLUSIVE_TASK_IDS.has(task?.id));
+}
 
 function claimTasks() {
   const list = state.overview?.claim_tasks;
   return Array.isArray(list) && list.length ? list : FALLBACK_CLAIM_TASKS;
 }
 
-function defaultClaimTasks() {
-  const selected = claimTasks().filter((task) => task.default).map((task) => task.id);
+function defaultClaimTasks(member = null) {
+  const isNonSupercore = member?.supercore_status === "non_supercore";
+  const selected = claimTasks()
+    .filter((task) => task.default && !(isNonSupercore && isSupercoreExclusiveTask(task)))
+    .map((task) => task.id);
   return selected.length ? selected : ["daily_checkin"];
 }
 
@@ -624,7 +646,7 @@ function resolveClaimTarget(id, memberId) {
 function claimSelection(member, team) {
   const key = `${team.team_id}:${member.member_id}`;
   const stored = state.claimTasks.get(key);
-  if (!stored) return defaultClaimTasks();
+  if (!stored) return defaultClaimTasks(member);
   const known = new Set(claimTasks().map((task) => task.id));
   return stored.filter((id) => known.has(id));
 }
@@ -685,6 +707,7 @@ function claimTaskPicker(member, team) {
   const busy = Boolean(claimingMember || team.claiming);
   const active = claimingMember === member.member_id || (!claimingMember && Boolean(team.claiming));
   const progress = claimProgressFor(team, member);
+  const isNonSupercore = member?.supercore_status === "non_supercore";
   const items = claimTasks().map((task) => {
     const order = selected.indexOf(task.id);
     const badge = order === -1 ? "" : `<span class="claim-order" aria-hidden="true">${order + 1}</span>`;
@@ -693,9 +716,10 @@ function claimTaskPicker(member, team) {
     const status = progress && (order !== -1 || progress.done.has(task.id))
       ? claimRowStatus(progress, task.id)
       : null;
+    const nonScNote = isNonSupercore && isSupercoreExclusiveTask(task) ? "非超核" : (task.note || "");
     const tail = status
       ? `<span class="claim-status is-${status.tone}"${status.title ? ` title="${esc(status.title)}"` : ""}${status.tone === "running" ? ' aria-live="polite"' : ""}>${status.tone === "running" ? SPINNER : ""}${esc(status.text)}</span>`
-      : `<span class="claim-note">${esc(task.note || "")}</span>`;
+      : `<span class="claim-note${isNonSupercore && isSupercoreExclusiveTask(task) ? " is-non-supercore" : ""}">${esc(nonScNote)}</span>`;
     return `<li role="presentation"><button type="button" class="claim-option${order === -1 ? "" : " is-selected"}" role="option" aria-selected="${order !== -1}" data-action="toggle-claim-task" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" data-task="${esc(task.id)}" ${busy ? "disabled" : ""}>${badge}<span class="claim-label">${esc(task.label)}</span>${tail}</button></li>`;
   }).join("");
   const summary = selected.length
@@ -772,15 +796,18 @@ function memberRow(member, team) {
   }
   const groupName = member.group_label || "群成员";
   const primaryName = member.mapped ? groupName : name;
+  const sc = supercoreAvatarMeta(member);
+  const frontCls = ["identity-front", sc.cls].filter(Boolean).join(" ");
+  const backCls = ["identity-back", sc.cls].filter(Boolean).join(" ");
   const portraits = member.mapped
-    ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName, "identity-front")}${avatar(member.activity_avatar, name, "identity-back")}`
-    : avatar(member.activity_avatar, name, "identity-front");
+    ? `${avatar(member.group_avatar || qqAvatar(member.qq), groupName, frontCls, sc.title)}${avatar(member.activity_avatar, name, backCls, sc.title)}`
+    : avatar(member.activity_avatar, name, frontCls, sc.title);
   const daily = ["done", "pending"].includes(member.checkin_status) ? member.checkin_status : "unknown";
   const dailyLabels = {done: "已签", pending: "未签", unknown: "未知"};
   const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "admin" ? "管理员确认" : member.source === "self" ? "本人确认" : member.source === "server" ? "官方记录" : "");
   const dailyText = sourceLabel ? `${dailyLabels[daily]} · ${sourceLabel}` : dailyLabels[daily];
   return `<li class="member activity-member">
-    <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}">${portraits}${member.leader ? ICONS.crown : ""}</span>
+    <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${portraits}${member.leader ? ICONS.crown : ""}</span>
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
   </li>`;
@@ -790,6 +817,8 @@ function personalMemberRow(member) {
   const name = member.label || "群成员";
   const target = personalClaimTarget(member);
   const entry = member.today_claim;
+  const sc = supercoreAvatarMeta(member);
+  const frontCls = ["identity-front", sc.cls].filter(Boolean).join(" ");
   const taskLabels = new Map(claimTasks().map((task) => [task.id, task.label]));
   const details = (entry?.tasks || []).map((row) =>
     `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`);
@@ -797,7 +826,7 @@ function personalMemberRow(member) {
     details.push(`<li>${esc(reward === "gift" ? "成行礼" : `${reward} 分档位`)}：${esc(claimStatusText({ today_claim: { status } }))}</li>`);
   }
   return `<li class="member activity-member personal-member">
-    <div class="activity-identity"><span class="identity-avatars">${avatar(member.avatar || qqAvatar(member.notify_qq), name, "identity-front")}</span>
+    <div class="activity-identity"><span class="identity-avatars${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${avatar(member.avatar || qqAvatar(member.notify_qq), name, frontCls, sc.title)}</span>
       <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">游戏小队：${esc(member.team_name || member.team_id || "尚未加入小队")}</span></span></div>
     <dl class="personal-facts"><div><dt>今日领取</dt><dd class="${claimStatusClass(member)}">${esc(claimStatusText(member))}${entry?.at ? `<span class="activity-nickname">${esc(credentialTime(entry.at))}（北京时间）</span>` : ""}</dd></div>
       <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
@@ -1195,8 +1224,24 @@ function currentBindings() {
 
 /* ------------------------------------------------------------------ 凭证 */
 
-const credentials = { rows: null, consent: "", loading: false, saving: false, deleting: false, confirming: null };
-
+const FALLBACK_SUPERCORE_REWARD_TASKS = [
+  { id: "daily_login_reward", label: "每日登录礼", default_time: "21:00" },
+  { id: "daily_task", label: "每日分享礼", default_time: "21:00" },
+  { id: "login_streak_reward", label: "累登礼", default_time: "21:00" },
+  { id: "daily_spend_reward", label: "每日消费礼", default_time: "" },
+  { id: "spend_streak_reward", label: "累充礼", default_time: "" },
+];
+const credentials = {
+  rows: null,
+  consent: "",
+  rewardTasks: FALLBACK_SUPERCORE_REWARD_TASKS,
+  loading: false,
+  saving: false,
+  deleting: false,
+  confirming: null,
+  savingRewards: new Set(),
+  rewardErrors: new Map(),
+};
 function clearCredentialInput() {
   $("credential-content").value = "";
   $("credential-owner").value = "";
@@ -1270,6 +1315,55 @@ function claimStatusClass(rowOrOwner) {
   return "";
 }
 
+function supercoreStatusBadge(row) {
+  const status = row.supercore_status || "unknown";
+  if (status === "supercore") {
+    const tip = row.supercore_tooltip || "超核玩家";
+    return `<span class="status status-supercore" title="${esc(tip)}">超核玩家</span>`;
+  }
+  if (status === "non_supercore") {
+    return '<span class="status status-muted">非超核</span>';
+  }
+  return '<span class="status status-warn">待检测</span>';
+}
+
+function credentialRewardTimesCell(row) {
+  const owner = String(row.owner_qq || "");
+  const platform = String(row.platform_id || row.delivery_platform_id || "");
+  const status = row.supercore_status || "unknown";
+  const isNonSupercore = status === "non_supercore";
+  const times = row.supercore_reward_times || {};
+  const tasks = Array.isArray(credentials.rewardTasks) && credentials.rewardTasks.length
+    ? credentials.rewardTasks
+    : FALLBACK_SUPERCORE_REWARD_TASKS;
+  const busy = credentials.savingRewards.has(owner);
+  const err = credentials.rewardErrors.get(owner) || "";
+  const items = tasks.map((task) => {
+    const rawVal = times[task.id] !== undefined
+      ? String(times[task.id] || "")
+      : (status === "supercore" ? String(task.default_time || "") : "");
+    const disabled = busy || isNonSupercore;
+    return `<label class="credential-reward-field">
+      <span class="credential-reward-label">${esc(task.label)}</span>
+      <input type="time" step="60" class="credential-reward-input"
+        data-reward-task="${esc(task.id)}" data-owner="${esc(owner)}" data-platform="${esc(platform)}"
+        value="${esc(rawVal)}" ${disabled ? "disabled" : ""} />
+    </label>`;
+  }).join("");
+  const note = isNonSupercore
+    ? '<small class="credential-reward-note is-paused">非超核玩家，超核专属奖励已暂停</small>'
+    : status === "unknown"
+      ? '<small class="credential-reward-note">身份待检测；可预设时刻，首次执行自动判定（留空为关闭）</small>'
+      : '<small class="credential-reward-note">留空为关闭；修改后点「保存时刻」立即生效</small>';
+  return `<div class="credential-rewards" data-reward-owner="${esc(owner)}">
+    <div class="credential-rewards-head">${supercoreStatusBadge(row)}
+      ${isNonSupercore ? "" : `<button class="btn btn-quiet btn-small" type="button" data-credential-action="save-rewards" data-owner="${esc(owner)}" data-platform="${esc(platform)}" ${busy ? "disabled" : ""}>${busy ? "保存中…" : "保存时刻"}</button>`}
+    </div>
+    <div class="credential-rewards-grid">${items}</div>
+    ${err ? `<span class="form-error credential-reward-error" role="alert">${esc(err)}</span>` : note}
+  </div>`;
+}
+
 function renderCredentials() {
   const list = $("credentials-list");
   list.setAttribute("aria-busy", String(credentials.loading));
@@ -1294,7 +1388,7 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">今日领取</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">今日领取</th><th scope="col">超核身份与专属奖励时刻</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq || "");
           const initiator = String(row.initiator_qq || owner);
@@ -1302,12 +1396,14 @@ function renderCredentials() {
           const ownerAvatar = String(row.avatar || "").trim() || qqAvatar(owner);
           const initiatorName = String(row.initiator_label || "").trim() || initiator;
           const initiatorAvatar = String(row.initiator_avatar || "").trim() || qqAvatar(initiator);
+          const sc = supercoreAvatarMeta(row);
           const confirming = credentials.confirming === owner;
-          return `<tr data-owner-row="${esc(owner)}" data-claim-mode="${esc(row.claim_mode || "")}">
-            <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
-            <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
+          return `<tr data-owner-row="${esc(owner)}" data-claim-mode="${esc(row.claim_mode || "")}" data-supercore-status="${esc(row.supercore_status || "unknown")}">
+            <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName, sc.cls, sc.title)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
+            <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName, sc.cls, sc.title)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
             <td class="credential-mode">${claimModeCell(row)}</td>
             <td><span class="${claimStatusClass(row)}">${esc(claimStatusText(row))}</span></td>
+            <td class="credential-rewards-cell">${credentialRewardTimesCell(row)}</td>
             <td>${row.verified === true ? "已核对" : "未核对"}</td>
             <td class="num">${esc(credentialTime(row.last_used_at))}</td>
             <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
@@ -1339,8 +1435,10 @@ async function loadCredentials() {
     }
     credentials.rows = data.credentials;
     credentials.consent = data.consent_text;
+    if (Array.isArray(data.supercore_reward_tasks) && data.supercore_reward_tasks.length) {
+      credentials.rewardTasks = data.supercore_reward_tasks;
+    }
     $("credential-consent").textContent = credentials.consent;
-    $("credentials-status").textContent = `共 ${credentials.rows.length} 份凭证；仅展示管理信息，不回显凭证。`;
   } catch {
     $("credentials-status").textContent = credentials.rows === null
       ? "凭证列表加载失败，请点击“刷新列表”重试。"
@@ -1430,6 +1528,39 @@ $("credentials-list").addEventListener("click", async (event) => {
   if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
   const owner = button.dataset.owner;
   const action = button.dataset.credentialAction;
+  if (action === "save-rewards") {
+    if (!owner || credentials.savingRewards.has(owner)) return;
+    const platform = button.dataset.platform || "";
+    const container = button.closest("[data-reward-owner]") || $("credentials-list");
+    const inputs = [...(container.querySelectorAll?.(`input[data-reward-task][data-owner="${cssAttr(owner)}"]`) || [])];
+    const updates = {};
+    for (const input of inputs) {
+      updates[input.dataset.rewardTask] = String(input.value || "").trim();
+    }
+    credentials.savingRewards.add(owner);
+    credentials.rewardErrors.delete(owner);
+    renderCredentials();
+    try {
+      const res = await bridge.apiPost("panel/user-settings", {
+        platform_id: platform,
+        qq: owner,
+        supercore_reward_times: updates,
+      });
+      const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
+      if (row && res?.supercore_reward_times) {
+        row.supercore_reward_times = res.supercore_reward_times;
+      }
+      showToast("超核奖励时刻已保存");
+    } catch (error) {
+      const msg = error?.message || "保存失败，请检查时刻格式";
+      credentials.rewardErrors.set(owner, msg);
+      showToast(msg, "bad");
+    } finally {
+      credentials.savingRewards.delete(owner);
+      renderCredentials();
+    }
+    return;
+  }
   if (action === "delete" || action === "cancel") {
     closeCredentialForm();
     credentials.confirming = action === "delete" ? owner : null;
@@ -2568,11 +2699,6 @@ function setupCustomSettingsControls() {
   for (const [id, label] of [
     ["monthly-summary-time", "月末总结时间"],
     ["month-end-reset-time", "月末失效与解散时间"],
-    ["daily-task-time", "每日任务执行时间"],
-    ["daily-login-reward-time", "每日登录礼执行时间"],
-    ["login-streak-reward-time", "累登礼执行时间"],
-    ["daily-spend-reward-time", "每日消费礼执行时间"],
-    ["spend-streak-reward-time", "消费累充礼执行时间"],
   ]) createTimePicker($(id), label);
 }
 
@@ -2662,10 +2788,6 @@ function fillSchedule() {
   renderClaimTimes();
   $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
   $("month-end-reset-time").value = settings.month_end_reset_time || "23:59";
-  for (const id of ["daily-task-time", "daily-login-reward-time", "login-streak-reward-time", "daily-spend-reward-time", "spend-streak-reward-time"]) {
-    $(id).value = settings[id.replaceAll("-", "_")] || "";
-    $(id)._syncPicker?.();
-  }
   $("monthly-summary-time")._syncPicker?.();
   $("month-end-reset-time")._syncPicker?.();
   $("link-check-input")._syncPicker?.();
@@ -2814,11 +2936,6 @@ async function patchSchedule(key, value) {
 const SCHEDULE_TIME_FIELDS = {
   "monthly-summary-time": "monthly_summary_time",
   "month-end-reset-time": "month_end_reset_time",
-  "daily-task-time": "daily_task_time",
-  "daily-login-reward-time": "daily_login_reward_time",
-  "login-streak-reward-time": "login_streak_reward_time",
-  "daily-spend-reward-time": "daily_spend_reward_time",
-  "spend-streak-reward-time": "spend_streak_reward_time",
 };
 
 /** 提前分钟数单独保存；其它定时字段改动即保存。 */

@@ -31,8 +31,16 @@ from .core.claims import (
     AUTOMATIC_CLAIM_TASKS,
     CLAIM_MESSAGES,
     DEFAULT_PANEL_TASKS,
+    PANEL_REWARD_MESSAGES,
     PANEL_TASK_IDS,
     PANEL_TASKS,
+    SUPERCORE_EXCLUSIVE_FLOW_KEYS,
+    SUPERCORE_FLOW_LABELS,
+    SUPERCORE_REWARD_BY_LABEL,
+    SUPERCORE_REWARD_DEFAULTS,
+    SUPERCORE_REWARD_LABELS,
+    SUPERCORE_REWARD_TASK_IDS,
+    SUPERCORE_REWARD_TASKS,
     panel_task_message,
 )
 from .core.credentials import (
@@ -53,7 +61,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.19.2"
+PLUGIN_VERSION = "v0.20.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -243,6 +251,15 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
+        "name": "奖励时刻",
+        "handler": "cmd_supercore_reward_times",
+        "category": "超核奖励",
+        "usage_suffix": "奖励时刻 [<每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关>]",
+        "summary": "查看或设置本人超核专属奖励的每日领取时刻（默认对超核玩家 21:00 领取每日登录礼、每日分享礼和累登礼）",
+        "scopes": ("group",),
+        "admin_badge": "",
+    },
+    {
         "name": "开启",
         "handler": "cmd_enable",
         "category": "设置",
@@ -359,37 +376,9 @@ class SupercoreCheckin(Star):
                     self._run_monthly_summary,
                 ),
                 ScheduledTask(
-                    "daily_task",
-                    lambda now: self._next_optional_time(now, "daily_task_time"),
-                    lambda: self._run_reward_job("daily_task"),
-                ),
-                ScheduledTask(
-                    "daily_login_reward",
-                    lambda now: self._next_optional_time(
-                        now, "daily_login_reward_time"
-                    ),
-                    lambda: self._run_reward_job("daily_login_reward"),
-                ),
-                ScheduledTask(
-                    "login_streak_reward",
-                    lambda now: self._next_optional_time(
-                        now, "login_streak_reward_time"
-                    ),
-                    lambda: self._run_reward_job("login_streak_reward"),
-                ),
-                ScheduledTask(
-                    "daily_spend_reward",
-                    lambda now: self._next_optional_time(
-                        now, "daily_spend_reward_time"
-                    ),
-                    lambda: self._run_reward_job("daily_spend_reward"),
-                ),
-                ScheduledTask(
-                    "spend_streak_reward",
-                    lambda now: self._next_optional_time(
-                        now, "spend_streak_reward_time"
-                    ),
-                    lambda: self._run_reward_job("spend_streak_reward"),
+                    "supercore_rewards",
+                    self._next_supercore_reward_time,
+                    self._run_supercore_rewards,
                 ),
                 ScheduledTask(
                     "month_end_reset",
@@ -445,9 +434,9 @@ class SupercoreCheckin(Star):
 
     async def initialize(self) -> None:
         await self._backfill_missing_flows()
+        await self._probe_unknown_credentials_on_startup()
         self._scheduler.start()
         logger.info("[超核签到] 插件已启动")
-
     async def _backfill_missing_flows(self) -> None:
         """从 v0.9.15/v0.10.1 升级时自动补齐当前活动页缺失的语义流程编号。
 
@@ -546,12 +535,11 @@ class SupercoreCheckin(Star):
             return None
         return timeutil.month_end_fire(now, value)
 
-    def _next_optional_time(self, now: datetime, key: str) -> datetime | None:
-        value = self.store.settings_snapshot().get(key) or ""
-        if not value:
+    def _next_supercore_reward_time(self, now: datetime) -> datetime | None:
+        times = self._supercore_reward_schedule_times()
+        if not times:
             return None
-        return timeutil.next_fire(now, [value])
-
+        return timeutil.next_fire(now, times)
     def _link_check_times(self) -> list[str]:
         value = self.store.settings_snapshot().get("activity_link_check_times")
         return [item for item in value or [] if item]
@@ -778,6 +766,121 @@ class SupercoreCheckin(Star):
             current = self.store.get_team(team["team_id"]) or team
             return {**current, "gift_states": {}}
 
+    def _owner_platform(
+        self, owner: str, *, preferred_platform: str | None = None
+    ) -> str:
+        if preferred_platform and preferred_platform.strip():
+            return preferred_platform.strip()
+        try:
+            record = self.credentials.get(owner)
+        except CredentialError:
+            record = None
+        if record and record.get("origin_platform_id"):
+            return str(record["origin_platform_id"])
+        for team in self.store.teams():
+            if team.get("server_team_id") is not None and record and str(
+                team.get("server_team_id")
+            ) == str(record.get("team_id")):
+                return str(team["platform_id"])
+            for mate in (team.get("activity_members") or {}).values():
+                if mate.get("uid") == owner or mate.get("reminder_qq") == owner:
+                    return str(team["platform_id"])
+        bindings = self.store.settings_snapshot().get("bindings") or []
+        if bindings:
+            return str(bindings[0]["platform_id"])
+        platforms = sorted(self._platforms())
+        return platforms[0] if platforms else "aiocqhttp"
+
+    def _supercore_identity_meta(
+        self, platform_id: str, owner: str | None
+    ) -> dict[str, Any]:
+        if not owner:
+            return {
+                "supercore_status": "unknown",
+                "supercore_checked_at": None,
+                "supercore_flow_id": None,
+                "supercore_flow_key": None,
+                "supercore_flow_label": "",
+                "supercore_tooltip": "",
+            }
+        info = self.store.supercore_identity(platform_id, owner)
+        status = info["status"]
+        checked_at = info["checked_at"]
+        flow_id = info["flow_id"]
+        flow_key = info["flow_key"]
+        flow_label = SUPERCORE_FLOW_LABELS.get(str(flow_key or ""), "")
+        if not flow_label and flow_id:
+            flow_map = self.store.settings_snapshot().get("activity_flow_map") or {}
+            matched_key = next(
+                (k for k, v in flow_map.items() if int(v) == int(flow_id)), ""
+            )
+            flow_label = SUPERCORE_FLOW_LABELS.get(matched_key, f"流程 {flow_id}")
+        date_str = str(checked_at or "")[:10]
+        tooltip = ""
+        if status == "supercore":
+            basis_parts = [p for p in (flow_label, date_str) if p]
+            basis = "，".join(basis_parts) if basis_parts else "已核实"
+            tooltip = f"超核玩家（依据：{basis}）"
+        return {
+            "supercore_status": status,
+            "supercore_checked_at": checked_at,
+            "supercore_flow_id": flow_id,
+            "supercore_flow_key": flow_key,
+            "supercore_flow_label": flow_label,
+            "supercore_tooltip": tooltip,
+        }
+
+    async def _probe_unknown_credentials_on_startup(self) -> None:
+        """插件启动时，对现有的、身份为「未知」的可用凭证各补探测一次，间隔不小于 1 秒。"""
+        now_dt = timeutil.now()
+        settings = self._activity_settings(now_dt)
+        if not self._activity_active(now_dt, settings):
+            return
+        usable_rows = self._usable_credential_rows()
+        if not usable_rows:
+            return
+        today = timeutil.today(now_dt)
+        probed_count = 0
+        for row in usable_rows:
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
+                continue
+            plat = self._owner_platform(owner)
+            if self.store.supercore_identity(plat, owner)["status"] != "unknown":
+                continue
+            if probed_count > 0:
+                await self.activity._sleep(1.0)
+            probed_count += 1
+            self.store.mark_probe_attempted(owner, today)
+            await self.activity.probe_supercore_identity(owner, platform_id=plat)
+
+    async def _probe_unknown_credentials_for_today(self, today: str) -> None:
+        """每天第一个领取时刻，对已尝试过首次探测但结果仍为「未知」的可用凭证补探测一次（每份凭证每天最多一次）。"""
+        usable_rows = self._usable_credential_rows()
+        if not usable_rows:
+            return
+        has_prior_probes = bool(self.store.state.get("probes"))
+        if not has_prior_probes:
+            return
+        routing = await self._resolve_credential_routing(usable_rows)
+        probed_count = 0
+        for row in usable_rows:
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
+                continue
+            route = routing.get(owner) or {}
+            if route.get("claim_mode") == "inactive":
+                continue
+            plat = self._owner_platform(owner, preferred_platform=route.get("platform_id"))
+            if self.store.supercore_identity(plat, owner)["status"] != "unknown":
+                continue
+            if self.store.probe_attempted(owner, today):
+                continue
+            if probed_count > 0:
+                await self.activity._sleep(1.0)
+            probed_count += 1
+            self.store.mark_probe_attempted(owner, today)
+            await self.activity.probe_supercore_identity(owner, platform_id=plat)
     async def _refresh_after_login(
         self,
         owner: str,
@@ -785,8 +888,10 @@ class SupercoreCheckin(Star):
         *,
         initiator: str | None = None,
     ) -> None:
+        should_probe = False
         if self.credentials.usable(owner) is not None:
             self.store.clear_invalid_owner(owner)
+            should_probe = True
         targets = {owner}
         if initiator:
             targets.add(initiator)
@@ -807,19 +912,18 @@ class SupercoreCheckin(Star):
             ),
             None,
         )
-        if not team:
-            return
-        if not self.store.is_bound(team["platform_id"], team["group_id"]):
-            return
-        members = await self._mapping_candidates(team)
-        if members is None:
-            return
-        present = {str(item.get("user_id")) for item in members}
-        if not (targets & present):
-            return
-        team, _ = await self._refresh_team(team, members, owner_qq=owner)
-        await self._refresh_gifts(team)
-
+        if team and self.store.is_bound(team["platform_id"], team["group_id"]):
+            members = await self._mapping_candidates(team)
+            if members is not None:
+                present = {str(item.get("user_id")) for item in members}
+                if targets & present:
+                    team, _ = await self._refresh_team(team, members, owner_qq=owner)
+                    await self._refresh_gifts(team)
+        if should_probe and self.credentials.usable(owner) is not None:
+            plat = self._owner_platform(owner, preferred_platform=platform_id)
+            today = timeutil.today(timeutil.now())
+            self.store.mark_probe_attempted(owner, today)
+            await self.activity.probe_supercore_identity(owner, platform_id=plat)
     # ---------------------------------------------------------------- 指令：群管理
 
     def _consent_pending(self, platform_id: str, owner: str) -> bool:
@@ -1548,8 +1652,7 @@ class SupercoreCheckin(Star):
         await self._scheduler.restart()
         if parse_error:
             yield event.plain_result(
-                f"接口编号解析失败：{parse_error}\n"
-                f"活动地址与流程编号均未改动，请核对链接后重试。"
+                "活动页解析失败，请检查链接或稍后重试。"
             )
             return
         yield event.plain_result(
@@ -1582,13 +1685,11 @@ class SupercoreCheckin(Star):
             return {}, str(exc)
         try:
             parsed = await parse_activity_page(normalized)
-        except (ActivityParseError, OSError, asyncio.TimeoutError) as exc:
-            logger.warning(f"[超核签到] 活动页解析失败：{exc}")
-            return {}, str(exc) or "活动页结构不符合预期"
-        except Exception as exc:  # aiohttp 的异常层次较杂，统一降级为提示
-            logger.warning(f"[超核签到] 活动页解析异常：{type(exc).__name__}: {exc}")
-            return {}, f"{type(exc).__name__}: {exc}"
-
+        except Exception as exc:
+            logger.warning(
+                "[超核签到] 活动页解析失败：%s: %s", type(exc).__name__, exc
+            )
+            return {}, "活动页解析失败，请检查链接或稍后重试"
         flows = {key: int(parsed["flows"][key]) for key in FLOW_KEYS if parsed["flows"].get(key)}
         payload: dict[str, Any] = {
             "activity_url": normalized,
@@ -2360,6 +2461,135 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result("已关闭通知卡片：其他通知群只发文字提醒。")
 
+
+    def _resolve_credential_owner_for_sender(
+        self, platform_id: str, sender: str
+    ) -> str | None:
+        try:
+            record = self.credentials.usable(sender)
+            if record is None:
+                record = self.credentials.usable_for_initiator(sender)
+            if record is not None:
+                return str(record["owner_qq"])
+            for row in self.credentials.rows():
+                if (
+                    str(row.get("owner_qq")) == sender
+                    or str(row.get("initiator_qq")) == sender
+                ):
+                    return str(row["owner_qq"])
+        except CredentialError:
+            pass
+        for team in self.store.teams():
+            if str(team.get("platform_id")) != platform_id:
+                continue
+            for mate in (team.get("activity_members") or {}).values():
+                if mate.get("reminder_qq") == sender and mate.get("uid"):
+                    return str(mate["uid"])
+        return None
+
+    def _format_supercore_reward_settings(
+        self, platform_id: str, owner_qq: str
+    ) -> str:
+        meta = self._supercore_identity_meta(platform_id, owner_qq)
+        status = meta["supercore_status"]
+        if status == "supercore":
+            basis_parts = [
+                p
+                for p in (
+                    meta["supercore_flow_label"],
+                    str(meta["supercore_checked_at"] or "")[:10],
+                )
+                if p
+            ]
+            basis = f"（依据：{'，'.join(basis_parts)}）" if basis_parts else ""
+            status_line = f"超核身份：超核玩家{basis}"
+        elif status == "non_supercore":
+            status_line = "超核身份：非超核玩家（超核专属奖励已暂停）"
+        else:
+            status_line = "超核身份：未知（将在首次执行或下次领取时刻自动检测）"
+        times = self.store.supercore_reward_times(platform_id, owner_qq)
+        lines = [status_line]
+        for task in SUPERCORE_REWARD_TASKS:
+            tid = task["id"]
+            val = times.get(tid) or ""
+            if status == "non_supercore":
+                disp = f"已暂停（原设置 {val}）" if val else "已关闭"
+            else:
+                disp = val if val else "已关闭"
+            lines.append(f"{task['label']}：{disp}")
+        return "\n".join(lines)
+
+    @_register_supercore_subcommand(
+        supercore, "奖励时刻", priority=HANDLER_PRIORITY
+    )
+    async def cmd_supercore_reward_times(
+        self, event: AstrMessageEvent, reward_name: str = "", raw_time: str = ""
+    ):
+        """查看或设置本人超核专属奖励的自定义领取时刻（跨月保留）。"""
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if not self._bound_event(event):
+            return
+        if not group_id:
+            return
+        self._log_command(event, "奖励时刻")
+        owner = self._resolve_credential_owner_for_sender(platform_id, sender)
+        if not owner:
+            yield event.plain_result(
+                f"没有找到你的活动凭证，请{self._login_prompt(umo)}后再设置超核奖励时刻。"
+            )
+            return
+        text = " ".join((event.get_message_str() or "").strip().split())
+        after_sub = ""
+        marker = "奖励时刻"
+        if marker in text:
+            after_sub = text.split(marker, 1)[1].strip()
+        tokens = after_sub.split() if after_sub else [
+            t for t in (reward_name.strip(), raw_time.strip()) if t
+        ]
+        usage = (
+            f"用法：{self._cmd(umo, '奖励时刻')} 查看当前设置，或 "
+            f"{self._cmd(umo, '奖励时刻 <每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关>')}"
+        )
+        if not tokens or tokens == ["查看"]:
+            yield event.plain_result(
+                self._format_supercore_reward_settings(platform_id, owner)
+                + f"\n{usage}"
+            )
+            return
+        if len(tokens) != 2:
+            yield event.plain_result(usage)
+            return
+        name_token, time_token = tokens
+        task_id = SUPERCORE_REWARD_BY_LABEL.get(name_token) or (
+            name_token if name_token in SUPERCORE_REWARD_TASK_IDS else None
+        )
+        if task_id is None:
+            yield event.plain_result(
+                "奖励名称只能是：每日登录礼、每日分享礼、累登礼、每日消费礼、累充礼。\n"
+                + usage
+            )
+            return
+        try:
+            self.store.set_supercore_reward_times(
+                platform_id, owner, {task_id: time_token}
+            )
+        except SettingsError as exc:
+            yield event.plain_result(str(exc))
+            return
+        await self._scheduler.restart()
+        updated_times = self.store.supercore_reward_times(platform_id, owner)
+        new_val = updated_times.get(task_id) or ""
+        label = SUPERCORE_REWARD_LABELS[task_id]
+        if new_val:
+            yield event.plain_result(
+                f"已将「{label}」领取时刻设为 {new_val}。\n"
+                + self._format_supercore_reward_settings(platform_id, owner)
+            )
+        else:
+            yield event.plain_result(
+                f"已关闭「{label}」自动领取。\n"
+                + self._format_supercore_reward_settings(platform_id, owner)
+            )
     def _notify_unresolved_reply(self, umo: str, reason: str) -> str:
         if reason == "other_bot":
             return "本群不属于已绑定的 Bot，无法设置通知群。"
@@ -2696,7 +2926,7 @@ class SupercoreCheckin(Star):
         await self._run_team_claims(slot, today)
         await self._run_team_rewards(slot, today)
         await self._run_personal_claims(slot, today)
-
+        await self._probe_unknown_credentials_for_today(today)
     async def _run_team_claims(self, slot: str, today: str) -> None:
         """小队路径：遍历已绑定群内的已登记服务器小队，共用所有者时刻去重台账。"""
         for team in self.store.teams():
@@ -3180,47 +3410,236 @@ class SupercoreCheckin(Star):
                     getattr(error, "code", "team_conflict"),
                 )
 
-    async def _run_reward_job(self, kind: str) -> None:
+    def _supercore_reward_schedule_times(self) -> list[str]:
+        """汇总所有可用凭证当前生效的个人超核奖励时刻，供调度器计算下一触发时刻。"""
+        usable_rows = self._usable_credential_rows()
+        if not usable_rows:
+            return []
+        now_dt = timeutil.now()
+        today = timeutil.today(now_dt)
+        done_today = self.store.supercore_rewards_today(today)
+        times: set[str] = set()
+        for row in usable_rows:
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
+                continue
+            plat = self._owner_platform(owner)
+            effective = self.store.effective_supercore_reward_times(plat, owner)
+            owner_done = done_today.get(owner) or {}
+            for task_id, hhmm in effective.items():
+                if hhmm and task_id not in owner_done:
+                    times.add(hhmm)
+        return sorted(times)
+
+    def _owner_delivery_context(
+        self, owner: str, row: dict[str, Any], routing: dict[str, dict[str, Any]]
+    ) -> tuple[str | None, str | None, str]:
+        """查找凭证所有者的通知群 (platform_id, group_id, notify_qq)。"""
+        initiator = str(row.get("initiator_qq") or owner)
+        team_id_str = (
+            str(row["team_id"]) if row.get("team_id") is not None else None
+        )
+        if team_id_str is not None:
+            for team in self.store.teams():
+                if (
+                    team.get("server_team_id") is not None
+                    and str(team.get("server_team_id")) == team_id_str
+                    and self.store.is_bound(team["platform_id"], team["group_id"])
+                ):
+                    mate = next(
+                        (
+                            item
+                            for item in (team.get("activity_members") or {}).values()
+                            if item.get("uid") == owner
+                        ),
+                        None,
+                    )
+                    notify_qq = str(
+                        (mate or {}).get("reminder_qq") or initiator or owner
+                    )
+                    return str(team["platform_id"]), str(team["group_id"]), notify_qq
+        route = routing.get(owner) or {}
+        if route.get("platform_id") and route.get("group_id"):
+            return (
+                str(route["platform_id"]),
+                str(route["group_id"]),
+                str(route.get("notify_qq") or initiator or owner),
+            )
+        return None, None, initiator
+
+    async def _run_supercore_rewards(self) -> None:
+        """按每人的超核奖励时刻执行本人的超核专属奖励（仅超核或设置了时刻的未知身份生效）。"""
         now_dt = timeutil.now()
         settings = self._activity_settings(now_dt)
         if not self._activity_active(now_dt, settings):
             return
-        configured = settings.get("activity_flow_map") or {}
-        flow_groups = {
-            "daily_task": ["share_daily_task", "claim_daily_task"],
-            "daily_login_reward": ["daily_login_reward"],
-            "login_streak_reward": ["login_streak_7", "login_streak_15", "login_streak_28"],
-            "daily_spend_reward": ["daily_spend_reward"],
-            "spend_streak_reward": [
-                "spend_198", "spend_328", "spend_648", "spend_1280",
-                "spend_1980", "spend_3280",
-            ],
-        }
-        flow_ids = [
-            int(configured[name])
-            for name in flow_groups.get(kind, [])
-            if name in configured
-        ]
-        if not flow_ids:
+        usable_rows = self._usable_credential_rows()
+        if not usable_rows:
             return
-        for team in self.store.teams():
-            if (
-                team.get("server_team_id") is None
-                or not self.store.is_bound(team["platform_id"], team["group_id"])
-            ):
+        today = timeutil.today(now_dt)
+        current_hhmm = now_dt.strftime("%H:%M")
+        routing = await self._resolve_credential_routing(usable_rows)
+        for row in usable_rows:
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
                 continue
-            try:
-                results = await self.activity.run_reward_flows(team["team_id"], flow_ids)
-            except (ActivityError, TeamError) as error:
-                logger.info("[超核签到] 自动奖励领取失败 kind=%s code=%s", kind, getattr(error, "code", "team_conflict"))
-                continue
-            for result in results:
-                if result.get("status") not in {"claimed", "already", "no_credential"}:
-                    logger.info(
-                        "[超核签到] 自动奖励领取 kind=%s flow=%s status=%s",
-                        kind, result.get("flow_id"), result.get("status"),
+            plat, group_id, notify_qq = self._owner_delivery_context(
+                owner, row, routing
+            )
+            check_plat = plat or self._owner_platform(owner)
+            effective = self.store.effective_supercore_reward_times(
+                check_plat, owner
+            )
+            due_tasks = [
+                task["id"]
+                for task in sorted(
+                    SUPERCORE_REWARD_TASKS,
+                    key=lambda t: effective.get(t["id"]) or "",
+                )
+                if effective.get(task["id"])
+                and effective[task["id"]] <= current_hhmm
+            ]
+            for task_id in due_tasks:
+                # 执行前再次检查身份：若前一项刚被判为 non_supercore，立即停止后续任务
+                if (
+                    self.store.supercore_identity(check_plat, owner)["status"]
+                    == "non_supercore"
+                ):
+                    break
+                if not self.store.begin_supercore_reward(
+                    owner, task_id, day=today
+                ):
+                    continue
+                try:
+                    result = await self.activity.claim_one_owner(
+                        owner, tasks=[task_id]
                     )
+                except ActivityError as error:
+                    self.store.finish_supercore_reward(
+                        owner, task_id, "failed", day=today
+                    )
+                    logger.info(
+                        "[超核签到] 超核奖励领取失败 owner=%s task=%s code=%s",
+                        owner,
+                        task_id,
+                        error.code,
+                    )
+                    if plat and group_id:
+                        await self._notify_supercore_reward_failure(
+                            owner,
+                            notify_qq,
+                            task_id,
+                            "failed",
+                            plat,
+                            group_id,
+                            today,
+                            now_dt,
+                        )
+                    continue
+                task_rows = result.get("tasks") or []
+                status = str(
+                    (task_rows[0] if task_rows else result).get("status")
+                    or "failed"
+                )
+                self.store.finish_supercore_reward(
+                    owner, task_id, status, day=today
+                )
+                if status not in {"claimed", "already", "ineligible", "not_logged_in"}:
+                    logger.info(
+                        "[超核签到] 超核奖励领取 owner=%s task=%s status=%s",
+                        owner,
+                        task_id,
+                        status,
+                    )
+                if status == "not_supercore":
+                    if plat and group_id:
+                        await self._notify_supercore_reward_failure(
+                            owner,
+                            notify_qq,
+                            task_id,
+                            "not_supercore",
+                            plat,
+                            group_id,
+                            today,
+                            now_dt,
+                        )
+                    break
+                if status in {"failed", "unconfirmed", "no_role", "invalid_credential"}:
+                    if plat and group_id:
+                        await self._notify_supercore_reward_failure(
+                            owner,
+                            notify_qq,
+                            task_id,
+                            status,
+                            plat,
+                            group_id,
+                            today,
+                            now_dt,
+                        )
 
+    async def _notify_supercore_reward_failure(
+        self,
+        owner: str,
+        notify_qq: str,
+        task_id: str,
+        status: str,
+        platform_id: str,
+        group_id: str,
+        today: str,
+        now_dt: datetime,
+    ) -> None:
+        """超核专属奖励失败反馈：本人开启了失败提醒且在个人提醒时段内时 @ 本人一次。
+        成功、已领、未登录游戏、条件不满足均静默。
+        """
+        if not self.store.is_bound(platform_id, group_id):
+            return
+        if status == "invalid_credential":
+            await self._notify_personal_failure(
+                owner,
+                notify_qq,
+                "invalid_credential",
+                platform_id,
+                group_id,
+                today,
+                now_dt=now_dt,
+            )
+            return
+        enabled = self.store.failure_notify_enabled(
+            platform_id, notify_qq
+        ) or self.store.failure_notify_enabled(platform_id, owner)
+        if not enabled:
+            return
+        notify_prefs = self.store.user_settings(platform_id, notify_qq)
+        owner_prefs = self.store.user_settings(platform_id, owner)
+        effective_prefs = (
+            notify_prefs
+            if (
+                notify_prefs.get("reminder_windows")
+                or notify_prefs.get("workday_dnd")
+            )
+            else owner_prefs
+        )
+        if not timeutil.can_mention_member(now_dt, effective_prefs):
+            return
+        notice_key = (
+            "supercore:not_supercore"
+            if status == "not_supercore"
+            else f"supercore:{task_id}:{status}"
+        )
+        if self.store.notice_sent(owner, notice_key, day=today):
+            return
+        label = SUPERCORE_REWARD_LABELS.get(task_id, task_id)
+        if status == "not_supercore":
+            text = f"你的账号不是超核玩家，超核专属奖励（{label}）无法领取，已暂停你的超核奖励定时领取。"
+        else:
+            reason = PANEL_REWARD_MESSAGES.get(status, "失败")
+            text = f"超核专属奖励「{label}」自动领取未完成（{reason}）。"
+        umo = f"{platform_id}:GroupMessage:{group_id}"
+        sent = await self._send_chain(
+            umo, [Comp.At(qq=notify_qq), Comp.Plain(f" {text}")]
+        )
+        if sent:
+            self.store.mark_notice_sent(owner, notice_key, day=today)
     async def _run_month_end_reset(self) -> None:
         now_dt = timeutil.now()
         value = self.store.settings_snapshot().get("month_end_reset_time") or ""
@@ -4315,6 +4734,11 @@ class SupercoreCheckin(Star):
                     team, qq, user_prefs.get("notify_groups")
                 ) if qq else []
                 member["notify_card"] = bool(user_prefs.get("notify_card", False))
+                member.update(
+                    self._supercore_identity_meta(
+                        team["platform_id"], member.get("uid") or qq
+                    )
+                )
             reward_rows = rewards.tier_metadata(points, embedded=True)
             if team.get("server_team_id") is not None:
                 gift_claimers, tier_claimers = reminder.build_reward_claimers(
@@ -4394,6 +4818,9 @@ class SupercoreCheckin(Star):
             if route.get("claim_mode") != "personal":
                 continue
             pair = (route["platform_id"], route["group_id"])
+            sc_meta = self._supercore_identity_meta(
+                route["platform_id"], owner
+            )
             personal_by_pair.setdefault(pair, []).append({
                 "owner_qq": owner,
                 "notify_qq": route["notify_qq"],
@@ -4407,6 +4834,7 @@ class SupercoreCheckin(Star):
                 "workday_dnd": route.get("workday_dnd", False),
                 "has_usable_credential": not row.get("invalid", False),
                 "today_claim": today_claims.get(owner),
+                **sc_meta,
             })
         for item in bindings:
             item["group_name"] = names.get((item["platform_id"], item["group_id"]))
@@ -4435,6 +4863,7 @@ class SupercoreCheckin(Star):
                     "label": task["label"],
                     "note": task["note"],
                     "default": task["id"] in DEFAULT_PANEL_TASKS,
+                    "supercore_only": task["id"] in SUPERCORE_REWARD_TASK_IDS,
                 }
                 for task in PANEL_TASKS
             ],
@@ -4574,7 +5003,9 @@ class SupercoreCheckin(Star):
         if apply_changes:
             parsed, parse_error = await self._parse_and_apply_activity_url(url)
             if parse_error:
-                return error_response(f"解析失败：{parse_error}", status_code=502)
+                return error_response(
+                    "活动页解析失败，请检查链接或稍后重试", status_code=502
+                )
             await self._scheduler.restart()
             return json_response({"applied": True, "parsed": parsed})
         # 预览同样先规范化，非法链接在这里就被拒，不去请求页面。
@@ -4584,11 +5015,12 @@ class SupercoreCheckin(Star):
             return error_response(str(exc), status_code=400)
         try:
             parsed = await parse_activity_page(normalized)
-        except ActivityParseError as exc:
-            return error_response(f"解析失败：{exc}", status_code=502)
         except Exception as exc:
+            logger.warning(
+                "[超核签到] 面板活动页解析失败：%s: %s", type(exc).__name__, exc
+            )
             return error_response(
-                f"解析失败：{type(exc).__name__}: {exc}", status_code=502
+                "活动页解析失败，请检查链接或稍后重试", status_code=502
             )
         return json_response({"applied": False, "parsed": parsed})
 
@@ -4734,7 +5166,7 @@ class SupercoreCheckin(Star):
         if not isinstance(payload, dict):
             return error_response("请求体必须是 JSON 对象", status_code=400)
         qq = str(payload.get("qq") or payload.get("owner_qq") or "").strip()
-        if not re.fullmatch(r"[1-9]\d{4,11}", qq):
+        if not store_module._valid_user_id(qq):
             return error_response("请填写有效的 QQ 号", status_code=400)
         platform_id = str(payload.get("platform_id") or "").strip()
         if not platform_id:
@@ -4850,12 +5282,38 @@ class SupercoreCheckin(Star):
             if type(payload["notify_card"]) is not bool:
                 return error_response("通知卡片开关必须是布尔值", status_code=400)
             kwargs["notify_card"] = payload["notify_card"]
+        if "supercore_reward_times" in payload:
+            raw_sc_times = payload["supercore_reward_times"]
+            if not isinstance(raw_sc_times, dict) or not raw_sc_times:
+                return error_response("请提供要修改的超核奖励时刻", status_code=400)
+            try:
+                self.store.set_supercore_reward_times(
+                    platform_id, qq, raw_sc_times
+                )
+            except SettingsError as exc:
+                return error_response(str(exc), status_code=400)
+            if not kwargs:
+                await self._scheduler.restart()
+                updated = self.store.user_settings(platform_id, qq)
+                sc_meta = self._supercore_identity_meta(platform_id, qq)
+                return json_response(
+                    {
+                        "platform_id": platform_id,
+                        "qq": qq,
+                        "supercore_reward_times": self.store.supercore_reward_times(
+                            platform_id, qq
+                        ),
+                        **sc_meta,
+                    }
+                )
         if not kwargs:
             return error_response("请提供要修改的个人提醒设置", status_code=400)
         try:
             updated = self.store.update_user_settings(platform_id, qq, **kwargs)
         except SettingsError as exc:
             return error_response(str(exc), status_code=400)
+        if "supercore_reward_times" in payload:
+            await self._scheduler.restart()
         logger.info(
             "[超核签到] 面板修改队员个人设置 source=panel platform=%s qq=%s %s reminder_windows=%s workday_dnd=%s failure_notify=%s notify_groups=%s notify_card=%s",
             platform_id,
@@ -4869,17 +5327,20 @@ class SupercoreCheckin(Star):
             else "default",
             str(bool(updated.get("notify_card"))).lower(),
         )
-        return json_response(
-            {
-                "platform_id": platform_id,
-                "qq": qq,
-                "reminder_windows": list(updated.get("reminder_windows") or []),
-                "workday_dnd": bool(updated.get("workday_dnd", False)),
-                "failure_notify": bool(updated.get("failure_notify", False)),
-                "notify_groups": updated.get("notify_groups"),
-                "notify_card": bool(updated.get("notify_card", False)),
-            }
-        )
+        resp_data: dict[str, Any] = {
+            "platform_id": platform_id,
+            "qq": qq,
+            "reminder_windows": list(updated.get("reminder_windows") or []),
+            "workday_dnd": bool(updated.get("workday_dnd", False)),
+            "failure_notify": bool(updated.get("failure_notify", False)),
+            "notify_groups": updated.get("notify_groups"),
+            "notify_card": bool(updated.get("notify_card", False)),
+        }
+        if "supercore_reward_times" in payload:
+            resp_data["supercore_reward_times"] = self.store.supercore_reward_times(
+                platform_id, qq
+            )
+        return json_response(resp_data)
 
     # ------------------------------------------------ 通知页签（#40）
 
@@ -5642,9 +6103,14 @@ class SupercoreCheckin(Star):
                 if route_info.get("platform_id") and route_info.get("group_id")
                 else None
             )
+            cred_platform = self._owner_platform(
+                owner_qq, preferred_platform=route_info.get("platform_id")
+            )
+            sc_meta = self._supercore_identity_meta(cred_platform, owner_qq)
             rows.append(
                 {
                     **row,
+                    "platform_id": cred_platform,
                     "nickname": nickname or owner_qq,
                     "avatar": avatar,
                     "initiator_qq": initiator_qq,
@@ -5666,9 +6132,26 @@ class SupercoreCheckin(Star):
                     ),
                     "workday_dnd": bool(route_info.get("workday_dnd", False)),
                     "today_claim": today_claims.get(owner_qq),
+                    "supercore_reward_times": self.store.supercore_reward_times(
+                        cred_platform, owner_qq
+                    ),
+                    **sc_meta,
                 }
             )
-        return json_response({"credentials": rows, "consent_text": CONSENT_TEXT})
+        return json_response(
+            {
+                "credentials": rows,
+                "consent_text": CONSENT_TEXT,
+                "supercore_reward_tasks": [
+                    {
+                        "id": task["id"],
+                        "label": task["label"],
+                        "default_time": task["default_time"],
+                    }
+                    for task in SUPERCORE_REWARD_TASKS
+                ],
+            }
+        )
 
     async def panel_save_credential(self):
         denied = self._panel_denied()

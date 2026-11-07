@@ -79,6 +79,75 @@ PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
 # 需要按本期小队的开放日 / 已达档位再筛一遍的任务：编号齐全也不代表能发请求。
 CONDITIONAL_PANEL_TASKS = frozenset(AUTOMATIC_REWARD_TASKS)
 
+SUPERCORE_REWARD_TASKS = (
+    {
+        "id": "daily_login_reward",
+        "label": "每日登录礼",
+        "keys": ("daily_login_reward",),
+        "default_time": "21:00",
+    },
+    {
+        "id": "daily_task",
+        "label": "每日分享礼",
+        "keys": ("share_daily_task", "claim_daily_task"),
+        "default_time": "21:00",
+    },
+    {
+        "id": "login_streak_reward",
+        "label": "累登礼",
+        "keys": ("login_streak_7", "login_streak_15", "login_streak_28"),
+        "default_time": "21:00",
+    },
+    {
+        "id": "daily_spend_reward",
+        "label": "每日消费礼",
+        "keys": ("daily_spend_reward",),
+        "default_time": "",
+    },
+    {
+        "id": "spend_streak_reward",
+        "label": "累充礼",
+        "keys": (
+            "spend_198", "spend_328", "spend_648",
+            "spend_1280", "spend_1980", "spend_3280",
+        ),
+        "default_time": "",
+    },
+)
+SUPERCORE_REWARD_TASK_IDS = tuple(task["id"] for task in SUPERCORE_REWARD_TASKS)
+SUPERCORE_REWARD_DEFAULTS = {
+    task["id"]: task["default_time"] for task in SUPERCORE_REWARD_TASKS
+}
+SUPERCORE_REWARD_LABELS = {
+    task["id"]: task["label"] for task in SUPERCORE_REWARD_TASKS
+}
+SUPERCORE_REWARD_BY_LABEL = {
+    task["label"]: task["id"] for task in SUPERCORE_REWARD_TASKS
+}
+# 兼容历史称呼
+SUPERCORE_REWARD_BY_LABEL["消费累充礼"] = "spend_streak_reward"
+SUPERCORE_REWARD_BY_LABEL["每日任务礼"] = "daily_task"
+SUPERCORE_REWARD_BY_LABEL["每日任务"] = "daily_task"
+
+SUPERCORE_EXCLUSIVE_FLOW_KEYS = frozenset(
+    key for task in SUPERCORE_REWARD_TASKS for key in task["keys"]
+)
+SUPERCORE_FLOW_LABELS = {
+    "daily_login_reward": "每日登录礼",
+    "share_daily_task": "每日分享礼",
+    "claim_daily_task": "每日分享礼",
+    "login_streak_7": "累登礼 7 天",
+    "login_streak_15": "累登礼 15 天",
+    "login_streak_28": "累登礼 28 天",
+    "daily_spend_reward": "每日消费礼",
+    "spend_198": "累充礼 198 元",
+    "spend_328": "累充礼 328 元",
+    "spend_648": "累充礼 648 元",
+    "spend_1280": "累充礼 1280 元",
+    "spend_1980": "累充礼 1980 元",
+    "spend_3280": "累充礼 3280 元",
+}
+
 CLAIM_MESSAGES = {
     "claimed": "已自动领取今日签到积分",
     "already": "今日签到积分已领取",
@@ -176,9 +245,50 @@ def claim_outcome(
             return "not_supercore"
         if "尚未满足条件" in msg or "天数不足" in msg:
             return "ineligible"
-        if flow_id == daily_flow_id and "登录游戏" in msg:
+        if "登录游戏" in msg:
             return "not_logged_in"
         if flow_id == daily_flow_id or "已领" in msg or "次数已用完" in msg:
             return "already"
         return "ineligible"
     return _BUSINESS_RESULTS.get(biz, "failed")
+
+
+def supercore_identity_from_payload(payload: object) -> str | None:
+    """从超核专属写流程响应判断超核身份：返回 'supercore' / 'non_supercore' / None。
+
+    - msg 含「仅限超核」→ 'non_supercore'；
+    - 成功（ret=0 biz_ret=0），或 40006 且 msg 含「签到天数不足」「尚未满足条件」「已领」「次数已用完」→ 'supercore'；
+    - 其他响应（如「请登录游戏后再来」、网络或凭证错误）→ None（不改变身份）。
+    """
+    if not isinstance(payload, dict):
+        return None
+    if _code(payload.get("ret")) != 0:
+        return None
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(business, dict):
+        return None
+    biz = _code(business.get("ret"))
+    err = _code(business.get("errCode"))
+    if 7001 in (biz, err) or biz is None:
+        return None
+    if biz == 0:
+        return "supercore"
+    if biz == 40006:
+        raw_msg = business.get("msg")
+        msg = raw_msg if isinstance(raw_msg, str) else ""
+        if "仅限超核" in msg:
+            return "non_supercore"
+        if (
+            "签到天数不足" in msg
+            or "天数不足" in msg
+            or "尚未满足条件" in msg
+            or "已领" in msg
+            or "次数已用完" in msg
+        ):
+            return "supercore"
+    return None

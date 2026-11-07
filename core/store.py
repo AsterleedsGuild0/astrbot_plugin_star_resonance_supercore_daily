@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import tempfile
+import re
 import threading
 import uuid
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
 from . import notify, rewards, timeutil
+from .claims import SUPERCORE_REWARD_DEFAULTS, SUPERCORE_REWARD_TASK_IDS
 
 STATE_SCHEMA_VERSION = 1
 DEFAULT_GOAL_POINTS = 100
@@ -33,11 +35,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
-    "daily_task_time": "",
-    "daily_login_reward_time": "",
-    "login_streak_reward_time": "",
-    "daily_spend_reward_time": "",
-    "spend_streak_reward_time": "",
     "activity_start": "",
     "activity_end": "",
     "activity_url": DEFAULT_ACTIVITY_URL,
@@ -63,6 +60,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # 其他通知照常。
     "muted_checkin_groups": [],
 }
+LEGACY_REWARD_TIME_KEYS = (
+    "daily_task_time",
+    "daily_login_reward_time",
+    "login_streak_reward_time",
+    "daily_spend_reward_time",
+    "spend_streak_reward_time",
+)
+SUPERCORE_STATUSES = ("supercore", "non_supercore", "unknown")
 CARD_THEMES = ("light", "dark")
 WEB_THEMES = ("auto", "light", "dark")
 
@@ -101,6 +106,20 @@ def _group_qqs(members: list[dict[str, Any]]) -> set[str]:
         and str(item.get("user_id", item.get("qq", ""))).isdecimal()
     }
 
+
+def _valid_user_id(value: str) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value.isascii()
+        and (
+            value.isdecimal()
+            or (
+                re.fullmatch(r"[A-Za-z0-9_-]{28}", value) is not None
+                and not value.isdigit()
+            )
+        )
+    )
 
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
@@ -141,6 +160,10 @@ def _empty_state(month: str) -> dict[str, Any]:
         "claims": {},
         # 个人自动领取失败提醒去重：notices[day][owner][kind] = at
         "notices": {},
+        # 超核身份补探测按天去重：probes[day][owner] = at
+        "probes": {},
+        # 个人超核专属奖励按天去重：supercore_rewards[day][owner][task_id] = {...}
+        "supercore_rewards": {},
     }
 
 
@@ -158,7 +181,6 @@ def _default_user_entry() -> dict[str, Any]:
         "notify_card": False,
     }
 
-
 def _normalize_user_windows(raw_windows: Any) -> list[str]:
     if isinstance(raw_windows, str):
         try:
@@ -173,8 +195,28 @@ def _normalize_user_windows(raw_windows: Any) -> list[str]:
     return []
 
 
+def _normalize_supercore_reward_times(raw_times: Any) -> dict[str, str] | None:
+    if not isinstance(raw_times, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for task_id in SUPERCORE_REWARD_TASK_IDS:
+        if task_id not in raw_times:
+            continue
+        val = raw_times[task_id]
+        if not isinstance(val, str):
+            continue
+        stripped = val.strip()
+        if not stripped:
+            cleaned[task_id] = ""
+            continue
+        parsed = timeutil.parse_hhmm(stripped)
+        if parsed is not None:
+            cleaned[task_id] = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    return cleaned if cleaned else None
+
+
 def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """归一化跨月保留的个人设置：users[platform_id][qq] = {failure_notify, reminder_windows, workday_dnd, ...}。"""
+    """归一化跨月保留的个人设置：users[platform_id][qq_or_uid] = {...}。"""
     normalized = _empty_users()
     if not isinstance(raw, dict) or not isinstance(raw.get("users"), dict):
         return normalized
@@ -189,12 +231,34 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
         bucket: dict[str, dict[str, Any]] = {}
         for qq, entry in platform_users.items():
             clean_qq = str(qq).strip()
-            if (
-                not clean_qq.isascii()
-                or not clean_qq.isdecimal()
-                or not isinstance(entry, dict)
-            ):
+            if not _valid_user_id(clean_qq) or not isinstance(entry, dict):
                 continue
+            raw_status = str(entry.get("supercore_status") or "unknown").strip()
+            status = raw_status if raw_status in SUPERCORE_STATUSES else "unknown"
+            raw_checked = entry.get("supercore_checked_at")
+            checked_at = (
+                str(raw_checked).strip()
+                if isinstance(raw_checked, str) and str(raw_checked).strip()
+                else None
+            )
+            raw_flow_id = entry.get("supercore_flow_id")
+            flow_id = (
+                int(raw_flow_id)
+                if type(raw_flow_id) is int and raw_flow_id > 0
+                else (
+                    int(raw_flow_id)
+                    if isinstance(raw_flow_id, str)
+                    and raw_flow_id.isdigit()
+                    and int(raw_flow_id) > 0
+                    else None
+                )
+            )
+            raw_flow_key = entry.get("supercore_flow_key")
+            flow_key = (
+                str(raw_flow_key).strip()
+                if isinstance(raw_flow_key, str) and str(raw_flow_key).strip()
+                else None
+            )
             kept: dict[str, Any] = {
                 "failure_notify": bool(entry.get("failure_notify", False)),
                 "reminder_windows": _normalize_user_windows(
@@ -204,6 +268,19 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
                 "notify_groups": notify.clean_groups(entry.get("notify_groups")),
                 "notify_card": bool(entry.get("notify_card", False)),
             }
+            if status != "unknown":
+                kept["supercore_status"] = status
+            if checked_at is not None:
+                kept["supercore_checked_at"] = checked_at
+            if flow_id is not None:
+                kept["supercore_flow_id"] = flow_id
+            if flow_key is not None:
+                kept["supercore_flow_key"] = flow_key
+            normalized_times = _normalize_supercore_reward_times(
+                entry.get("supercore_reward_times")
+            )
+            if normalized_times is not None:
+                kept["supercore_reward_times"] = normalized_times
             for extra_key, extra_val in entry.items():
                 if extra_key not in kept:
                     kept[extra_key] = copy.deepcopy(extra_val)
@@ -350,11 +427,6 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     for key, label in (
         ("monthly_summary_time", "月末总结时刻"),
         ("month_end_reset_time", "月末失效解散时刻"),
-        ("daily_task_time", "每日任务时刻"),
-        ("daily_login_reward_time", "每日登录礼时刻"),
-        ("login_streak_reward_time", "累登礼时刻"),
-        ("daily_spend_reward_time", "每日消费礼时刻"),
-        ("spend_streak_reward_time", "消费累充礼时刻"),
     ):
         value = merged.get(key) or ""
         if not isinstance(value, str):
@@ -364,6 +436,8 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
             raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
         merged[key] = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
 
+    for legacy_key in LEGACY_REWARD_TIME_KEYS:
+        merged.pop(legacy_key, None)
     # 月末重置会解散小队并清空活动地址，必须晚于总结，否则总结必然发不出去。
     summary_parsed = timeutil.parse_hhmm(merged.get("monthly_summary_time") or "")
     reset_parsed = timeutil.parse_hhmm(merged.get("month_end_reset_time") or "")
@@ -460,6 +534,22 @@ class Store:
             isinstance(item, dict) and ("mode" in item or "silent_notify" in item)
             for item in loaded_settings["bindings"]
         )
+        had_legacy_reward_keys = False
+        for legacy_key in LEGACY_REWARD_TIME_KEYS:
+            if legacy_key in loaded_settings:
+                had_legacy_reward_keys = True
+                legacy_val = loaded_settings.pop(legacy_key, None)
+                if isinstance(legacy_val, str) and legacy_val.strip():
+                    logger.warning(
+                        "[超核签到] 旧全局设置 %s=%r 已丢弃，超核专属奖励已改为按人设置",
+                        legacy_key,
+                        legacy_val,
+                    )
+                elif legacy_val not in (None, ""):
+                    logger.warning(
+                        "[超核签到] 旧全局设置 %s 已丢弃，超核专属奖励已改为按人设置",
+                        legacy_key,
+                    )
         # 旧版曾把推算结果写成 claim_times 持久化。derive 模式下它是派生值，
         # 读进来只会让推算结果覆盖用户改动，所以继续丢弃；切到 custom 后
         # 这个键才是用户真实设置，必须保留。
@@ -481,7 +571,7 @@ class Store:
             logger.warning("[超核签到] 丢弃不合规的旧提醒时刻设置")
             loaded_settings.pop("reminder_times", None)
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
-        if had_legacy_binding_keys and self.settings_path.exists():
+        if (had_legacy_binding_keys or had_legacy_reward_keys) and self.settings_path.exists():
             self._save_settings()
         self.users = _normalize_users(_read_json(self.users_path))
         self.state = _read_json(self.state_path) or _empty_state(self._month())
@@ -491,6 +581,8 @@ class Store:
         self.state.setdefault("days", {})
         self.state.setdefault("claims", {})
         self.state.setdefault("notices", {})
+        self.state.setdefault("probes", {})
+        self.state.setdefault("supercore_rewards", {})
         with self._locked():
             if "groups" in self.state:
                 self.state.pop("groups", None)
@@ -717,7 +809,7 @@ class Store:
             )
             if not isinstance(stored, dict):
                 return _default_user_entry()
-            return {
+            result: dict[str, Any] = {
                 "failure_notify": bool(stored.get("failure_notify", False)),
                 "reminder_windows": _normalize_user_windows(
                     stored.get("reminder_windows", [])
@@ -725,19 +817,37 @@ class Store:
                 "workday_dnd": bool(stored.get("workday_dnd", False)),
                 "notify_groups": notify.clean_groups(stored.get("notify_groups")),
                 "notify_card": bool(stored.get("notify_card", False)),
-                **{
-                    key: copy.deepcopy(value)
-                    for key, value in stored.items()
-                    if key
-                    not in {
-                        "failure_notify",
-                        "reminder_windows",
-                        "workday_dnd",
-                        "notify_groups",
-                        "notify_card",
-                    }
-                },
             }
+            raw_status = str(stored.get("supercore_status") or "unknown").strip()
+            status = raw_status if raw_status in SUPERCORE_STATUSES else "unknown"
+            if status != "unknown" or "supercore_status" in stored:
+                result["supercore_status"] = status
+            if stored.get("supercore_checked_at") is not None:
+                result["supercore_checked_at"] = stored.get("supercore_checked_at")
+            if stored.get("supercore_flow_id") is not None:
+                result["supercore_flow_id"] = stored.get("supercore_flow_id")
+            if stored.get("supercore_flow_key") is not None:
+                result["supercore_flow_key"] = stored.get("supercore_flow_key")
+            normalized_times = _normalize_supercore_reward_times(
+                stored.get("supercore_reward_times")
+            )
+            if normalized_times is not None:
+                result["supercore_reward_times"] = normalized_times
+            for key, value in stored.items():
+                if key not in {
+                    "failure_notify",
+                    "reminder_windows",
+                    "workday_dnd",
+                    "notify_groups",
+                    "notify_card",
+                    "supercore_status",
+                    "supercore_checked_at",
+                    "supercore_flow_id",
+                    "supercore_flow_key",
+                    "supercore_reward_times",
+                }:
+                    result[key] = copy.deepcopy(value)
+            return result
 
     def failure_notify_enabled(self, platform_id: str, qq: str) -> bool:
         return bool(self.user_settings(platform_id, qq).get("failure_notify", False))
@@ -765,12 +875,17 @@ class Store:
         workday_dnd: bool | None = None,
         notify_groups: Any = _UNSET,
         notify_card: bool | None = None,
+        supercore_status: str | None = None,
+        supercore_checked_at: str | None = _UNSET,  # type: ignore[assignment]
+        supercore_flow_id: int | None = _UNSET,  # type: ignore[assignment]
+        supercore_flow_key: str | None = _UNSET,  # type: ignore[assignment]
+        supercore_reward_times: Any = _UNSET,
     ) -> dict[str, Any]:
-        """校验并原子写入指定平台与 QQ 的个人设置（跨月保留）。"""
+        """校验并原子写入指定平台与所有者（QQ 或微信 uid）的个人设置（跨月保留）。"""
         if not isinstance(platform_id, str) or not platform_id.strip():
             raise SettingsError("platform_id 必须是非空字符串")
         clean_qq = str(qq or "").strip()
-        if not clean_qq.isascii() or not clean_qq.isdecimal():
+        if not _valid_user_id(clean_qq):
             raise SettingsError("QQ 号必须是数字字符串")
         if failure_notify is not None and type(failure_notify) is not bool:
             raise SettingsError("失败提醒开关必须是布尔值")
@@ -778,6 +893,8 @@ class Store:
             raise SettingsError("工作日免打扰开关必须是布尔值")
         if notify_card is not None and type(notify_card) is not bool:
             raise SettingsError("通知卡片开关必须是布尔值")
+        if supercore_status is not None and supercore_status not in SUPERCORE_STATUSES:
+            raise SettingsError("超核身份状态无效")
         parsed_windows: list[str] | None = None
         if reminder_windows is not None:
             try:
@@ -790,6 +907,32 @@ class Store:
                 parsed_groups = notify.parse_groups(notify_groups)
             except notify.NotifyError as exc:
                 raise SettingsError(str(exc)) from exc
+        parsed_reward_times: dict[str, str] | None = None
+        if supercore_reward_times is not _UNSET:
+            if supercore_reward_times is None:
+                parsed_reward_times = None
+            elif not isinstance(supercore_reward_times, dict):
+                raise SettingsError("奖励时刻必须是对象")
+            else:
+                parsed_reward_times = {}
+                for task_id, val in supercore_reward_times.items():
+                    if task_id not in SUPERCORE_REWARD_TASK_IDS:
+                        raise SettingsError(f"未知的超核奖励类型：{task_id}")
+                    if val is None or val == "":
+                        parsed_reward_times[task_id] = ""
+                        continue
+                    if not isinstance(val, str):
+                        raise SettingsError("奖励时刻格式应为 HH:MM，或填「关」关闭")
+                    text = val.strip()
+                    if text in {"", "关", "关闭", "清除", "清空", "off"}:
+                        parsed_reward_times[task_id] = ""
+                        continue
+                    hhmm = timeutil.parse_hhmm(text)
+                    if hhmm is None:
+                        raise SettingsError("奖励时刻格式应为 HH:MM（如 21:00），或填「关」关闭")
+                    if hhmm <= (0, 10):
+                        raise SettingsError("奖励时刻必须晚于 00:10")
+                    parsed_reward_times[task_id] = f"{hhmm[0]:02d}:{hhmm[1]:02d}"
         clean_platform = platform_id.strip()
         with self._lock:
             updated = copy.deepcopy(self.users)
@@ -813,11 +956,34 @@ class Store:
                 entry["notify_groups"] = parsed_groups
             if notify_card is not None:
                 entry["notify_card"] = notify_card
+            if supercore_status is not None:
+                entry["supercore_status"] = supercore_status
+            if supercore_checked_at is not _UNSET:
+                entry["supercore_checked_at"] = supercore_checked_at
+            if supercore_flow_id is not _UNSET:
+                entry["supercore_flow_id"] = (
+                    int(supercore_flow_id) if supercore_flow_id else None
+                )
+            if supercore_flow_key is not _UNSET:
+                entry["supercore_flow_key"] = (
+                    str(supercore_flow_key) if supercore_flow_key else None
+                )
+            if supercore_reward_times is not _UNSET:
+                if parsed_reward_times is None:
+                    entry["supercore_reward_times"] = None
+                else:
+                    current_times = dict(
+                        _normalize_supercore_reward_times(
+                            entry.get("supercore_reward_times")
+                        )
+                        or {}
+                    )
+                    current_times.update(parsed_reward_times)
+                    entry["supercore_reward_times"] = current_times
             bucket[clean_qq] = entry
             _write_json(self.users_path, updated)
             self.users = updated
             return copy.deepcopy(entry)
-
     def set_failure_notify(
         self, platform_id: str, qq: str, enabled: bool
     ) -> dict[str, Any]:
@@ -854,6 +1020,127 @@ class Store:
         prefs = self.user_settings(platform_id, qq)
         return timeutil.can_mention_member(
             now_dt or self._clock(), prefs, holidays_dir=holidays_dir
+        )
+
+    def supercore_identity(self, platform_id: str, owner_qq: str) -> dict[str, Any]:
+        """返回指定平台与所有者的超核身份记录（status / checked_at / flow_id / flow_key）。"""
+        prefs = self.user_settings(platform_id, owner_qq)
+        status = prefs.get("supercore_status") or "unknown"
+        if status not in SUPERCORE_STATUSES:
+            status = "unknown"
+        return {
+            "status": status,
+            "checked_at": prefs.get("supercore_checked_at"),
+            "flow_id": prefs.get("supercore_flow_id"),
+            "flow_key": prefs.get("supercore_flow_key"),
+        }
+
+    def record_supercore_identity(
+        self,
+        platform_id: str,
+        owner_qq: str,
+        status: str,
+        *,
+        flow_id: int | None = None,
+        flow_key: str | None = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """记录超核或非超核身份判定结果（跨月保留）。"""
+        if status not in ("supercore", "non_supercore"):
+            raise SettingsError("超核身份状态只能更新为 supercore 或 non_supercore")
+        stamp = (at or self._clock()).astimezone(timeutil.TZ).isoformat(
+            timespec="seconds"
+        )
+        return self.update_user_settings(
+            platform_id,
+            owner_qq,
+            supercore_status=status,
+            supercore_checked_at=stamp,
+            supercore_flow_id=flow_id,
+            supercore_flow_key=flow_key,
+        )
+
+    def supercore_reward_times(
+        self, platform_id: str, owner_qq: str
+    ) -> dict[str, str]:
+        """返回个人展示与编辑用的五类奖励时刻（显式设置优先，未设置的项对超核或未知回显默认时刻，非超核无显式设置时为空）。"""
+        prefs = self.user_settings(platform_id, owner_qq)
+        status = prefs.get("supercore_status") or "unknown"
+        stored = prefs.get("supercore_reward_times") or {}
+        result: dict[str, str] = {}
+        for task_id in SUPERCORE_REWARD_TASK_IDS:
+            if task_id in stored:
+                result[task_id] = str(stored[task_id] or "")
+            elif status == "supercore":
+                result[task_id] = SUPERCORE_REWARD_DEFAULTS.get(task_id, "")
+            else:
+                result[task_id] = ""
+        return result
+
+    def effective_supercore_reward_times(
+        self, platform_id: str, owner_qq: str
+    ) -> dict[str, str]:
+        """返回当前实际调度的五类超核专属奖励时刻：
+
+        - 身份为 non_supercore：全部暂停，不执行任何超核专属任务（原设置保留在 users.json）；
+        - 身份为 supercore：显式设置优先，未显式设置的项采用默认值（登录礼/分享礼/累登礼 21:00，消费礼/累充礼关闭）；
+        - 身份为 unknown：只执行本人显式设置的时刻，默认值不生效。
+        """
+        prefs = self.user_settings(platform_id, owner_qq)
+        status = prefs.get("supercore_status") or "unknown"
+        if status == "non_supercore":
+            return {task_id: "" for task_id in SUPERCORE_REWARD_TASK_IDS}
+        stored = prefs.get("supercore_reward_times") or {}
+        result: dict[str, str] = {}
+        for task_id in SUPERCORE_REWARD_TASK_IDS:
+            if task_id in stored:
+                result[task_id] = str(stored[task_id] or "")
+            elif status == "supercore":
+                result[task_id] = SUPERCORE_REWARD_DEFAULTS.get(task_id, "")
+            else:
+                result[task_id] = ""
+        return result
+
+    def set_supercore_reward_times(
+        self,
+        platform_id: str,
+        owner_qq: str,
+        updates: dict[str, str],
+        *,
+        allow_reprobe_non_supercore: bool = False,
+    ) -> dict[str, Any]:
+        """校验并更新个人超核奖励时刻。非超核玩家拒绝开启任何时刻（关闭允许）。"""
+        if not isinstance(updates, dict) or not updates:
+            raise SettingsError("请提供要修改的超核奖励时刻")
+        prefs = self.user_settings(platform_id, owner_qq)
+        status = prefs.get("supercore_status") or "unknown"
+        normalized_updates: dict[str, str] = {}
+        enabling_any = False
+        for task_id, raw_val in updates.items():
+            if task_id not in SUPERCORE_REWARD_TASK_IDS:
+                raise SettingsError(f"未知的超核奖励类型：{task_id}")
+            if raw_val is None or raw_val == "":
+                normalized_updates[task_id] = ""
+                continue
+            if not isinstance(raw_val, str):
+                raise SettingsError("奖励时刻格式应为 HH:MM（如 21:00），或填「关」关闭")
+            text = raw_val.strip()
+            if text in {"", "关", "关闭", "清除", "清空", "off"}:
+                normalized_updates[task_id] = ""
+                continue
+            hhmm = timeutil.parse_hhmm(text)
+            if hhmm is None:
+                raise SettingsError("奖励时刻格式应为 HH:MM（如 21:00），或填「关」关闭")
+            if hhmm <= (0, 10):
+                raise SettingsError("奖励时刻必须晚于 00:10")
+            normalized_updates[task_id] = f"{hhmm[0]:02d}:{hhmm[1]:02d}"
+            enabling_any = True
+        if status == "non_supercore" and enabling_any and not allow_reprobe_non_supercore:
+            raise SettingsError("你的账号不是超核玩家，超核专属奖励无法领取")
+        return self.update_user_settings(
+            platform_id,
+            owner_qq,
+            supercore_reward_times=normalized_updates,
         )
     # ---- 小队 ----
 
@@ -1105,7 +1392,7 @@ class Store:
                 if member_id not in baseline:
                     continue
                 delta = value - int(baseline[member_id])
-                if member_id in dropped or delta not in {0, 1, 3}:
+                if member_id in dropped or delta not in {0, 1, 2, 3}:
                     self._log_delta_anomaly(
                         team_id,
                         day,
@@ -1718,6 +2005,62 @@ class Store:
             )
             kinds[str(kind)] = self._clock().isoformat(timespec="seconds")
             self._save_state()
+
+    def probe_attempted(self, owner_qq: str, day: str | None = None) -> bool:
+        """当天是否已对该所有者执行过超核身份补探测（每天最多一次）。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            return str(owner_qq) in self.state.setdefault("probes", {}).get(day, {})
+
+    def mark_probe_attempted(self, owner_qq: str, day: str | None = None) -> None:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            bucket = self.state.setdefault("probes", {}).setdefault(day, {})
+            bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
+            self._save_state()
+
+    def begin_supercore_reward(
+        self, owner_qq: str, task_id: str, day: str | None = None
+    ) -> bool:
+        """同一所有者、同一类超核专属奖励每天最多执行一次。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            tasks = (
+                self.state.setdefault("supercore_rewards", {})
+                .setdefault(day, {})
+                .setdefault(str(owner_qq), {})
+            )
+            if str(task_id) in tasks:
+                return False
+            tasks[str(task_id)] = {
+                "status": "pending",
+                "at": self._clock().isoformat(timespec="seconds"),
+            }
+            self._save_state()
+            return True
+
+    def finish_supercore_reward(
+        self, owner_qq: str, task_id: str, status: str, day: str | None = None
+    ) -> None:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            tasks = (
+                self.state.setdefault("supercore_rewards", {})
+                .setdefault(day, {})
+                .setdefault(str(owner_qq), {})
+            )
+            tasks[str(task_id)] = {
+                "status": status,
+                "at": self._clock().isoformat(timespec="seconds"),
+            }
+            self._save_state()
+
+    def supercore_rewards_today(self, day: str | None = None) -> dict[str, dict[str, dict]]:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            return copy.deepcopy(
+                self.state.setdefault("supercore_rewards", {}).get(day, {})
+            )
 
     def mark_all_done_sent(self, team_id: str) -> None:
         with self._locked():

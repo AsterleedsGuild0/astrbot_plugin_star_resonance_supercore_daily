@@ -156,41 +156,6 @@
                 </div>
                 <small class="field-note">默认 12:00、18:00；留空则不巡检。</small>
               </fieldset>
-
-              <fieldset class="schedule-card">
-                <legend><span class="schedule-index">05</span>每日任务分享领取</legend>
-                <p class="section-note">依次调用分享与领取接口，结果以接口返回的 msg 为准。</p>
-                <span class="supercore-only">仅限超核玩家</span>
-                <label class="field"><span>执行时间</span><input type="time" id="daily-task-time" step="60" /></label>
-              </fieldset>
-
-              <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">06</span>每日登录礼</legend>
-                <p class="section-note">自动领取每日登录礼，结果以接口返回的 msg 为准。</p>
-                <span class="supercore-only">仅限超核玩家</span>
-                <label class="field"><span>执行时间</span><input type="time" id="daily-login-reward-time" step="60" /></label>
-              </fieldset>
-
-              <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">07</span>累登礼</legend>
-                <p class="section-note">一次检查 7 天、15 天、28 天累登礼，结果以接口返回的 msg 为准。</p>
-                <span class="supercore-only">仅限超核玩家</span>
-                <label class="field"><span>执行时间</span><input type="time" id="login-streak-reward-time" step="60" /></label>
-              </fieldset>
-
-              <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">08</span>每日消费礼</legend>
-                <p class="section-note">自动领取每日消费礼，结果以接口返回的 msg 为准。</p>
-                <span class="supercore-only">仅限超核玩家</span>
-                <label class="field"><span>执行时间</span><input type="time" id="daily-spend-reward-time" step="60" /></label>
-              </fieldset>
-
-              <fieldset class="schedule-card schedule-card-optional">
-                <legend><span class="schedule-index">09</span>消费累充礼</legend>
-                <p class="section-note">一次检查 198、328、648、1280、1980、3280 元档，结果以接口返回的 msg 为准。</p>
-                <span class="supercore-only">仅限超核玩家</span>
-                <label class="field"><span>执行时间</span><input type="time" id="spend-streak-reward-time" step="60" /></label>
-              </fieldset>
             </div>
             <div class="form-foot">
               <span class="form-error" id="schedule-error" role="alert"></span>
@@ -258,7 +223,7 @@
           <div class="credentials-head">
             <div>
               <h2 class="section-title">队员凭证</h2>
-              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到、消费签到、成行礼和已达成档位。独立成员与小队成员使用相同资格规则；独立成员的超核专属奖励只在面板手动勾选执行。所有者为扫码账号，同时显示关联群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
+              <p class="section-note">凭证和本人角色用于小队查询，以及自动或面板代领每日签到、消费签到、成行礼和已达成档位；拿到凭证后会立即用累登礼 7 天档检测一次是否为超核玩家。确认是超核玩家后，每天 21:00 默认自动领取每日登录礼、每日分享礼和累登礼（每日消费礼、累充礼默认关闭，可用「超核 奖励时刻」或在此按人修改或关闭）。所有者为扫码账号，同时显示关联群成员；每个账号只保留一份，重新录入会替换原凭证。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

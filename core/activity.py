@@ -16,7 +16,9 @@ from .claims import (
     CONDITIONAL_PANEL_TASKS,
     PANEL_TASKS,
     PANEL_TASK_IDS,
+    SUPERCORE_EXCLUSIVE_FLOW_KEYS,
     claim_outcome,
+    supercore_identity_from_payload,
 )
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, activity_scope,
@@ -562,12 +564,88 @@ class ActivityService:
         except CredentialError:
             return False
 
+    def _owner_platforms(
+        self, record: dict, team_id: str | None = None
+    ) -> list[str]:
+        """查找该凭证所有者所属的平台实例列表，用于写入 users.json。"""
+        owner = str(record.get("owner_qq") or "").strip()
+        initiator = str(record.get("initiator_qq") or owner).strip()
+        platforms: set[str] = set()
+        if team_id is not None:
+            team = self.store.get_team(team_id)
+            if team and team.get("platform_id"):
+                platforms.add(str(team["platform_id"]))
+        origin_plat = record.get("origin_platform_id")
+        if isinstance(origin_plat, str) and origin_plat.strip():
+            platforms.add(origin_plat.strip())
+        for team in self.store.teams():
+            if team.get("server_team_id") is not None and str(
+                team.get("server_team_id")
+            ) == str(record.get("team_id")):
+                platforms.add(str(team["platform_id"]))
+                continue
+            for mate in (team.get("activity_members") or {}).values():
+                if mate.get("uid") == owner or mate.get("reminder_qq") in {
+                    owner,
+                    initiator,
+                }:
+                    platforms.add(str(team["platform_id"]))
+                    break
+        for binding in self.store.settings_snapshot().get("bindings") or []:
+            if binding.get("platform_id"):
+                platforms.add(str(binding["platform_id"]))
+        for plat in (self.store.users.get("users") or {}):
+            if isinstance(plat, str) and plat.strip():
+                platforms.add(plat.strip())
+        if not platforms:
+            platforms.add("aiocqhttp")
+        return sorted(platforms)
+
+    def _record_supercore_identity_from_payload(
+        self,
+        record: dict,
+        flow_id: int,
+        payload: object,
+        *,
+        scope: dict,
+        team_id: str | None = None,
+    ) -> str | None:
+        allowed = scope.get("allowed") or {}
+        flow_key = next(
+            (
+                key
+                for key, fid in allowed.items()
+                if int(fid) == int(flow_id) and key in SUPERCORE_EXCLUSIVE_FLOW_KEYS
+            ),
+            None,
+        )
+        if flow_key is None:
+            return None
+        verdict = supercore_identity_from_payload(payload)
+        if verdict is None:
+            return None
+        owner = str(record.get("owner_qq") or "").strip()
+        if not owner:
+            return None
+        now_dt = self.clock().astimezone(timeutil.TZ)
+        for plat in self._owner_platforms(record, team_id):
+            self.store.record_supercore_identity(
+                plat,
+                owner,
+                verdict,
+                flow_id=int(flow_id),
+                flow_key=flow_key,
+                at=now_dt,
+            )
+        return verdict
+
     async def _write_outcome(
         self,
         record: dict,
         flow_id: int,
         *,
         daily_flow_id: int | None = None,
+        team_id: str | None = None,
     ) -> str:
         scope = self.scope()
         payload = await request_activity(
@@ -596,7 +674,11 @@ class ActivityService:
                 status = claim_outcome(
                     payload, flow_id=flow_id, daily_flow_id=daily_flow_id
                 )
+        self._record_supercore_identity_from_payload(
+            record, flow_id, payload, scope=scope, team_id=team_id
+        )
         return status
+
     async def _claim_role(
         self, record: dict, role: dict, team_id: str | None = None
     ) -> dict:
@@ -749,6 +831,7 @@ class ActivityService:
                             record,
                             flow_id,
                             daily_flow_id=self.scope()["allowed"].get("daily_checkin"),
+                            team_id=team_id,
                         )
                         if status == "invalid_credential":
                             raise ActivityError("invalid_credential")
@@ -777,6 +860,74 @@ class ActivityService:
                     results.append(result)
             return results
 
+
+    async def probe_supercore_identity(
+        self, owner_qq: str, *, platform_id: str | None = None
+    ) -> str:
+        """用本人凭证请求一次累登礼 7 天档（login_streak_7，本期 521976）探测超核身份。
+
+        返回判定后的身份状态：'supercore' / 'non_supercore' / 'unknown'。
+        探测结果写 INFO 日志：所有者、流程、判定结果，不写响应原文。
+        """
+        record = self.credentials.usable(owner_qq)
+        if record is None or not record.get("verified") or record.get("team_id") is None:
+            return "unknown"
+        actual_owner = str(record["owner_qq"])
+        try:
+            scope = self.scope()
+        except ActivityError:
+            return "unknown"
+        flow_id = scope["allowed"].get("login_streak_7")
+        if not flow_id:
+            return "unknown"
+        flow_id = int(flow_id)
+        verdict = "unknown"
+        async with self._lock(f"owner:{actual_owner}"):
+            try:
+                record = self.credentials.usable(actual_owner)
+                if record is None:
+                    return "unknown"
+                role = record.get("role") or {}
+                if not role:
+                    business = await self._query(record, "team_info", None)
+                    identity = _team_snapshot(business, record)["identity"]
+                    if identity is None:
+                        raise ActivityError("missing_role")
+                    role = identity["role"]
+                    self.credentials.update_identity(
+                        actual_owner, expected_headers=record["headers"], **identity
+                    )
+                    record = self.credentials.usable(actual_owner) or record
+                corrected_role = await self._claim_role(record, role, None)
+                if corrected_role != role:
+                    self.credentials.update_identity(
+                        actual_owner,
+                        expected_headers=record["headers"],
+                        role=corrected_role,
+                    )
+                fresh = self.credentials.usable(actual_owner)
+                if fresh is None:
+                    return "unknown"
+                record = fresh
+                await self._write_outcome(record, flow_id)
+                self._used(record)
+            except (CredentialError, ActivityError):
+                pass
+        platforms = self._owner_platforms(record)
+        if platform_id and platform_id.strip():
+            platforms = [platform_id.strip()]
+        for plat in platforms:
+            status = self.store.supercore_identity(plat, actual_owner)["status"]
+            if status in ("supercore", "non_supercore"):
+                verdict = status
+                break
+        logger.info(
+            "[超核签到] 超核身份探测 owner=%s flow=%s result=%s",
+            actual_owner,
+            flow_id,
+            verdict,
+        )
+        return verdict
     async def _snapshot(self, record: dict, team_id: str | None = None) -> dict:
         # The two calls share one chosen owner; errors never retry another owner.
         business = await self._query(record, "team_info", team_id)
@@ -1069,7 +1220,7 @@ class ActivityService:
                         and member.get("points") is not None
                     ):
                         delta = int(member["points"]) - int(baseline[member_id])
-                        if delta in {0, 1, 3}:
+                        if delta in {0, 1, 2, 3}:
                             inferred_checkins[member_id] = (
                                 "done" if delta in {1, 3} else "pending"
                             )
