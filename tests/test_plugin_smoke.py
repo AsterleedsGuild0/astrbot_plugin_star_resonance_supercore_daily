@@ -615,7 +615,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert kind == "json"
     assert set(data) == {
         "version", "now", "activity", "schedule", "settings", "bindings", "teams",
-        "silent_claims", "claim_tasks",
+        "silent_claims", "fallback_claims", "claim_tasks",
     }
     # 静默群当天还没有领取记录时返回空映射，前端据此显示“今日未尝试”。
     assert data["silent_claims"] == {}
@@ -639,7 +639,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert f"version: {data['version']}" in metadata.splitlines()
     assert set(data["activity"]) == {"start", "end", "active", "days_left"}
     assert set(data["schedule"]) == {
-        "reminder_times", "next_reminder", "claim_times", "next_claim"
+        "reminder_times", "next_reminder", "claim_times", "next_claim", "next_fallback_claim"
     }
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
@@ -756,10 +756,10 @@ def test_panel_save_settings_is_single_field_realtime(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     before = plugin.store.settings_snapshot()
     assert panel_call(module, plugin, "panel_save_settings", body={
-        "month_end_reset_time": "22:30",
+        "month_end_reset_time": "23:45",
     })[0] == "json"
     saved = plugin.store.settings_snapshot()
-    assert saved["month_end_reset_time"] == "22:30"
+    assert saved["month_end_reset_time"] == "23:45"
     for key in ("reminder_times", "claim_before_minutes", "activity_url", "private_login_enabled"):
         assert saved[key] == before[key]
 
@@ -1275,8 +1275,8 @@ def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path
     settings = plugin.store.settings_snapshot()
     assert settings["month_end_reset_time"] == "23:59"
 
-    # 可改为其他时刻，并影响调度计算
-    plugin.store.update_settings({"month_end_reset_time": "20:30"})
+    # 关闭兜底后可提前解散时刻，并影响调度计算。
+    plugin.store.update_settings({"fallback_claim_time": "", "month_end_reset_time": "20:30"})
     assert plugin.store.settings_snapshot()["month_end_reset_time"] == "20:30"
     fire = plugin._next_month_end_reset(
         datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
