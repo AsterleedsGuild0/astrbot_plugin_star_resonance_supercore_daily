@@ -59,6 +59,8 @@ const ICONS = {
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>',
   alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>',
   crown: '<svg class="captain-crown" viewBox="0 0 28 22" aria-hidden="true"><path d="M3 6 9 10 14 2 19 10 25 6 22 19H6Z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg>',
 };
 
 function esc(value) {
@@ -1238,7 +1240,6 @@ const credentials = {
   loading: false,
   saving: false,
   deleting: false,
-  confirming: null,
   savingRewards: new Set(),
   rewardErrors: new Map(),
 };
@@ -1319,12 +1320,23 @@ function supercoreStatusBadge(row) {
   const status = row.supercore_status || "unknown";
   if (status === "supercore") {
     const tip = row.supercore_tooltip || "超核玩家";
-    return `<span class="status status-supercore" title="${esc(tip)}">超核玩家</span>`;
+    return `<span class="credential-supercore-badge is-supercore" title="${esc(tip)}">${ICONS.shield}<span>超核</span></span>`;
   }
-  if (status === "non_supercore") {
-    return '<span class="status status-muted">非超核</span>';
-  }
-  return '<span class="status status-warn">待检测</span>';
+  return `<span class="credential-identity-note">${status === "non_supercore" ? "非超核" : "身份待检测"}</span>`;
+}
+
+function credentialStatus(kind, text, title = text) {
+  const icon = kind === "ok" ? ICONS.check : kind === "bad" ? ICONS.close : kind === "warn" ? ICONS.alert : ICONS.dot;
+  return `<span class="credential-status is-${kind}" title="${esc(title)}"><span class="credential-status-icon">${icon}</span><span>${esc(text)}</span></span>`;
+}
+
+function credentialClaimStatus(row) {
+  const entry = claimEntryFor(row);
+  const status = entry?.status;
+  const kind = ["claimed", "already"].includes(status) ? "ok"
+    : ["failed", "invalid_credential", "no_credential"].includes(status) ? "bad"
+      : status && status !== "pending" ? "warn" : "muted";
+  return credentialStatus(kind, claimStatusText(row), `今日签到领取：${claimStatusText(row)}`);
 }
 
 function credentialRewardTimesCell(row) {
@@ -1342,26 +1354,82 @@ function credentialRewardTimesCell(row) {
     const rawVal = times[task.id] !== undefined
       ? String(times[task.id] || "")
       : (status === "supercore" ? String(task.default_time || "") : "");
-    const disabled = busy || isNonSupercore;
-    return `<label class="credential-reward-field">
-      <span class="credential-reward-label">${esc(task.label)}</span>
-      <input type="time" step="60" class="credential-reward-input"
-        data-reward-task="${esc(task.id)}" data-owner="${esc(owner)}" data-platform="${esc(platform)}"
+    const disabled = busy || isNonSupercore || credentials.loading || !credentials.consent;
+    const id = `reward-${encodeURIComponent(owner)}-${task.id}`;
+    return `<div class="credential-reward-field${rawVal ? " is-enabled" : ""}">
+      <label class="credential-reward-label" for="${esc(id)}">${esc(task.label)}</label>
+      <input id="${esc(id)}" type="time" step="60" class="credential-reward-input" tabindex="-1"
+        data-reward-task="${esc(task.id)}" data-reward-label="${esc(task.label)}" data-owner="${esc(owner)}" data-platform="${esc(platform)}"
+        data-empty-label="已关闭" data-clear-label="关闭自动领取" data-done-label="应用时刻" data-floating="true"
         value="${esc(rawVal)}" ${disabled ? "disabled" : ""} />
-    </label>`;
+    </div>`;
   }).join("");
-  const note = isNonSupercore
-    ? '<small class="credential-reward-note is-paused">非超核玩家，超核专属奖励已暂停</small>'
-    : status === "unknown"
-      ? '<small class="credential-reward-note">身份待检测；可预设时刻，首次执行自动判定（留空为关闭）</small>'
-      : '<small class="credential-reward-note">留空为关闭；修改后点「保存时刻」立即生效</small>';
-  return `<div class="credential-rewards" data-reward-owner="${esc(owner)}">
-    <div class="credential-rewards-head">${supercoreStatusBadge(row)}
-      ${isNonSupercore ? "" : `<button class="btn btn-quiet btn-small" type="button" data-credential-action="save-rewards" data-owner="${esc(owner)}" data-platform="${esc(platform)}" ${busy ? "disabled" : ""}>${busy ? "保存中…" : "保存时刻"}</button>`}
-    </div>
+  const note = busy ? "正在应用更改…" : isNonSupercore ? "非超核，自动领取已暂停"
+    : status === "unknown" ? "可预设时刻，首次执行自动检测身份" : "北京时间 · 修改即生效，清除即关闭";
+  return `<div class="credential-rewards" data-reward-owner="${esc(owner)}" aria-busy="${busy}">
     <div class="credential-rewards-grid">${items}</div>
-    ${err ? `<span class="form-error credential-reward-error" role="alert">${esc(err)}</span>` : note}
+    <small class="credential-reward-note${isNonSupercore ? " is-paused" : ""}" role="status">${esc(note)}</small>
+    ${err ? `<span class="form-error credential-reward-error" role="alert">${esc(err)}</span>` : ""}
   </div>`;
+}
+
+function enhanceCredentialRewardPickers(container) {
+  container.querySelectorAll?.("input[data-reward-task]").forEach((input) => {
+    createTimePicker(input, `${input.dataset.rewardLabel}领取时刻`);
+  });
+}
+
+function syncCredentialRewards(owner, focusId = "") {
+  const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
+  const cell = $("credentials-list").querySelector(`[data-owner-row="${cssAttr(owner)}"] .credential-rewards-cell`);
+  if (!row || !cell) return;
+  const restoreFocus = focusId && (cell.contains(document.activeElement) || document.activeElement === document.body);
+  cell.innerHTML = credentialRewardTimesCell(row);
+  enhanceCredentialRewardPickers(cell);
+  if (restoreFocus) $(focusId)?.parentNode.querySelector(".picker-trigger")?.focus();
+}
+
+async function saveCredentialReward(input) {
+  const { owner, platform, rewardTask } = input.dataset;
+  if (!owner || !platform || input.disabled || credentials.savingRewards.has(owner)
+    || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
+  const value = String(input.value || "").trim();
+  const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
+  if (!row) return;
+  if (value && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value) || value <= "00:10")) {
+    credentials.rewardErrors.set(owner, "领取时刻必须晚于 00:10，请重新选择。");
+    syncCredentialRewards(owner, input.id);
+    return;
+  }
+  credentials.savingRewards.add(owner);
+  credentials.rewardErrors.delete(owner);
+  const container = input.closest(".credential-rewards");
+  container?.setAttribute("aria-busy", "true");
+  container?.querySelectorAll("input, .picker-trigger").forEach((control) => { control.disabled = true; });
+  const note = container?.querySelector(".credential-reward-note");
+  if (note) note.textContent = "正在应用更改…";
+  try {
+    const res = await bridge.apiPost("panel/user-settings", {
+      platform_id: platform,
+      qq: owner,
+      supercore_reward_times: { [rewardTask]: value },
+    });
+    if (!res?.supercore_reward_times || res.supercore_reward_times[rewardTask] !== value) {
+      throw new Error("未确认保存结果，请刷新列表核实。");
+    }
+    row.supercore_reward_times = res.supercore_reward_times;
+    for (const key of ["supercore_status", "supercore_tooltip"]) {
+      if (res[key] !== undefined) row[key] = res[key];
+    }
+    showToast(value ? "奖励时刻已生效" : "已关闭此项自动领取");
+  } catch (error) {
+    const message = error?.message || "未确认保存结果，请刷新列表核实。";
+    credentials.rewardErrors.set(owner, message);
+    showToast(message, "bad");
+  } finally {
+    credentials.savingRewards.delete(owner);
+    syncCredentialRewards(owner, input.id);
+  }
 }
 
 function renderCredentials() {
@@ -1388,40 +1456,36 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">所有者 QQ（扫码账号）</th><th scope="col">关联群成员（发起人）</th><th scope="col">领取方式</th><th scope="col">今日领取</th><th scope="col">超核身份与专属奖励时刻</th><th scope="col">核对结果</th><th scope="col">最近成功使用（北京时间）</th><th scope="col">失效状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">扫码账号</th><th scope="col">关联群成员</th><th scope="col" title="今日每日签到积分的领取结果，不代表所有专属奖励">今日领取</th><th scope="col">核对结果</th><th scope="col">超核专属奖励</th><th scope="col">最近成功使用<span class="cell-sub">北京时间</span></th><th scope="col">凭证有效</th><th scope="col" class="credential-action-head">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq || "");
           const initiator = String(row.initiator_qq || owner);
           const ownerName = String(row.nickname || "").trim() || owner;
-          const ownerAvatar = String(row.avatar || "").trim() || qqAvatar(owner);
+          const accountType = row.account_type === "wx" ? "wx" : row.account_type === "qc" ? "qc" : /^\d+$/.test(owner) ? "qc" : "unknown";
+          const accountLabel = accountType === "wx" ? "微信 · UID" : accountType === "qc" ? "QQ" : "账号 UID";
+          const ownerAvatar = String(row.avatar || "").trim() || (accountType === "qc" ? qqAvatar(owner) : "");
           const initiatorName = String(row.initiator_label || "").trim() || initiator;
           const initiatorAvatar = String(row.initiator_avatar || "").trim() || qqAvatar(initiator);
-          const sc = supercoreAvatarMeta(row);
-          const confirming = credentials.confirming === owner;
+          const used = credentialTime(row.last_used_at).split(" ");
           return `<tr data-owner-row="${esc(owner)}" data-claim-mode="${esc(row.claim_mode || "")}" data-supercore-status="${esc(row.supercore_status || "unknown")}">
-            <th scope="row" class="credential-owner"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName, sc.cls, sc.title)}<span><span class="cell-title">${esc(ownerName)}</span><span class="cell-sub num">${esc(owner)}</span></span></span></th>
-            <td class="credential-initiator"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName, sc.cls, sc.title)}<span><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">${esc(initiator)}</span></span></span></td>
-            <td class="credential-mode">${claimModeCell(row)}</td>
-            <td><span class="${claimStatusClass(row)}">${esc(claimStatusText(row))}</span></td>
-            <td class="credential-rewards-cell">${credentialRewardTimesCell(row)}</td>
-            <td>${row.verified === true ? "已核对" : "未核对"}</td>
-            <td class="num">${esc(credentialTime(row.last_used_at))}</td>
-            <td><span class="${row.invalid === true ? "status status-bad" : ""}">${row.invalid === true ? "已失效" : "未标记失效"}</span></td>
-            <td class="cell-action">${confirming
-              ? `<div class="confirm"><span class="confirm-text">删除此行凭证？不可恢复；不会撤销 QQ 授权。</span>
-                <button class="btn btn-danger" type="button" data-credential-action="confirm" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>${credentials.deleting ? "删除中…" : "确认删除"}</button>
-                <button class="btn btn-quiet" type="button" data-credential-action="cancel" data-owner="${esc(owner)}" ${credentials.deleting ? "disabled" : ""}>取消</button></div>`
-              : `<button class="btn btn-danger-quiet" type="button" data-credential-action="delete" data-owner="${esc(owner)}" ${credentials.saving || credentials.deleting || credentials.loading || !credentials.consent ? "disabled" : ""}>删除</button>`}</td>
+            <th scope="row" class="credential-owner" data-label="扫码账号"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span class="credential-identity-text"><span class="credential-name-line"><span class="cell-title">${esc(ownerName)}</span>${supercoreStatusBadge(row)}</span><span class="cell-sub credential-account-id"><span class="credential-account-type">${esc(accountLabel)}</span><span class="num">${esc(owner)}</span></span></span></span></th>
+            <td class="credential-initiator" data-label="关联群成员"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span class="credential-identity-text"><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">QQ ${esc(initiator)}</span></span></span><div class="credential-route">${claimModeCell(row)}</div></td>
+            <td class="credential-today" data-label="今日领取">${credentialClaimStatus(row)}</td>
+            <td class="credential-verified" data-label="核对结果">${credentialStatus(row.verified === true ? "ok" : "warn", row.verified === true ? "已核对" : "未核对")}</td>
+            <td class="credential-rewards-cell" data-label="超核专属奖励">${credentialRewardTimesCell(row)}</td>
+            <td class="credential-last-used" data-label="最近成功使用"><span class="num">${esc(used[0])}</span>${used[1] ? `<span class="cell-sub num">${esc(used[1])}</span>` : ""}</td>
+            <td class="credential-validity" data-label="凭证有效">${credentialStatus(row.invalid === true ? "bad" : row.verified === true ? "ok" : "muted", row.invalid === true ? "已失效" : row.verified === true ? "有效" : "待核对", row.invalid === true ? "凭证已失效，请重新登录" : row.verified === true ? "已核对且未被标记失效；实际有效性以服务端下次响应为准" : "尚未核对凭证")}</td>
+            <td class="cell-action credential-actions" data-label="操作"><button class="btn credential-delete btn-small" type="button" data-credential-action="delete" data-owner="${esc(owner)}" aria-label="删除 ${esc(ownerName)} 的凭证" ${credentials.saving || credentials.deleting || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>${ICONS.trash}<span>删除</span></button></td>
           </tr>`;
         }).join("")}</tbody>
       </table></div></section>`;
   }).join("");
+  enhanceCredentialRewardPickers(list);
 }
 
 async function loadCredentials() {
-  if (credentials.loading || credentials.saving || credentials.deleting) return;
+  if (credentials.loading || credentials.saving || credentials.deleting || credentials.savingRewards.size) return;
   closeCredentialForm();
-  credentials.confirming = null;
   credentials.loading = true;
   credentials.consent = "";
   $("credentials-open").disabled = true;
@@ -1434,6 +1498,7 @@ async function loadCredentials() {
       throw new Error("Invalid credential metadata");
     }
     credentials.rows = data.credentials;
+    credentials.rewardErrors.clear();
     credentials.consent = data.consent_text;
     if (Array.isArray(data.supercore_reward_tasks) && data.supercore_reward_tasks.length) {
       credentials.rewardTasks = data.supercore_reward_tasks;
@@ -1467,7 +1532,6 @@ async function saveCredential(event) {
     return;
   }
   credentials.saving = true;
-  credentials.confirming = null;
   $("credential-fields").disabled = true;
   $("credentials-open").disabled = true;
   $("credentials-refresh").disabled = true;
@@ -1523,54 +1587,29 @@ $("credential-form").addEventListener("keydown", (event) => {
   }
 });
 $("credentials-refresh").addEventListener("click", loadCredentials);
-$("credentials-list").addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-credential-action]");
-  if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
+$("credentials-list").addEventListener("change", (event) => {
+  const input = event.target.closest("input[data-reward-task]");
+  if (input) saveCredentialReward(input);
+});
+$("credentials-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-credential-action='delete']");
+  if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting
+    || credentials.savingRewards.size || !credentials.consent) return;
   const owner = button.dataset.owner;
-  const action = button.dataset.credentialAction;
-  if (action === "save-rewards") {
-    if (!owner || credentials.savingRewards.has(owner)) return;
-    const platform = button.dataset.platform || "";
-    const container = button.closest("[data-reward-owner]") || $("credentials-list");
-    const inputs = [...(container.querySelectorAll?.(`input[data-reward-task][data-owner="${cssAttr(owner)}"]`) || [])];
-    const updates = {};
-    for (const input of inputs) {
-      updates[input.dataset.rewardTask] = String(input.value || "").trim();
-    }
-    credentials.savingRewards.add(owner);
-    credentials.rewardErrors.delete(owner);
-    renderCredentials();
-    try {
-      const res = await bridge.apiPost("panel/user-settings", {
-        platform_id: platform,
-        qq: owner,
-        supercore_reward_times: updates,
-      });
-      const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
-      if (row && res?.supercore_reward_times) {
-        row.supercore_reward_times = res.supercore_reward_times;
-      }
-      showToast("超核奖励时刻已保存");
-    } catch (error) {
-      const msg = error?.message || "保存失败，请检查时刻格式";
-      credentials.rewardErrors.set(owner, msg);
-      showToast(msg, "bad");
-    } finally {
-      credentials.savingRewards.delete(owner);
-      renderCredentials();
-    }
-    return;
-  }
-  if (action === "delete" || action === "cancel") {
-    closeCredentialForm();
-    credentials.confirming = action === "delete" ? owner : null;
-    renderCredentials();
-    const next = action === "delete" ? "cancel" : "delete";
-    [...$("credentials-list").querySelectorAll(`[data-credential-action="${next}"]`)]
-      .find((item) => item.dataset.owner === owner)?.focus();
-    return;
-  }
-  if (action !== "confirm" || credentials.confirming !== owner) return;
+  const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
+  if (!row) return;
+  closeCredentialForm();
+  closePickerMenus();
+  openConfirm({
+    title: "删除此账号的凭证？",
+    text: `将删除「${row.nickname || owner}」在 Bot 中保存的凭证，自动领取将停止。此操作不可恢复，不会撤销 QQ / 微信授权。`,
+    confirmText: "确认删除",
+    onConfirm: () => deleteCredential(owner),
+  });
+});
+
+async function deleteCredential(owner) {
+  if (credentials.deleting || credentials.saving || credentials.loading || credentials.savingRewards.size) return;
   credentials.deleting = true;
   $("credentials-open").disabled = true;
   $("credentials-refresh").disabled = true;
@@ -1580,9 +1619,8 @@ $("credentials-list").addEventListener("click", async (event) => {
     const result = await bridge.apiPost("panel/credentials/delete", { owner_qq: owner });
     if (typeof result?.deleted !== "boolean") throw new Error("Invalid deletion result");
     deleted = true;
-    showToast(result.deleted ? "凭证已删除；如需撤销授权，请到 QQ 授权管理操作" : "凭证已不存在");
+    showToast(result.deleted ? "凭证已删除；QQ / 微信授权不会被撤销" : "凭证已不存在");
     credentials.rows = credentials.rows.filter((row) => String(row.owner_qq) !== owner);
-    credentials.confirming = null;
   } catch {
     showToast("未能确认删除结果，请刷新列表核实后重试。", "bad");
   } finally {
@@ -1593,7 +1631,7 @@ $("credentials-list").addEventListener("click", async (event) => {
     $("credentials-refresh").focus();
   }
   if (deleted) await loadCredentials();
-});
+}
 window.addEventListener("pagehide", closeCredentialForm);
 window.addEventListener("beforeunload", clearCredentialInput);
 window.addEventListener("pageshow", clearCredentialInput);
@@ -2385,9 +2423,16 @@ document.addEventListener("click", (event) => {
   }
 });
 
+window.addEventListener("resize", () => closePickerMenus());
+document.addEventListener("scroll", (event) => {
+  if (!event.target?.closest?.(".picker-popover") && document.querySelector(".picker-popover.is-floating:not([hidden])")) closePickerMenus();
+}, true);
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    const pickerTrigger = document.querySelector(".picker-trigger[aria-expanded='true']");
     closePickerMenus();
+    pickerTrigger?.focus();
     if (state.claimOpen) {
       event.preventDefault();
       const sep = state.claimOpen.lastIndexOf(":");
@@ -2522,6 +2567,8 @@ function createPickerShell(input, className, label) {
   trigger.setAttribute("aria-expanded", "false");
   const popover = document.createElement("div");
   popover.className = "picker-popover";
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", label);
   popover.id = `${input.id}-popover`;
   popover.hidden = true;
   trigger.setAttribute("aria-controls", popover.id);
@@ -2630,17 +2677,21 @@ function createTimePicker(input, label) {
   if (!shell) return;
   const { trigger, popover } = shell;
   const allow24 = input.dataset?.allow24 === "true";
+  const floating = input.dataset?.floating === "true";
+  const emptyLabel = input.dataset?.emptyLabel || label;
   const draft = { hour: 0, minute: 0 };
   const updateTrigger = () => {
-    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : esc(label)}</span><span class="picker-chevron" aria-hidden="true"></span>`;
+    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : esc(emptyLabel)}</span><span class="picker-chevron" aria-hidden="true"></span>`;
     trigger.classList.toggle("is-empty", !input.value);
+    trigger.disabled = input.disabled;
+    trigger.setAttribute("aria-label", `${label}：${input.value || emptyLabel}`);
   };
   const render = () => {
     const hourCount = allow24 ? 25 : 24;
     const hours = Array.from({ length: hourCount }, (_, hour) => `<button type="button" class="time-option${draft.hour === hour ? " is-selected" : ""}" data-hour="${hour}">${pad2(hour)}</button>`).join("");
     const minuteOptions = draft.hour === 24 ? [0] : Array.from({ length: 60 }, (_, minute) => minute);
     const minutes = minuteOptions.map((minute) => `<button type="button" class="time-option${draft.minute === minute ? " is-selected" : ""}" data-minute="${minute}">${pad2(minute)}</button>`).join("");
-    popover.innerHTML = `<div class="time-picker-title">${esc(label)}</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">清除</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">完成</button></div>`;
+    popover.innerHTML = `<div class="time-picker-title">${esc(label)}</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">${esc(input.dataset?.clearLabel || "清除")}</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">${esc(input.dataset?.doneLabel || "完成")}</button></div>`;
   };
   const open = () => {
     const match = /^(\d{2}):(\d{2})$/.exec(input.value);
@@ -2651,6 +2702,15 @@ function createTimePicker(input, label) {
     closePickerMenus(popover);
     popover.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
+    if (floating) {
+      popover.classList.add("is-floating");
+      const bounds = trigger.getBoundingClientRect();
+      const width = popover.getBoundingClientRect().width;
+      const height = Math.min(popover.scrollHeight, window.innerHeight - 24);
+      popover.style.left = `${Math.max(12, Math.min(bounds.left, window.innerWidth - width - 12))}px`;
+      popover.style.top = `${Math.max(12, bounds.bottom + height + 8 < window.innerHeight ? bounds.bottom + 8 : bounds.top - height - 8)}px`;
+      popover.style.maxHeight = `${window.innerHeight - 24}px`;
+    }
   };
   const close = () => {
     popover.hidden = true;
@@ -2995,6 +3055,18 @@ async function runConfirm() {
     closeConfirm();
   }
 }
+
+$("confirm-modal").addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("confirm-ok").disabled) {
+    event.preventDefault();
+    closeConfirm();
+  } else if (event.key === "Tab") {
+    event.preventDefault();
+    const next = document.activeElement === $("confirm-cancel") && !$("confirm-ok").disabled
+      ? $("confirm-ok") : $("confirm-cancel");
+    next.focus();
+  }
+});
 
 async function clearActivityUrl() {
   // 流程编号只能由解析写入，清空走专用接口而不是设置接口。

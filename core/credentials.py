@@ -733,9 +733,12 @@ class CredentialStore:
     def rows(self) -> list[dict]:
         return [
             {
-                key: copy.deepcopy(value)
-                for key, value in record.items()
-                if key not in {"headers", "role", "revision", "refresh_token"}
+                **{
+                    key: copy.deepcopy(value)
+                    for key, value in record.items()
+                    if key not in {"headers", "role", "revision", "refresh_token"}
+                },
+                "account_type": record["headers"].get("T-ACCOUNT-TYPE", ""),
             }
             for record in self._records.values()
         ]
