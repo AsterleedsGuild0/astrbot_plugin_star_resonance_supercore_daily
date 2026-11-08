@@ -92,6 +92,23 @@ assert(paused.includes('disabled'));
 """)
 
 
+def test_claim_modes_render_icon_badges_with_safe_group_labels():
+    run_node(r"""
+for (const [mode, label] of [['team', '按小队领取'], ['personal', '按个人领取'], ['inactive', '未满足领取条件']]) {
+  const html = vm.runInContext(`claimModeCell({claim_mode: '${mode}', delivery_group_name: '<测试群>'})`, context);
+  assert(html.includes(`credential-mode-badge is-${mode}`));
+  assert(html.includes('<svg') && html.includes('aria-hidden="true"'));
+  assert(html.includes(label) && html.includes('title='));
+  assert(!html.includes('class="status'));
+  if (mode === 'personal') assert(html.includes('投递群：&lt;测试群&gt;'));
+  else assert(!html.includes('投递群：'));
+}
+assert(vm.runInContext('claimModeCell({team_id: 81001})', context).includes('is-personal'));
+assert(vm.runInContext('claimModeCell({})', context).includes('is-inactive'));
+assert(vm.runInContext('claimModeCell({claim_mode: "unexpected"})', context).includes('is-inactive'));
+""")
+
+
 def test_credential_reward_autosave_patch_lock_rollback_and_clear():
     run_node(r"""
 (async () => {
