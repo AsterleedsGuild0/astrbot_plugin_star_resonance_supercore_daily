@@ -2175,3 +2175,115 @@ assert(visible.includes("这个群里还没有小队队员。"));
         errors="replace",
     )
     assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="Node.js is needed to exercise the shipped static UI",
+)
+def test_log_export_downloads_selected_rows_as_log_file():
+    """日志页「导出选中」把勾选的日志写成本地 .log 文件交给浏览器下载。"""
+    root = Path(__file__).resolve().parents[1]
+    app = root / "pages/manage/app.js"
+    index = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+
+    # 按钮紧跟在「复制选中」右侧，且仍在工具栏内。
+    assert index.index('id="logs-copy"') < index.index('id="logs-export"')
+    assert index.index('id="logs-export"') < index.index('id="logs-search"')
+    assert ">导出选中</button>" in index
+
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const elements = {};
+const getEl = (id) => {
+  if (!elements[id]) {
+    elements[id] = {
+      id, value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+      dataset: {}, attributes: {},
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      addEventListener() {},
+    };
+  }
+  return elements[id];
+};
+// 记录真实调用到的下载参数，而不是猜测字符串。
+const downloads = [];
+const revoked = [];
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false})},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    getElementById: getEl,
+    createElement: () => ({
+      href: "", download: "",
+      click() { downloads.push({filename: this.download, href: this.href}); },
+      remove() {},
+    }),
+    body: {append() {}},
+  },
+  Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts && opts.type; } },
+  URL: {
+    createObjectURL: (blob) => { context.__lastBlob = blob; return "blob:test/1"; },
+    revokeObjectURL: (url) => revoked.push(url),
+  },
+  Intl, Date, Set, Map, console,
+  setTimeout: (fn) => { fn(); return 1; },
+  clearTimeout() {},
+});
+vm.runInContext(prefix, context);
+vm.runInContext(`
+state.logs.items = [
+  {time: "2026-11-08T10:00:00+08:00", level: "INFO", message: "[超核签到] 第一条"},
+  {time: "2026-11-08T10:05:00+08:00", level: "ERROR", message: "[超核签到] 第二条"},
+  {time: "2026-11-08T10:06:00+08:00", level: "WARNING", message: "[超核签到] 未勾选"},
+];
+state.logs.query = "";
+const keyOf = (row) => logKey(row);
+state.logs.selected = new Set([keyOf(state.logs.items[0]), keyOf(state.logs.items[1])]);
+renderLogs();
+this.bothEnabled = $("logs-copy").disabled === false && $("logs-export").disabled === false;
+state.logs.selected.clear();
+renderLogs();
+this.exportDisabledWhenEmpty = $("logs-export").disabled;
+state.logs.selected = new Set([keyOf(state.logs.items[2])]);
+renderLogs();
+exportSelectedLogs();
+this.toast = $("toast").textContent;
+// 文件名按北京时间取名，与页面里显示的日志时间同一时区。
+this.filenameNoon = logExportFilename(new Date("2026-11-08T13:11:03+08:00"));
+// 16:05:09Z 已经是北京时间次日 00:05:09。
+this.filenameMidnight = logExportFilename(new Date("2026-11-08T16:05:09Z"));
+`, context);
+
+// 导出按钮与「复制选中」同生共死：有勾选时都可用，清空后都禁用。
+assert.equal(context.bothEnabled, true);
+assert.equal(context.exportDisabledWhenEmpty, true);
+
+// 只导出勾选的那一条，格式与「复制选中」一致，末尾补换行。
+assert.equal(downloads.length, 1);
+// 导出用的是当前时间，这里只校验文件名形状；具体时间在下面用固定时刻校验。
+assert.match(downloads[0].filename, /^超核签到日志-\d{8}-\d{6}\.log$/);
+assert.equal(downloads[0].href, "blob:test/1");
+assert.equal(context.__lastBlob.parts[0], "2026-11-08T10:06:00+08:00 [WARNING] [超核签到] 未勾选\n");
+assert.equal(context.__lastBlob.type, "text/plain;charset=utf-8");
+assert.deepEqual(revoked, ["blob:test/1"]);
+assert.equal(context.toast, "已导出 1 条日志");
+
+// 文件名按北京时间取名，与页面里显示的日志时间同一时区。
+assert.equal(context.filenameNoon, "超核签到日志-20261108-131103.log");
+assert.equal(context.filenameMidnight, "超核签到日志-20261109-000509.log");
+"""
+    res = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
