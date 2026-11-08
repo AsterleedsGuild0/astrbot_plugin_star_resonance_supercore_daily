@@ -254,6 +254,30 @@ def test_fallback_schedule_ui_wires_clearable_time_field():
     assert '["fallback-claim-time", "兜底领取时刻"]' in js
 
 
+def test_fallback_has_its_own_schedule_card_and_scope_description():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
+    cards = [part.split("</fieldset>", 1)[0] for part in html.split('<fieldset class="schedule-card">')[1:]]
+    assert len(cards) == 5
+    for number, (card, title) in enumerate(zip(cards, (
+        "签到提醒", "自动签到", "兜底领取", "月末总结", "活动地址巡检",
+    )), 1):
+        assert f'<span class="schedule-index">{number:02d}</span>{title}</legend>' in card
+    automatic, fallback = cards[1:3]
+    assert 'id="fallback-claim-time"' not in automatic
+    assert 'id="claim-time-source"' in automatic
+    assert 'id="fallback-claim-time"' in fallback
+    assert 'id="claim-time-source"' not in fallback
+    for text in (
+        "独立于常规自动签到时刻运行", "全程不发送群消息", "每日签到、消费签到",
+        "「自动领取范围」开启时包含成行礼与已达档位礼包",
+        "已确认超核成员", "本人已开启且到点的专属奖励",
+        "默认 23:30，留空关闭", "不得晚于 23:45", "必须早于月末失效解散时刻",
+    ):
+        assert text in fallback
+    assert html.count('id="fallback-claim-time"') == 1
+
+
 def test_team_fallback_persists_official_checkin_and_next_day_history(tmp_path, monkeypatch):
     from test_plugin_smoke import consume
     from test_silent_mode import GROUP, group_event, team_points_payload
