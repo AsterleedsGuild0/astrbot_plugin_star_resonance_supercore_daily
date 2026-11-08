@@ -313,6 +313,42 @@ async function copySelectedLogs() {
   }
 }
 
+/** 导出文件名按北京时间取名，与页面里显示的日志时间同一时区。 */
+function logExportFilename(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  const stamp = `${get("year")}${get("month")}${get("day")}-${get("hour")}${get("minute")}${get("second")}`;
+  return `超核签到日志-${stamp}.log`;
+}
+
+/** 浏览器直接落盘：AstrBot 的视图 iframe 带 allow-downloads，不需要后端中转。 */
+function downloadTextFile(filename, text) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function exportSelectedLogs() {
+  const rows = selectedLogs();
+  if (!rows.length) return;
+  try {
+    // 文件末尾补一个换行，避免最后一行与某些编辑器的行尾标记粘在一起。
+    downloadTextFile(logExportFilename(), `${selectedLogsText()}\n`);
+    showToast(`已导出 ${rows.length} 条日志`);
+  } catch {
+    showToast("导出失败，请检查浏览器下载权限", "bad");
+  }
+}
+
 async function load() {
   $("banner").hidden = true;
   try {
@@ -376,6 +412,7 @@ function renderLogSelectionControls() {
   const count = selectedLogs().length;
   const selectAllButton = $("logs-select-all");
   const copyButton = $("logs-copy");
+  const exportButton = $("logs-export");
   const clearButton = $("logs-clear-selection");
   const allVisibleSelected = visible.length > 0
     && visible.every((row) => state.logs.selected.has(logKey(row)));
@@ -384,6 +421,7 @@ function renderLogSelectionControls() {
     selectAllButton.textContent = allVisibleSelected ? "取消全选" : "全选";
   }
   if (copyButton) copyButton.disabled = count === 0;
+  if (exportButton) exportButton.disabled = count === 0;
   if (clearButton) clearButton.disabled = count === 0;
 }
 
@@ -3612,6 +3650,7 @@ $("logs-select-all").addEventListener("click", () => {
   renderLogs();
 });
 $("logs-copy").addEventListener("click", copySelectedLogs);
+$("logs-export").addEventListener("click", exportSelectedLogs);
 $("logs-clear-selection").addEventListener("click", () => {
   state.logs.selected.clear();
   renderLogs();

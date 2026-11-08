@@ -3774,7 +3774,9 @@ h1 {
   color: var(--ink-3);
 }
 
-@media (max-width: 960px) {
+/* 工具栏一行放不下时换行：加了「导出选中」后单行宽度到约 1050px，
+   断点必须高于它，否则中等宽度会把右侧按钮挤出卡片。 */
+@media (max-width: 1100px) {
   .logs-actions {
     flex-wrap: wrap;
   }
