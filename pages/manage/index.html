@@ -133,12 +133,18 @@
                   <ul class="time-list" id="claim-time-list"></ul>
                 </div>
                 <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
-                <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
-                <small class="field-note">默认 23:30，留空关闭。静默补领当天尚未领到的项目，不发送群消息；仅补领已确认超核成员本人开启的专属奖励。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">03</span>月末总结</legend>
+                <legend><span class="schedule-index">03</span>兜底领取</legend>
+                <p class="section-note">为小队成员和独立成员补领当天尚未领到的项目，独立于常规自动签到时刻运行，全程不发送群消息。</p>
+                <p class="section-note">领取范围：每日签到、消费签到；「自动领取范围」开启时包含成行礼与已达档位礼包。已确认超核成员还会补领本人已开启且到点的专属奖励。</p>
+                <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
+                <small class="field-note">默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
+              </fieldset>
+
+              <fieldset class="schedule-card">
+                <legend><span class="schedule-index">04</span>月末总结</legend>
                 <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
                 <div class="field-row">
                   <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
@@ -148,7 +154,7 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">04</span>活动地址巡检</legend>
+                <legend><span class="schedule-index">05</span>活动地址巡检</legend>
                 <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
                 <ul class="time-list" id="link-check-list"></ul>
                 <div class="time-add">
