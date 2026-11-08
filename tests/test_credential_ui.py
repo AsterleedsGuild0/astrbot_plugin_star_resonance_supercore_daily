@@ -94,16 +94,23 @@ assert(paused.includes('disabled'));
 
 def test_claim_modes_render_icon_badges_with_safe_group_labels():
     run_node(r"""
-for (const [mode, label] of [['team', '按小队领取'], ['personal', '按个人领取'], ['inactive', '未满足领取条件']]) {
+for (const [mode, cls, label] of [
+  ['team', 'is-team', '按小队领取'],
+  ['personal', 'is-personal', '按个人领取'],
+  ['no_team', 'is-no-team', '无小队'],
+  ['inactive', 'is-inactive', '未满足领取条件'],
+]) {
   const html = vm.runInContext(`claimModeCell({claim_mode: '${mode}', delivery_group_name: '<测试群>'})`, context);
-  assert(html.includes(`credential-mode-badge is-${mode}`));
+  assert(html.includes(`credential-mode-badge ${cls}`));
   assert(html.includes('<svg') && html.includes('aria-hidden="true"'));
   assert(html.includes(label) && html.includes('title='));
   assert(!html.includes('class="status'));
   if (mode === 'personal') assert(html.includes('投递群：&lt;测试群&gt;'));
-  else assert(!html.includes('投递群：'));
+  else if (mode === 'no_team') assert(html.includes('来源群：&lt;测试群&gt;'));
+  else assert(!html.includes('投递群：') && !html.includes('来源群：'));
 }
 assert(vm.runInContext('claimModeCell({team_id: 81001})', context).includes('is-personal'));
+assert(vm.runInContext('claimModeCell({verified: true})', context).includes('is-no-team'));
 assert(vm.runInContext('claimModeCell({})', context).includes('is-inactive'));
 assert(vm.runInContext('claimModeCell({claim_mode: "unexpected"})', context).includes('is-inactive'));
 """)

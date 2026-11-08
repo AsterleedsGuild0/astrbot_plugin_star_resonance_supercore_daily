@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取每日签到积分、消费签到积分与小队奖励，在 QQ 群定时提醒当天尚未签到的队员，并渲染状态卡片、档位恭喜卡片与月度总结卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.22.0-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.23.0-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
 
 适用平台：`aiocqhttp`（OneBot 11） · AstrBot 版本要求：`>=4.27.2,<5` · 运行时依赖：`aiohttp`、`cryptography>=44.0.3`、`Pillow>=10.0`（见 [`requirements.txt`](requirements.txt)）
 
@@ -81,8 +81,7 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supe
 
 ### 3. 扫码登录
 
-在已绑定的群内或私聊 Bot 发送 `<唤醒词>超核 登录 [QQ|微信]`（不填默认 QQ），阅读说明卡片并在 10 分钟内回复 `同意`（群聊需**引用回复** Bot 的说明消息），再用加入活动时使用的 QQ 或微信扫码（支持用 QQ 小号或微信扫码）。
-
+在已绑定的群内或私聊 Bot 发送 `<唤醒词>超核 登录 [QQ|微信]`（不填默认 QQ），阅读说明卡片并在 10 分钟内回复 `同意`（群聊需**引用回复** Bot 的说明消息），再用加入活动时使用的 QQ 或微信扫码（支持用 QQ 小号或微信扫码；尚未加入活动小队的账号也可直接保存凭证，超核专属奖励照常检测与领取，加入小队后次日第一个领取时刻自动切换为按小队或按个人领取）。
 - **微信扫码说明**：超核活动页自身在非微信环境下未开放桌面扫码入口。本插件的微信扫码借用腾讯游戏活动号（网站应用 `wxfa0c35392d06b82f`）的授权来换取活动凭证，并非活动页自身的登录入口；该方式依赖活动后台对同主体凭证的兼容，**可能随时失效**，且**凭证自动续期尚未经过长期验证**。
 
 ### 4. 建队或仅个人代领
@@ -138,12 +137,12 @@ git clone https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supe
 ## 凭证与隐私
 
 - **保存内容与加密存储**：插件保存的是 QQ 互联应用（`101813972`）或微信网站应用（`wxfa0c35392d06b82f`，「腾讯游戏活动号」）的活动凭证（`T-OPENID`、`T-APPID`、`T-ACCESS-TOKEN`、`T-ACCOUNT-TYPE`，微信含用于自动续期的 `refresh_token`）及核对通过的本人游戏角色、活动昵称与头像。整份记录经 Fernet 加密保存在插件数据目录的 `credentials.enc` 中，密钥独立存放在 `credentials.key`（POSIX 权限 `0600`）。扫码期间的临时登录态与票据仅在内存中用于换取活动凭证，完成后立即丢弃；日志与管理页面绝不回显 `T-ACCESS-TOKEN`、`refresh_token` 或 Cookie。微信登录借用腾讯游戏活动号的网站应用授权（非活动页自身入口），可能随时失效，且凭证自动续期尚未经过长期验证。
-- **代为执行的操作范围**：与扫码前的知情同意说明一致，插件仅在授权范围内核对小队身份与本人角色，拿到凭证后用累登礼 7 天档检测一次是否为超核玩家，查询小队信息、积分与本人领取资格，自动或由管理员在面板代领**每日签到积分、消费签到积分、小队成行礼、已达成的积分档位礼包**，以及确认是超核玩家后按本人奖励时刻（默认 21:00）自动或由管理员在面板代领超核专属的**每日登录礼、每日分享礼、累登礼、每日消费礼、累充礼**。插件不代替登录游戏，也不调用抽奖、组队、退队或修改收货地址接口。
+- **代为执行的操作范围**：与扫码前的知情同意说明一致，插件仅在授权范围内核对本人游戏角色（已在活动小队时一并核对小队身份），拿到凭证后用累登礼 7 天档检测一次是否为超核玩家，查询小队信息、积分与本人领取资格，自动或由管理员在面板代领**每日签到积分、消费签到积分、小队成行礼、已达成的积分档位礼包**，以及确认是超核玩家后按本人奖励时刻（默认 21:00）自动或由管理员在面板代领超核专属的**每日登录礼、每日分享礼、累登礼、每日消费礼、累充礼**。插件不代替登录游戏，也不调用抽奖、组队、退队或修改收货地址接口。
 - **风险边界**：活动凭证不是 QQ 登录态，不能用于登录 QQ 或读取聊天记录；但若凭证泄露，持有者可能在该活动平台代领奖励、抽奖、组退队或查看／修改实物收货地址。凭证保存在运行此 Bot 的服务器上，请仅在信任 Bot 维护者时提交。请勿在群聊或私聊中直接粘贴 cURL 或凭证文本。
 - **删除与撤销授权**：
   - **删除插件保存的副本**：私聊 Bot 发送 `<唤醒词>超核 删除凭证`，或由管理员在管理页面「凭证」中删除。
   - **撤销 QQ 互联应用授权**：打开手机 QQ → **头像 → 设置 → 账号与安全 → 账号绑定与授权管理 → 移动应用与网络应用 → 右上角「管理」→ 勾选「腾讯游戏超核玩家」→「解除」**（菜单名称以当前手机 QQ 版本为准）。
-
+  - **撤销微信网站应用授权**：打开微信 → **设置 → 隐私 → 授权管理**，解除对应网站应用授权。
 ---
 
 ## 文档索引

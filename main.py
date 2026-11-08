@@ -62,7 +62,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.22.0"
+PLUGIN_VERSION = "v0.23.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -551,12 +551,14 @@ class SupercoreCheckin(Star):
                 break
             owner = str(row.get("owner_qq") or "")
             route = routing.get(owner) or {}
-            if route.get("claim_mode") not in {"team", "personal"}:
+            mode = route.get("claim_mode")
+            if mode not in {"team", "personal", "no_team"}:
                 continue
             team = next(
                 (
                     team for team in teams
-                    if str(team.get("server_team_id")) == str(row.get("team_id"))
+                    if row.get("team_id") is not None
+                    and str(team.get("server_team_id")) == str(row.get("team_id"))
                     and any(
                         mate.get("uid") == owner
                         for mate in (team.get("activity_members") or {}).values()
@@ -564,12 +566,18 @@ class SupercoreCheckin(Star):
                 ),
                 None,
             )
-            if route.get("claim_mode") == "team" and team is None:
+            if mode == "team" and team is None:
                 continue
-            plat = team["platform_id"] if team else route["platform_id"]
-            tasks = ["daily_checkin", "paid_checkin"]
-            if settings.get("auto_team_rewards"):
-                tasks.extend(AUTOMATIC_REWARD_TASKS)
+            plat = (
+                team["platform_id"]
+                if team
+                else (route.get("platform_id") or self._owner_platform(owner))
+            )
+            tasks: list[str] = []
+            if mode != "no_team":
+                tasks.extend(["daily_checkin", "paid_checkin"])
+                if settings.get("auto_team_rewards"):
+                    tasks.extend(AUTOMATIC_REWARD_TASKS)
             if self.store.supercore_identity(plat, owner)["status"] == "supercore":
                 effective = self.store.effective_supercore_reward_times(plat, owner)
                 for task in SUPERCORE_REWARD_TASKS:
@@ -1221,6 +1229,8 @@ class SupercoreCheckin(Star):
         group_members_list: list[dict[str, Any]] | None = None,
     ) -> str | None:
         scanned_uid = metadata.get("owner_qq") or initiator
+        if metadata.get("team_id") is None:
+            return None
         server_team_id = str(metadata["team_id"])
         registered = next(
             (
@@ -1371,6 +1381,7 @@ class SupercoreCheckin(Star):
                         continue
                     headers, metadata = finish_task.result()
                     scanned_owner = metadata.get("owner_qq") or owner
+                    has_team = metadata.get("team_id") is not None
                     clean_meta = {
                         key: metadata[key]
                         for key in (
@@ -1381,6 +1392,7 @@ class SupercoreCheckin(Star):
                             "nickname",
                             "avatar",
                             "refresh_token",
+                            "pending_identity",
                         )
                         if key in metadata
                     }
@@ -1389,7 +1401,8 @@ class SupercoreCheckin(Star):
                         (
                             team
                             for team in self.store.teams()
-                            if team.get("server_team_id") is not None
+                            if has_team
+                            and team.get("server_team_id") is not None
                             and str(team.get("server_team_id"))
                             == str(metadata["team_id"])
                         ),
@@ -1421,26 +1434,41 @@ class SupercoreCheckin(Star):
                     scanned_owner, session["platform_id"], initiator=owner
                 )
                 if is_wx:
-                    reply_text = (
-                        "微信凭证已加密保存，身份已核对。"
-                        + (
-                            f"已将游戏账号 {mapped_name} 对应到你。"
-                            if mapped_name
-                            else ""
+                    if has_team:
+                        reply_text = (
+                            "微信凭证已加密保存，身份已核对。"
+                            + (
+                                f"已将游戏账号 {mapped_name} 对应到你。"
+                                if mapped_name
+                                else ""
+                            )
+                            + "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
                         )
-                        + "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
-                    )
+                    else:
+                        reply_text = (
+                            "微信凭证已加密保存（尚未加入活动小队，活动身份待确认；"
+                            "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
+                            "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
+                        )
                 else:
-                    reply_text = (
-                        "凭证已加密保存，身份已核对。"
-                        + (
-                            f"已将游戏账号 {mapped_name} 对应到你。"
-                            if mapped_name
-                            else ""
+                    if has_team:
+                        reply_text = (
+                            "凭证已加密保存，身份已核对。"
+                            + (
+                                f"已将游戏账号 {mapped_name} 对应到你。"
+                                if mapped_name
+                                else ""
+                            )
+                            + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
+                            + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
                         )
-                        + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                        + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
-                    )
+                    else:
+                        reply_text = (
+                            "凭证已加密保存（尚未加入活动小队；"
+                            "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
+                            + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
+                            + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
+                        )
                 await self._send_login_chain(
                     session.get("event", current_event),
                     session,
@@ -2233,10 +2261,18 @@ class SupercoreCheckin(Star):
     async def _claim_personal_member(self, umo: str, sender: str) -> str:
         """按个人路径手动执行今日签到，不依赖已登记小队。"""
         record = self.credentials.usable(sender)
-        if record is None or record.get("team_id") is None:
+        if record is None:
             record = self.credentials.usable_for_initiator(sender)
-        if record is None or record.get("team_id") is None:
+        if record is None:
             return self._login_prompt(umo)
+        if record.get("team_id") is None:
+            record = await self.activity.check_no_team_credential(
+                str(record["owner_qq"])
+            )
+        if record is None:
+            return self._login_prompt(umo)
+        if record.get("team_id") is None:
+            return "凭证已保存，尚未加入活动小队；每日签到需要加入活动小队后才能领取。"
         actual_owner = str(record["owner_qq"])
         now_dt = timeutil.now()
         today = timeutil.today(now_dt)
@@ -2776,17 +2812,36 @@ class SupercoreCheckin(Star):
             if route.get("claim_mode") == "team":
                 continue
             entry = claims.get(owner, {})
-            lines = [
-                f"{row.get('nickname') or owner} · "
-                + ("按个人领取" if route.get("claim_mode") == "personal" else "暂未满足自动领取前提"),
-            ]
+            is_no_team = route.get("claim_mode") == "no_team" or row.get("team_id") is None
+            mode_label = (
+                "无小队（凭证已保存，尚未加入活动小队）"
+                if is_no_team
+                else "按个人领取"
+                if route.get("claim_mode") == "personal"
+                else "暂未满足自动领取前提"
+            )
+            lines = [f"{row.get('nickname') or owner} · {mode_label}"]
             task_results = {
                 item["task"]: item["status"] for item in entry.get("tasks", [])
             }
             if not task_results and entry.get("status"):
                 task_results["daily_checkin"] = entry["status"]
+            if is_no_team:
+                sc_plat = self._owner_platform(
+                    owner, preferred_platform=route.get("platform_id")
+                )
+                sc_today = (
+                    self.store.supercore_rewards_today().get(owner) or {}
+                )
+                for task_id, sc_entry in sc_today.items():
+                    if task_id not in task_results and isinstance(sc_entry, dict) and sc_entry.get("status"):
+                        task_results[task_id] = str(sc_entry["status"])
+                lines.append(self._format_supercore_reward_settings(sc_plat, owner))
             for task in PANEL_TASKS:
-                if task["id"] not in {
+                if is_no_team:
+                    if task["id"] not in task_results:
+                        continue
+                elif task["id"] not in {
                     "daily_checkin", "paid_checkin", "team_gift", "team_point_tiers"
                 } and task["id"] not in task_results:
                     continue
@@ -3054,10 +3109,61 @@ class SupercoreCheckin(Star):
         if not due_slots:
             return
         slot = due_slots[-1]
+        await self._check_no_team_credentials_for_today(today)
         await self._run_team_claims(slot, today)
         await self._run_team_rewards(slot, today)
         await self._run_personal_claims(slot, today)
         await self._probe_unknown_credentials_for_today(today)
+
+    async def _check_no_team_credentials_for_today(self, today: str) -> None:
+        """每天第一个领取时刻，对「无小队」凭证读一次 522109；发现已加入小队后自动更新归入小队或个人路径，同一天不重复读取。"""
+        try:
+            no_team_rows = [
+                row
+                for row in self.credentials.rows()
+                if row.get("verified")
+                and not row.get("invalid")
+                and row.get("team_id") is None
+            ]
+        except CredentialError:
+            return
+        for row in no_team_rows:
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner or self.store.team_check_attempted(owner, today):
+                continue
+            self.store.mark_team_check_attempted(owner, today)
+            initiator = str(row.get("initiator_qq") or owner)
+            updated = await self.activity.check_no_team_credential(owner)
+            if updated and updated.get("team_id") is not None:
+                new_owner = str(updated["owner_qq"])
+                registered = next(
+                    (
+                        team
+                        for team in self.store.teams()
+                        if team.get("server_team_id") is not None
+                        and str(team.get("server_team_id"))
+                        == str(updated["team_id"])
+                    ),
+                    None,
+                )
+                if registered is not None and self.store.is_bound(
+                    registered["platform_id"], registered["group_id"]
+                ):
+                    members = await self._mapping_candidates(registered)
+                    if members is not None:
+                        self._apply_scanned_team_check(
+                            initiator,
+                            {
+                                "owner_qq": new_owner,
+                                "team_id": updated["team_id"],
+                                "self_name": updated.get("nickname") or "",
+                            },
+                            members,
+                        )
+                        team, _ = await self._refresh_team(
+                            registered, members, owner_qq=new_owner
+                        )
+                        await self._refresh_gifts(team)
     async def _run_team_claims(self, slot: str, today: str) -> None:
         """小队路径：遍历已绑定群内的已登记服务器小队，共用所有者时刻去重台账。"""
         for team in self.store.teams():
@@ -3230,28 +3336,37 @@ class SupercoreCheckin(Star):
             target_platform: str | None = None
             target_group: str | None = None
             notify_qq = initiator_qq
-            if origin_platform is not None and origin_group is not None:
-                if (origin_platform, origin_group) in bound_set:
+            if team_id_str is None:
+                if (
+                    origin_platform is not None
+                    and origin_group is not None
+                    and (origin_platform, origin_group) in bound_set
+                ):
                     target_platform = origin_platform
                     target_group = origin_group
+                mode = "no_team" if row.get("verified") else "inactive"
             else:
-                for pair in bound_pairs:
-                    ids = await members_in_group(pair)
-                    if owner_qq in ids:
-                        target_platform, target_group = pair
-                        notify_qq = owner_qq
-                        break
-                    if initiator_qq in ids:
-                        target_platform, target_group = pair
-                        notify_qq = initiator_qq
-                        break
-
-            eligible = bool(
-                row.get("verified")
-                and team_id_str is not None
-                and target_platform is not None
-                and target_group is not None
-            )
+                if origin_platform is not None and origin_group is not None:
+                    if (origin_platform, origin_group) in bound_set:
+                        target_platform = origin_platform
+                        target_group = origin_group
+                else:
+                    for pair in bound_pairs:
+                        ids = await members_in_group(pair)
+                        if owner_qq in ids:
+                            target_platform, target_group = pair
+                            notify_qq = owner_qq
+                            break
+                        if initiator_qq in ids:
+                            target_platform, target_group = pair
+                            notify_qq = initiator_qq
+                            break
+                eligible = bool(
+                    row.get("verified")
+                    and target_platform is not None
+                    and target_group is not None
+                )
+                mode = "personal" if eligible else "inactive"
             check_platform = target_platform or origin_platform
             if check_platform:
                 notify_prefs = self.store.user_settings(check_platform, notify_qq)
@@ -3284,7 +3399,7 @@ class SupercoreCheckin(Star):
                         workday_dnd = bool(prefs.get("workday_dnd"))
                         break
             routing[owner_qq] = {
-                "claim_mode": "personal" if eligible else "inactive",
+                "claim_mode": mode,
                 "platform_id": target_platform,
                 "group_id": target_group,
                 "notify_qq": notify_qq,
@@ -3347,7 +3462,6 @@ class SupercoreCheckin(Star):
                 for row in self.credentials.rows()
                 if row.get("verified")
                 and row.get("invalid")
-                and row.get("team_id") is not None
                 and not self.store.notice_sent_ever(
                     str(row.get("owner_qq") or ""), "invalid_credential"
                 )
@@ -3367,7 +3481,7 @@ class SupercoreCheckin(Star):
             info = routing.get(owner)
             if (
                 not info
-                or info.get("claim_mode") != "personal"
+                or info.get("claim_mode") not in {"personal", "no_team"}
                 or not info.get("platform_id")
                 or not info.get("group_id")
             ):
@@ -3511,13 +3625,10 @@ class SupercoreCheckin(Star):
             return [
                 row
                 for row in self.credentials.rows()
-                if row.get("verified")
-                and not row.get("invalid")
-                and row.get("team_id") is not None
+                if row.get("verified") and not row.get("invalid")
             ]
         except CredentialError:
             return []
-
     def _can_mention(
         self, platform_id: str, qq: str, now_dt: datetime
     ) -> bool:
@@ -5012,7 +5123,9 @@ class SupercoreCheckin(Star):
         for row in credential_rows:
             owner = str(row["owner_qq"])
             route = routing.get(owner, {})
-            if route.get("claim_mode") != "personal":
+            if route.get("claim_mode") not in {"personal", "no_team"}:
+                continue
+            if not route.get("platform_id") or not route.get("group_id"):
                 continue
             pair = (route["platform_id"], route["group_id"])
             sc_meta = self._supercore_identity_meta(
@@ -5021,10 +5134,16 @@ class SupercoreCheckin(Star):
             personal_by_pair.setdefault(pair, []).append({
                 "owner_qq": owner,
                 "notify_qq": route["notify_qq"],
+                "claim_mode": route["claim_mode"],
+                "pending_identity": bool(row.get("pending_identity")),
                 "label": row.get("nickname") or owner,
                 "avatar": row.get("avatar") or "",
                 "team_id": row.get("team_id"),
-                "team_name": row.get("team_name") or "活动小队",
+                "team_name": (
+                    (row.get("team_name") or "活动小队")
+                    if row.get("team_id") is not None
+                    else None
+                ),
                 "last_used_at": row.get("last_used_at"),
                 "failure_notify": route["failure_notify"],
                 "reminder_windows": route.get("reminder_windows") or [],
@@ -5985,7 +6104,7 @@ class SupercoreCheckin(Star):
             return denied
         rows = [row for row in self.credentials.rows() if row["owner_qq"] == owner_qq]
         route = (await self._resolve_credential_routing(rows)).get(owner_qq, {})
-        if route.get("claim_mode") != "personal":
+        if route.get("claim_mode") not in {"personal", "no_team"} or not route.get("platform_id") or not route.get("group_id"):
             return error_response("独立成员不存在或投递群已解绑", status_code=404)
         if not self.credentials.usable(owner_qq):
             return error_response(CLAIM_MESSAGES["no_credential"], status_code=400)

@@ -1316,11 +1316,11 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
 
         return asyncio.run(_exec())
 
-    # 验收 2：exist=0、没有 self=1、多个 self=1 时分别给出不同的固定提示，不保存凭证且不回显 openid
+    # 验收 2：没有 self=1、多个 self=1 时分别给出不同的固定提示，不保存凭证且不回显 openid；exist=0（#45）照常保存并标记活动身份待确认
     failure_replies = {}
-    for case in ("no_team", "missing_self", "multiple_self"):
+    for case in ("missing_self", "multiple_self"):
         current_team_data = {
-            "exist": 0 if case == "no_team" else 1,
+            "exist": 1,
             "team_id": "880055",
             "team_name": "虚构五人小队",
             "team_mates": copy.deepcopy(base_mates),
@@ -1335,8 +1335,7 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
         assert wx_auth_openid not in reply
         assert wx_activity_uid not in reply
         failure_replies[case] = reply
-    assert len(set(failure_replies.values())) == 3
-
+    assert len(set(failure_replies.values())) == 2
     # 验收 1：真实响应形状（第 5 项 self=1，uid 与 T-OPENID 不同）完成微信登录并对应到发起人 QQ
     current_team_data = {
         "exist": 1,
@@ -1368,3 +1367,360 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
     assert cred_rows[0]["owner_qq"] == wx_activity_uid
     assert cred_rows[0]["initiator_qq"] == wx_member_qq
     assert cred_rows[0]["claim_mode"] == "team"
+
+
+def test_issue45_qq_no_team_login_probing_rewards_status_and_daily_switch(
+    tmp_path, monkeypatch
+):
+    """Issue #45 验收 1 & 3：QQ 扫码 exist=0 保存为无小队；小队流程不发请求；超核身份探测与专属奖励正常执行；次日第一个领取时刻自动读 522109 一次并切换路径。"""
+    from datetime import datetime
+    from conftest import TEST_FLOW_MAP
+    from test_activity import Client
+
+    module, plugin, context, bot = setup(tmp_path)
+    now_dt = datetime(2026, 11, 8, 10, 0, tzinfo=module.timeutil.TZ)
+    monkeypatch.setattr(module.timeutil, "now", lambda: now_dt)
+    plugin.store._clock = lambda: now_dt
+    plugin.activity.clock = lambda: now_dt
+    plugin.activity._sleep = lambda _: asyncio.sleep(0)
+    plugin.activity.client = Client()
+    class NoTeamStubQR:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def start(self):
+            return b"FAKE_QR_PNG"
+
+        async def finish(self, owner_qq, *, scope):
+            return (
+                {
+                    "T-OPENID": "FAKE_NO_TEAM_OPENID",
+                    "T-APPID": "101813972",
+                    "T-ACCESS-TOKEN": "FAKE_NO_TEAM_ACCESS_TOKEN",
+                    "T-ACCOUNT-TYPE": "qc",
+                },
+                {
+                    "verified": True,
+                    "team_id": None,
+                    "team_name": None,
+                    "role": {},
+                    "nickname": "",
+                    "avatar": "",
+                    "owner_qq": OWNER,
+                },
+            )
+
+    monkeypatch.setattr(module, "QRLogin", NoTeamStubQR)
+    # 登录后的立即超核身份探测：通过 GetRecentRoleList 拿到角色，再发 521976 判定为超核玩家
+    plugin.activity.client.responses.extend([
+        {"ret": 0, "data": json.dumps({"ret": 0, "msg": "恭喜您获得了礼包"})},
+    ])
+
+    async def scenario():
+        nonlocal now_dt
+        # 群聊扫码（记录登录来源群 123456）
+        group_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        await collect(plugin.cmd_login(group_ev))
+        session = plugin._login_sessions[OWNER]
+        reply_ev = FakeEvent(
+            sender=OWNER,
+            group_id="123456",
+            text="同意",
+            message=[
+                module.Comp.Reply(
+                    sender_id="42",
+                    message_str="请阅读上方说明，愿意提交的话引用本条消息回复「同意」",
+                ),
+                module.Comp.Plain("同意"),
+            ],
+        )
+        await collect(plugin.credential_message(reply_ev))
+        await session["task"]
+
+        saved = plugin.credentials.usable(OWNER)
+        assert saved is not None
+        assert saved["owner_qq"] == OWNER
+        assert saved["team_id"] is None
+        assert saved["role"]["role_id"] == "317823"
+        assert saved["origin_platform_id"] == "aiocqhttp"
+        assert saved["origin_group_id"] == "123456"
+        assert plugin.store.supercore_identity("aiocqhttp", OWNER)["status"] == "supercore"
+
+        # 管理页凭证列表：claim_mode 为 no_team
+        module.request.username = "admin"
+        _, cred_data = await plugin.panel_credentials()
+        assert cred_data["credentials"][0]["claim_mode"] == "no_team"
+        assert cred_data["credentials"][0]["delivery_group_id"] == "123456"
+
+        # 本人发送 超核 状态：说明凭证已保存，尚未加入活动小队
+        status_res = await collect(
+            plugin.cmd_status(FakeEvent(sender=OWNER, group_id="123456", text="超核 状态"))
+        )
+        assert "凭证已保存，尚未加入活动小队" in status_res[0].payload[1]
+
+        # 当天常规领取时刻（16:50）：首次对无小队凭证读一次 522109，仍为 exist=0 时不发每日签到等小队流程请求；同一天 20:50 不重复读 522109
+        plugin.activity.client.calls.clear()
+        plugin.activity.client.responses.extend([
+            {"ret": 0, "data": json.dumps({"ret": 0, "status": 0, "data": {"exist": 0}})},
+        ])
+        now_dt = datetime(2026, 11, 8, 16, 50, tzinfo=module.timeutil.TZ)
+        await plugin._run_claims()
+        flows_1650 = [req["json"]["flow_id"] for _, req in plugin.activity.client.calls]
+        assert flows_1650 == [522109]
+        assert TEST_FLOW_MAP["daily_checkin"] not in flows_1650
+
+        plugin.activity.client.calls.clear()
+        now_dt = datetime(2026, 11, 8, 20, 50, tzinfo=module.timeutil.TZ)
+        await plugin._run_claims()
+        assert plugin.activity.client.calls == []
+
+        # 21:00 超核专属奖励照常对无小队超核凭证执行（不读 522109）
+        now_dt = datetime(2026, 11, 8, 21, 0, tzinfo=module.timeutil.TZ)
+        plugin.store.set_supercore_reward_times(
+            "aiocqhttp", OWNER, {"daily_task": "", "login_streak_reward": ""}
+        )
+        plugin.activity.client.calls.clear()
+        plugin.activity.client.responses.extend([
+            # 521971 quota before
+            {
+                "ret": 0,
+                "data": json.dumps({
+                    "ret": 0,
+                    "holdList": {
+                        str(TEST_FLOW_MAP["daily_login_reward"]): {"remain": 1, "giftQualified": 1}
+                    },
+                }),
+            },
+            # 521975 write
+            {"ret": 0, "data": json.dumps({"ret": 0, "msg": "恭喜您获得了礼包"})},
+            # 521971 quota after
+            {
+                "ret": 0,
+                "data": json.dumps({
+                    "ret": 0,
+                    "holdList": {
+                        str(TEST_FLOW_MAP["daily_login_reward"]): {"remain": 0, "giftQualified": 1}
+                    },
+                }),
+            },
+        ])
+        await plugin._run_supercore_rewards()
+        sc_flows = [req["json"]["flow_id"] for _, req in plugin.activity.client.calls]
+        assert 522109 not in sc_flows
+        assert TEST_FLOW_MAP["daily_login_reward"] in sc_flows
+        assert plugin.store.supercore_rewards_today("2026-11-08")[OWNER]["daily_login_reward"]["status"] == "claimed"
+
+        # 次日（11-09 09:50）第一个领取时刻：读一次 522109 发现已加入小队（exist=1），自动切换为 personal 路径并执行当日签到
+        now_dt = datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ)
+        joined_team = {
+            "ret": 0,
+            "status": 0,
+            "data": {
+                "exist": 1,
+                "team_id": 99100,
+                "team_name": "新加入小队",
+                "team_mates": [
+                    {
+                        "Member_id": 1,
+                        "uid": OWNER,
+                        "name": "测试玩家",
+                        "avatar": "https://example.invalid/a.jpg",
+                        "leader": 1,
+                        "self": 1,
+                        "created_at": "2026-11-09T08:00:00+08:00",
+                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                        "partitionId": 1001,
+                        "roleName": "RmljdGlvbmFsUm9sZQ==",
+                        "roleId": "317823",
+                        "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
+                        "gameGopenid": "1112123139",
+                        "areaId": 1001,
+                        "platId": 1,
+                        "device": "android",
+                    }
+                ],
+            },
+        }
+        plugin.store.update_settings({"auto_team_rewards": False})
+        plugin.activity.client.calls.clear()
+        plugin.activity.client.responses.extend([
+            # check_no_team_credential -> 522109
+            {"ret": 0, "data": json.dumps(joined_team)},
+            # _run_personal_claims -> claim_one_owner -> 522109, 521971, 522114, 521971
+            {"ret": 0, "data": json.dumps(joined_team)},
+            {
+                "ret": 0,
+                "data": json.dumps({
+                    "ret": 0,
+                    "holdList": {"522114": {"remain": 1, "giftQualified": 1}},
+                }),
+            },
+            {"ret": 0, "data": json.dumps({"ret": 0})},
+            {
+                "ret": 0,
+                "data": json.dumps({
+                    "ret": 0,
+                    "holdList": {"522114": {"remain": 0, "giftQualified": 1}},
+                }),
+            },
+        ])
+        await plugin._run_claims()
+        after_join = plugin.credentials.usable(OWNER)
+        assert after_join["team_id"] == 99100
+        assert plugin.store.owner_claim(OWNER, "09:50", day="2026-11-09")["status"] == "claimed"
+
+    asyncio.run(scenario())
+
+
+def test_issue45_wechat_no_team_pending_identity_migrates_owner_state_and_origin_notifications(
+    tmp_path, monkeypatch
+):
+    """Issue #45 验收 2 & 简报第三节 2-3：微信无小队保存为待确认身份；来源群通知与私聊静默；加入小队后迁移 users.json 与台账，只保留一份凭证且写 INFO 日志。"""
+    from datetime import datetime
+    from conftest import TEST_FLOW_MAP
+    from test_activity import Client
+
+    module, plugin, context, bot = setup(tmp_path)
+    now_dt = datetime(2026, 11, 8, 10, 0, tzinfo=module.timeutil.TZ)
+    monkeypatch.setattr(module.timeutil, "now", lambda: now_dt)
+    plugin.store._clock = lambda: now_dt
+    plugin.activity.clock = lambda: now_dt
+    plugin.activity._sleep = lambda _: asyncio.sleep(0)
+    plugin.activity.client = Client()
+    wx_auth_openid = "oWebAuthOpenidNoTeam00000001"
+    wx_act_uid = "oActH5UidConfirmed0000000001"
+    wx_secret_token = "FAKE_WX_NO_TEAM_SECRET_TOKEN"
+
+    info_logs: list[str] = []
+    orig_info = plugin.activity.__class__.__init__.__globals__["logger"].info
+
+    def capture_info(msg, *args, **kwargs):
+        info_logs.append(msg % args if args else str(msg))
+        return orig_info(msg, *args, **kwargs)
+
+    monkeypatch.setattr(
+        plugin.activity.__class__.__init__.__globals__["logger"], "info", capture_info
+    )
+
+    async def scenario():
+        # 1) 保存微信无小队凭证（群聊来源 123456，pending_identity=True）
+        plugin.credentials.save(
+            wx_auth_openid,
+            {
+                "T-OPENID": wx_auth_openid,
+                "T-APPID": "wxfa0c35392d06b82f",
+                "T-ACCESS-TOKEN": wx_secret_token,
+                "T-ACCOUNT-TYPE": "wx",
+            },
+            verified=True,
+            consent_at="2026-11-08T10:00:00+08:00",
+            initiator_qq=OWNER,
+            team_id=None,
+            team_name=None,
+            origin_platform_id="aiocqhttp",
+            origin_group_id="123456",
+            refresh_token="FAKE_WX_NO_TEAM_REFRESH",
+            pending_identity=True,
+        )
+        # 设置个人设置、超核身份、自定义奖励时刻、当日超核奖励记录
+        plugin.store.set_failure_notify("aiocqhttp", wx_auth_openid, True)
+        plugin.store.set_reminder_windows("aiocqhttp", wx_auth_openid, "18:00-24:00")
+        plugin.store.record_supercore_identity(
+            "aiocqhttp", wx_auth_openid, "supercore", flow_id=521976, flow_key="login_streak_7"
+        )
+        plugin.store.set_supercore_reward_times(
+            "aiocqhttp", wx_auth_openid, {"daily_login_reward": "21:30"}
+        )
+        plugin.store.finish_supercore_reward(
+            wx_auth_openid, "daily_login_reward", "claimed", day="2026-11-08"
+        )
+
+        # 2) 无小队凭证的通知去向：有已绑定来源群时，超核奖励失败/凭证失效发到来源群；私聊无来源群时不 @ 人
+        # 测试私聊无来源群的无小队凭证失效时不发群消息
+        private_no_team = "990000099"
+        plugin.credentials.save(
+            private_no_team,
+            {
+                "T-OPENID": "FAKE_PRIV_OPENID",
+                "T-APPID": "101813972",
+                "T-ACCESS-TOKEN": "FAKE_PRIV_TOKEN",
+                "T-ACCOUNT-TYPE": "qc",
+            },
+            verified=True,
+            consent_at="2026-11-08T10:00:00+08:00",
+            team_id=None,
+            team_name=None,
+        )
+        plugin.credentials.mark_invalid(private_no_team)
+        context.sent.clear()
+        await plugin._notify_pending_invalid_personal_credentials(now_dt, daytime_only=False)
+        assert context.sent == []
+        plugin.credentials.delete(private_no_team)
+
+        # 3) 522109 返回加入小队（self=1 的活动 uid 为 wx_act_uid）：所有者从 wx_auth_openid 切换为 wx_act_uid
+        joined_wx_team = {
+            "ret": 0,
+            "status": 0,
+            "data": {
+                "exist": 1,
+                "team_id": 99200,
+                "team_name": "微信测试小队",
+                "team_mates": [
+                    {
+                        "Member_id": 1,
+                        "uid": wx_act_uid,
+                        "name": "微信小队成员",
+                        "avatar": "https://example.invalid/wx.jpg",
+                        "leader": 1,
+                        "self": 1,
+                        "created_at": "2026-11-08T09:00:00+08:00",
+                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                        "partitionId": 1001,
+                        "roleName": "RmljdGlvbmFsUm9sZQ==",
+                        "roleId": "317823",
+                        "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
+                        "gameGopenid": "1112123139",
+                        "areaId": 1001,
+                        "platId": 1,
+                        "device": "android",
+                    }
+                ],
+            },
+        }
+        plugin.activity.client.responses.extend([
+            {"ret": 0, "data": json.dumps(joined_wx_team)},
+        ])
+        await plugin._check_no_team_credentials_for_today("2026-11-08")
+
+        # 只保留一份凭证，所有者为 wx_act_uid，pending_identity 已清除
+        rows = plugin.credentials.rows()
+        assert len(rows) == 1
+        assert rows[0]["owner_qq"] == wx_act_uid
+        assert not rows[0].get("pending_identity")
+        assert plugin.credentials.get(wx_auth_openid) is None
+        assert plugin.credentials.usable(wx_act_uid) is not None
+
+        # users.json 个人设置、超核身份、超核奖励时刻、今日领取台账均已迁移且旧 key 不残留
+        assert wx_auth_openid not in plugin.store.users.get("users", {}).get("aiocqhttp", {})
+        migrated_prefs = plugin.store.user_settings("aiocqhttp", wx_act_uid)
+        assert migrated_prefs["failure_notify"] is True
+        assert migrated_prefs["reminder_windows"] == ["18:00-24:00"]
+        assert plugin.store.supercore_identity("aiocqhttp", wx_act_uid)["status"] == "supercore"
+        assert plugin.store.supercore_reward_times("aiocqhttp", wx_act_uid)["daily_login_reward"] == "21:30"
+        assert (
+            plugin.store.supercore_rewards_today("2026-11-08")[wx_act_uid]["daily_login_reward"]["status"]
+            == "claimed"
+        )
+        assert wx_auth_openid not in plugin.store.supercore_rewards_today("2026-11-08")
+
+        # 迁移写了 INFO 日志且不含 token
+        migration_logs = [line for line in info_logs if "微信凭证已确认活动身份并迁移" in line]
+        assert len(migration_logs) == 1
+        assert f"old_owner={wx_auth_openid}" in migration_logs[0]
+        assert f"new_owner={wx_act_uid}" in migration_logs[0]
+        assert wx_secret_token not in migration_logs[0]
+
+    asyncio.run(scenario())

@@ -388,10 +388,39 @@ def test_verification_uses_nested_business_and_only_522109(encoded):
     )
 
 
+def test_no_team_verification_succeeds_for_qq_and_scanned_wx():
+    payload = team_payload()
+    payload["data"]["data"]["exist"] = 0
+    result, _ = verify(payload, scanned=OWNER)
+    assert result == {
+        "verified": True,
+        "team_id": None,
+        "team_name": None,
+        "role": {},
+        "nickname": "",
+        "avatar": "",
+    }
+    wx_openid = "oWebAuthOpenid00000000000005"
+    wx_headers = {**HEADERS, "T-OPENID": wx_openid, "T-ACCOUNT-TYPE": "wx"}
+    wx_res, _ = verify(payload, owner=None, scanned=wx_openid, headers=wx_headers)
+    assert wx_res == {
+        "verified": True,
+        "team_id": None,
+        "team_name": None,
+        "role": {},
+        "nickname": "",
+        "avatar": "",
+        "owner_qq": wx_openid,
+        "pending_identity": True,
+    }
+    with pytest.raises(CredentialError) as error:
+        verify(payload, headers=wx_headers)
+    assert error.value.reason == "no_team"
+
+
 @pytest.mark.parametrize(
     "change",
     [
-        "no_team",
         "missing_self",
         "duplicate_self",
         "self_bool",
@@ -408,8 +437,8 @@ def test_verification_uses_nested_business_and_only_522109(encoded):
 def test_identity_failures(change):
     payload = team_payload()
     team = payload["data"]["data"]
-    if change == "no_team":
-        team["exist"] = 0
+    if False:
+        pass
     elif change == "missing_self":
         team["team_mates"][1]["self"] = 0
     elif change == "duplicate_self":

@@ -2850,6 +2850,7 @@ h1 {
 .credential-mode-badge.is-team { --credential-badge-color: var(--accent); }
 .credential-mode-badge.is-personal { --credential-badge-color: #62c8c5; }
 [data-scheme="light"] .credential-mode-badge.is-personal { --credential-badge-color: #167d83; }
+.credential-mode-badge.is-no-team { --credential-badge-color: var(--ink-2); }
 .credential-mode-badge.is-inactive { --credential-badge-color: var(--warn); }
 .credential-route { margin: 9px 0 0 42px; }
 .credential-route .cell-sub { margin-top: 3px; font-size: 11px; }

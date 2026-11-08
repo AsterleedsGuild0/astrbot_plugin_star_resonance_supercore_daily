@@ -692,13 +692,28 @@ def test_me_checks_application_and_openid_before_activity(payload, monkeypatch, 
     assert_disposed(scenario)
 
 
+def test_qr_login_succeeds_when_exist_is_zero(monkeypatch):
+    scenario = Scenario()
+    payload = team_payload()
+    business = json.loads(payload["data"])
+    business["data"]["exist"] = 0
+    payload["data"] = json.dumps(business)
+    scenario.overrides["activity"] = Response(json.dumps(payload))
+    headers, metadata = run(scenario, monkeypatch)
+    assert headers["T-ACCOUNT-TYPE"] == "qc"
+    assert metadata["verified"] is True
+    assert metadata["team_id"] is None
+    assert metadata["role"] == {}
+    assert_disposed(scenario)
+
+
 @pytest.mark.parametrize(
     "case",
     [
         "scanned",
         "cookie",
         "owner",
-        "no_team",
+        "no_self",
         "business",
     ],
 )

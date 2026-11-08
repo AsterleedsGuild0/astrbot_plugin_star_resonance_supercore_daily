@@ -876,9 +876,13 @@ function personalMemberRow(member) {
   for (const [reward, status] of Object.entries(entry?.rewards || {})) {
     details.push(`<li>${esc(reward === "gift" ? "成行礼" : `${reward} 分档位`)}：${esc(claimStatusText({ today_claim: { status } }))}</li>`);
   }
+  const isNoTeam = member.claim_mode === "no_team" || member.team_id == null || member.team_id === "";
+  const teamDesc = isNoTeam
+    ? `无小队（尚未加入活动小队${member.pending_identity ? " · 活动身份待确认" : ""}）`
+    : `游戏小队：${member.team_name || member.team_id}`;
   return `<li class="member activity-member personal-member">
     <div class="activity-identity"><span class="identity-avatars${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${avatar(member.avatar || qqAvatar(member.notify_qq), name, frontCls, sc.title)}</span>
-      <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">游戏小队：${esc(member.team_name || member.team_id || "尚未加入小队")}</span></span></div>
+      <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">${esc(teamDesc)}</span></span></div>
     <dl class="personal-facts"><div><dt>今日领取</dt><dd class="${claimStatusClass(member)}">${esc(claimStatusText(member))}${entry?.at ? `<span class="activity-nickname">${esc(credentialTime(entry.at))}（北京时间）</span>` : ""}</dd></div>
       <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
       <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div></dl>
@@ -1316,7 +1320,7 @@ function credentialTime(value) {
 }
 
 function claimModeCell(row) {
-  const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : "inactive");
+  const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : row.verified === true ? "no_team" : "inactive");
   if (mode === "team") {
     return `<span class="credential-mode-badge is-team" title="每日签到随已登记小队执行；超核专属奖励仍按个人时刻领取">${ICONS.people}<span>按小队领取</span></span>`;
   }
@@ -1324,6 +1328,11 @@ function claimModeCell(row) {
     const group = row.delivery_group_name || row.delivery_group_id || "";
     const sub = group ? `<span class="cell-sub">投递群：${esc(group)}</span>` : "";
     return `<span class="credential-mode-badge is-personal" title="未纳入已登记小队，按本人凭证独立领取">${ICONS.person}<span>按个人领取</span></span>${sub}`;
+  }
+  if (mode === "no_team") {
+    const group = row.delivery_group_name || row.delivery_group_id || "";
+    const sub = group ? `<span class="cell-sub">来源群：${esc(group)}</span>` : "";
+    return `<span class="credential-mode-badge is-no-team" title="尚未加入活动小队，仅执行超核专属奖励；加入小队后自动切换">${ICONS.person}<span>无小队</span></span>${sub}`;
   }
   return `<span class="credential-mode-badge is-inactive" title="尚不满足普通自动领取前提，请检查凭证、小队关联与投递群">${ICONS.alert}<span>未满足领取条件</span></span>`;
 }
@@ -1501,7 +1510,7 @@ function renderCredentials() {
     groups.get(key).push(row);
   }
   list.innerHTML = [...groups.entries()].sort(([a], [b]) => (a === null) - (b === null)).map(([id, rows]) => {
-    const team = id === null ? "未关联小队" : (rows.find((row) => row.team_name)?.team_name || "小队");
+    const team = id === null ? "无小队（尚未加入活动小队）" : (rows.find((row) => row.team_name)?.team_name || "小队");
     return `<section class="credential-group">
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
@@ -1521,7 +1530,7 @@ function renderCredentials() {
             <th scope="row" class="credential-owner" data-label="扫码账号"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span class="credential-identity-text"><span class="credential-name-line"><span class="cell-title">${esc(ownerName)}</span>${supercoreStatusBadge(row)}</span><span class="cell-sub credential-account-id"><span class="credential-account-type">${esc(accountLabel)}</span><span class="num">${esc(owner)}</span></span></span></span></th>
             <td class="credential-initiator" data-label="关联群成员"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span class="credential-identity-text"><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">QQ ${esc(initiator)}</span></span></span><div class="credential-route">${claimModeCell(row)}</div></td>
             <td class="credential-today" data-label="今日领取">${credentialClaimStatus(row)}</td>
-            <td class="credential-verified" data-label="核对结果">${credentialStatus(row.verified === true ? "ok" : "warn", row.verified === true ? "已核对" : "未核对")}</td>
+            <td class="credential-verified" data-label="核对结果">${credentialStatus(row.pending_identity === true ? "warn" : row.verified === true ? "ok" : "warn", row.pending_identity === true ? "活动身份待确认" : row.verified === true ? "已核对" : "未核对", row.pending_identity === true ? "微信无小队登录，加入活动小队后自动确认活动 UID 并迁移个人设置" : row.verified === true ? "已核对" : "未核对")}</td>
             <td class="credential-rewards-cell" data-label="超核专属奖励">${credentialRewardTimesCell(row)}</td>
             <td class="credential-last-used" data-label="最近成功使用"><span class="num">${esc(used[0])}</span>${used[1] ? `<span class="cell-sub num">${esc(used[1])}</span>` : ""}</td>
             <td class="credential-validity" data-label="凭证有效">${credentialStatus(row.invalid === true ? "bad" : row.verified === true ? "ok" : "muted", row.invalid === true ? "已失效" : row.verified === true ? "有效" : "待核对", row.invalid === true ? "凭证已失效，请重新登录" : row.verified === true ? "已核对且未被标记失效；实际有效性以服务端下次响应为准" : "尚未核对凭证")}</td>

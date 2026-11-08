@@ -124,7 +124,7 @@ def _referer_from_url(url: str) -> str:
 CONSENT_SECTIONS = (
     (
         "这次会做什么",
-        "核对你的小队身份和本人角色，保存用于超核活动的凭证；"
+        "核对你的游戏角色（已在活动小队时一并核对小队身份），保存用于超核活动的凭证；"
         "拿到凭证后会立即用累登礼 7 天档检测一次是否为超核玩家；"
         "自动或由管理员在面板代领每日签到积分、消费签到积分、小队成行礼与已达成的积分档位礼包；"
         "确认是超核玩家后，每天 21:00 默认自动领取每日登录礼、每日分享礼和累登礼"
@@ -144,8 +144,9 @@ CONSENT_SECTIONS = (
     (
         "怎么删除和撤销",
         "私聊发送「超核 删除凭证」可删除 Bot 保存的副本。"
-        "撤销授权：手机 QQ 头像 → 设置 → 账号与安全 → 账号绑定与授权管理 → "
-        "移动应用与网络应用 → 右上角「管理」→ 勾选「腾讯游戏超核玩家」→「解除」。",
+        "撤销 QQ 授权：手机 QQ 头像 → 设置 → 账号与安全 → 账号绑定与授权管理 → "
+        "移动应用与网络应用 → 右上角「管理」→ 勾选「腾讯游戏超核玩家」→「解除」。"
+        "撤销微信授权：微信 → 设置 → 隐私 → 授权管理。",
     ),
 )
 CONSENT_TEXT = "\n\n".join(f"{title}\n{text}" for title, text in CONSENT_SECTIONS)
@@ -488,6 +489,7 @@ class CredentialStore:
             "origin_platform_id",
             "origin_group_id",
             "refresh_token",
+            "pending_identity",
         }
         if (
             not _owner_id(owner)
@@ -498,6 +500,12 @@ class CredentialStore:
         ):
             raise CredentialError("identity")
         if "initiator_qq" in record and not _qq(record["initiator_qq"]):
+            raise CredentialError("identity")
+        if (
+            "pending_identity" in record
+            and record["pending_identity"] is not None
+            and type(record["pending_identity"]) is not bool
+        ):
             raise CredentialError("identity")
         if (
             "refresh_token" in record
@@ -547,6 +555,10 @@ class CredentialStore:
             not isinstance(record["team_name"], str) or len(record["team_name"]) > 512
         ):
             raise CredentialError("identity")
+        is_wx_pending = (
+            record["headers"].get("T-ACCOUNT-TYPE") == "wx"
+            and bool(record.get("pending_identity"))
+        )
         for value in (
             record["team_id"],
             record["team_name"],
@@ -559,7 +571,11 @@ class CredentialStore:
             if value is not None and any(
                 secret in str(value)
                 for secret in (
-                    record["headers"]["T-OPENID"],
+                    *(
+                        ()
+                        if is_wx_pending
+                        else (record["headers"]["T-OPENID"],)
+                    ),
                     record["headers"]["T-ACCESS-TOKEN"],
                     *(
                         (record["refresh_token"],)
@@ -603,6 +619,7 @@ class CredentialStore:
         origin_platform_id: str | None = None,
         origin_group_id: str | None = None,
         refresh_token: str | None = None,
+        pending_identity: bool = False,
     ) -> None:
         previous = self._records.get(owner_qq, {})
         role = role if role is not None else previous.get("role", {})
@@ -633,6 +650,8 @@ class CredentialStore:
         }
         if refresh_token is not None:
             record["refresh_token"] = refresh_token
+        if pending_identity:
+            record["pending_identity"] = True
         self._validate_record(owner_qq, record)
         records = dict(self._records)
         for existing_owner, existing in list(records.items()):
@@ -688,30 +707,53 @@ class CredentialStore:
         role: dict,
         nickname: str,
         avatar: str,
+        new_owner_qq: str | None = None,
     ) -> bool:
-        """Refresh the same credential owner's team_info identity without replacing tokens."""
+        """Refresh the credential owner's team_info identity (and migrate owner_qq if confirmed)."""
         current = self._records.get(owner_qq)
         if not current or current["headers"] != expected_headers:
             return False
+        target_owner = str(new_owner_qq or owner_qq).strip()
+        if not _owner_id(target_owner):
+            raise CredentialError("identity")
         updated = {
             **copy.deepcopy(current),
+            "owner_qq": target_owner,
             "team_id": team_id,
             "team_name": team_name,
             "role": _role(role),
             "nickname": nickname,
             "avatar": avatar,
         }
-        self._validate_record(owner_qq, updated)
-        changed = any(
-            updated[key] != current[key]
-            for key in ("team_id", "team_name", "role", "nickname", "avatar")
+        if team_id is not None:
+            updated.pop("pending_identity", None)
+        self._validate_record(target_owner, updated)
+        changed = (
+            target_owner != owner_qq
+            or bool(current.get("pending_identity")) != bool(updated.get("pending_identity"))
+            or any(
+                updated[key] != current[key]
+                for key in ("team_id", "team_name", "role", "nickname", "avatar")
+            )
         )
         if not changed:
             return True
         updated["revision"] = uuid.uuid4().hex
         records = dict(self._records)
-        records[owner_qq] = updated
+        if target_owner != owner_qq:
+            records.pop(owner_qq, None)
+        for existing_owner, existing in list(records.items()):
+            if (
+                existing_owner != target_owner
+                and existing.get("initiator_qq", existing_owner)
+                == updated.get("initiator_qq", target_owner)
+                and existing.get("initiator_qq", existing_owner) != existing_owner
+            ):
+                del records[existing_owner]
+        records[target_owner] = updated
         self._persist(records)
+        if updated.get("verified") and callable(self._on_verified_save):
+            self._on_verified_save(target_owner)
         return True
 
     def delete(self, owner_qq: str) -> bool:
@@ -848,7 +890,39 @@ def _verify_payload(
     ):
         raise CredentialError("identity", "malformed_identity")
     if team["exist"] == 0:
-        raise CredentialError("identity", "no_team")
+        if headers["T-ACCOUNT-TYPE"] == "wx":
+            if scanned_qq is not None:
+                if not _wx_uid(scanned_qq) or (
+                    owner_qq and not _qq(owner_qq) and scanned_qq != owner_qq
+                ):
+                    raise CredentialError("identity", "mismatch")
+                return {
+                    "verified": True,
+                    "team_id": None,
+                    "team_name": None,
+                    "role": {},
+                    "nickname": "",
+                    "avatar": "",
+                    "owner_qq": scanned_qq,
+                    "pending_identity": True,
+                }
+            raise CredentialError("identity", "no_team")
+        target_qq = scanned_qq if scanned_qq is not None else owner_qq
+        if not _qq(target_qq) or (
+            scanned_qq is not None and owner_qq and scanned_qq != owner_qq
+        ):
+            raise CredentialError("identity", "mismatch")
+        result = {
+            "verified": True,
+            "team_id": None,
+            "team_name": None,
+            "role": {},
+            "nickname": "",
+            "avatar": "",
+        }
+        if scanned_qq is not None and not owner_qq:
+            result["owner_qq"] = scanned_qq
+        return result
     mates = team.get("team_mates")
     if not isinstance(mates, list):
         raise CredentialError("identity", "malformed_identity")
@@ -953,13 +1027,11 @@ async def verify_owner(
 
 
 async def resolve_claim_role(
-    headers: dict, role: dict, *, client=None, scope: dict
+    headers: dict, role: dict | None = None, *, client=None, scope: dict
 ) -> dict:
-    """Read the canonical role without binding or selecting another identity."""
+    """Read the canonical role from GetRecentRoleList."""
     headers = _headers(headers)
     role = _role(role)
-    if not role:
-        raise CredentialError("identity", "missing_role")
     if client is None:
         async with aiohttp.ClientSession(
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
@@ -1007,6 +1079,17 @@ async def resolve_claim_role(
         raise CredentialError("activity")
     roles = payload.get("roles")
     if not isinstance(roles, list):
+        raise CredentialError("identity", "missing_role")
+    if not role:
+        for candidate in roles:
+            if not isinstance(candidate, dict):
+                continue
+            if not isinstance(candidate.get("game_app_id"), str) or not candidate["game_app_id"]:
+                continue
+            try:
+                return role_from_member(candidate)
+            except CredentialError:
+                continue
         raise CredentialError("identity", "missing_role")
     identity_fields = ("role_id", "game_open_id", "partition_id", "area_id", "plat_id", "device")
     matches = [

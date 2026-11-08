@@ -2086,6 +2086,107 @@ class Store:
             bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
             self._save_state()
 
+
+    def team_check_attempted(self, owner_qq: str, day: str | None = None) -> bool:
+        """当天是否已对无小队凭证执行过 522109 加入小队检测（每天最多一次）。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            return str(owner_qq) in self.state.setdefault("team_checks", {}).get(day, {})
+
+    def mark_team_check_attempted(self, owner_qq: str, day: str | None = None) -> None:
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            bucket = self.state.setdefault("team_checks", {}).setdefault(day, {})
+            bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
+            self._save_state()
+
+    def migrate_owner_state(self, old_owner: str, new_owner: str) -> None:
+        """微信无小队凭证加入小队后，将所有者从授权 openid 迁移到活动 uid（个人设置、超核身份、奖励时刻、领取台账），不留两份。"""
+        old_key = str(old_owner or "").strip()
+        new_key = str(new_owner or "").strip()
+        if not old_key or not new_key or old_key == new_key:
+            return
+        with self._locked():
+            users_changed = False
+            updated_users = copy.deepcopy(self.users)
+            for plat, bucket in (updated_users.get("users") or {}).items():
+                if not isinstance(bucket, dict) or old_key not in bucket:
+                    continue
+                old_entry = bucket.pop(old_key)
+                users_changed = True
+                if not isinstance(old_entry, dict):
+                    continue
+                target_entry = (
+                    copy.deepcopy(bucket.get(new_key))
+                    if isinstance(bucket.get(new_key), dict)
+                    else _default_user_entry()
+                )
+                for flag in ("failure_notify", "workday_dnd", "notify_card"):
+                    if old_entry.get(flag):
+                        target_entry[flag] = True
+                if old_entry.get("reminder_windows") and not target_entry.get("reminder_windows"):
+                    target_entry["reminder_windows"] = copy.deepcopy(old_entry["reminder_windows"])
+                if old_entry.get("notify_groups") is not None and target_entry.get("notify_groups") is None:
+                    target_entry["notify_groups"] = copy.deepcopy(old_entry["notify_groups"])
+                old_sc = str(old_entry.get("supercore_status") or "unknown")
+                new_sc = str(target_entry.get("supercore_status") or "unknown")
+                if old_sc in ("supercore", "non_supercore") and new_sc not in ("supercore", "non_supercore"):
+                    for sc_key in (
+                        "supercore_status",
+                        "supercore_checked_at",
+                        "supercore_flow_id",
+                        "supercore_flow_key",
+                    ):
+                        if sc_key in old_entry:
+                            target_entry[sc_key] = copy.deepcopy(old_entry[sc_key])
+                old_times = _normalize_supercore_reward_times(
+                    old_entry.get("supercore_reward_times")
+                )
+                new_times = _normalize_supercore_reward_times(
+                    target_entry.get("supercore_reward_times")
+                )
+                if old_times:
+                    merged_times = dict(old_times)
+                    if new_times:
+                        merged_times.update(new_times)
+                    target_entry["supercore_reward_times"] = merged_times
+                bucket[new_key] = target_entry
+            if users_changed:
+                _write_json(self.users_path, updated_users)
+                self.users = updated_users
+
+            state_changed = False
+            for section in ("claims", "supercore_rewards", "notices"):
+                for day_bucket in (self.state.get(section) or {}).values():
+                    if not isinstance(day_bucket, dict) or old_key not in day_bucket:
+                        continue
+                    old_map = day_bucket.pop(old_key)
+                    state_changed = True
+                    if not isinstance(old_map, dict):
+                        continue
+                    target_map = day_bucket.setdefault(new_key, {})
+                    if isinstance(target_map, dict):
+                        for k, v in old_map.items():
+                            target_map.setdefault(k, copy.deepcopy(v))
+            for section in ("probes", "team_checks"):
+                for day_bucket in (self.state.get(section) or {}).values():
+                    if not isinstance(day_bucket, dict) or old_key not in day_bucket:
+                        continue
+                    stamp = day_bucket.pop(old_key)
+                    state_changed = True
+                    day_bucket.setdefault(new_key, stamp)
+            for day_bucket in (self.state.get("ineligible_flows") or {}).values():
+                if not isinstance(day_bucket, dict) or old_key not in day_bucket:
+                    continue
+                old_flows = day_bucket.pop(old_key)
+                state_changed = True
+                if isinstance(old_flows, list):
+                    target_flows = day_bucket.setdefault(new_key, [])
+                    for f in old_flows:
+                        if f not in target_flows:
+                            target_flows.append(f)
+            if state_changed:
+                self._save_state()
     def begin_supercore_reward(
         self, owner_qq: str, task_id: str, day: str | None = None
     ) -> bool:

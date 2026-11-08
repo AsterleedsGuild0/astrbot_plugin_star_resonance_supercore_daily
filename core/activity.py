@@ -18,12 +18,14 @@ from .claims import (
     PANEL_TASKS,
     PANEL_TASK_IDS,
     SUPERCORE_EXCLUSIVE_FLOW_KEYS,
+    SUPERCORE_REWARD_TASK_IDS,
     claim_outcome,
     supercore_identity_from_payload,
 )
 from .credentials import (
-    ActivityNotConfigured, CredentialError, CredentialStore, activity_scope,
-    refresh_wechat_token, request_activity, resolve_claim_role, role_from_member,
+    ActivityNotConfigured, CredentialError, CredentialStore, _wx_uid,
+    activity_scope, refresh_wechat_token, request_activity, resolve_claim_role,
+    role_from_member,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -210,7 +212,7 @@ def _team_snapshot(business: dict, record: dict) -> dict:
     if team["exist"] != 1:
         raise ActivityError("format")
     server_id = _identifier(team.get("team_id"))
-    if str(record.get("team_id")) != server_id:
+    if record.get("team_id") is not None and str(record.get("team_id")) != server_id:
         raise ActivityError("team_mismatch")
     raw_members = team.get("team_mates")
     if (
@@ -275,7 +277,16 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         order.append(member_id)
         uids.add(uid)
         dates.append(stamp)
-    if selves != [record["owner_qq"]]:
+    is_wx_pending = (
+        record["headers"].get("T-ACCOUNT-TYPE") == "wx"
+        and bool(record.get("pending_identity"))
+    )
+    if is_wx_pending:
+        if len(selves) != 1 or not _wx_uid(selves[0]):
+            raise ActivityError("team_mismatch")
+        if identity is not None and selves[0] != record["owner_qq"]:
+            identity["new_owner_qq"] = selves[0]
+    elif selves != [record["owner_qq"]]:
         raise ActivityError("team_mismatch")
     if sum(member["leader"] for member in members.values()) != 1:
         raise ActivityError("format")
@@ -709,7 +720,7 @@ class ActivityService:
         return status
 
     async def _claim_role(
-        self, record: dict, role: dict, team_id: str | None = None
+        self, record: dict, role: dict | None = None, team_id: str | None = None
     ) -> dict:
         try:
             return await resolve_claim_role(
@@ -890,6 +901,62 @@ class ActivityService:
             return results
 
 
+    def _apply_identity_update(
+        self, owner: str, record: dict, identity: dict
+    ) -> str:
+        new_owner = identity.get("new_owner_qq")
+        updated = self.credentials.update_identity(
+            owner, expected_headers=record["headers"], **identity
+        )
+        if not updated:
+            return owner
+        target_owner = str(new_owner or owner).strip()
+        if target_owner != owner:
+            self.store.migrate_owner_state(owner, target_owner)
+            logger.info(
+                "[超核签到] 微信凭证已确认活动身份并迁移 old_owner=%s new_owner=%s team_id=%s",
+                owner,
+                target_owner,
+                identity.get("team_id"),
+            )
+        return target_owner
+
+    async def check_no_team_credential(self, owner_qq: str) -> dict | None:
+        """对「无小队」凭证读一次 522109；若已加入小队则更新身份（微信同步迁移所有者）并返回新记录。"""
+        record = self.credentials.usable(owner_qq)
+        if record is None or not record.get("verified") or record.get("team_id") is not None:
+            return record
+        actual_owner = str(record["owner_qq"])
+        async with self._lock(f"owner:{actual_owner}"):
+            record = self.credentials.usable(actual_owner)
+            if record is None or record.get("team_id") is not None:
+                return record
+            try:
+                business = await self._query(record, "team_info", None)
+                snapshot = _team_snapshot(business, record)
+                identity = snapshot["identity"]
+                if identity is None:
+                    raise ActivityError("missing_role")
+                try:
+                    identity["role"] = await self._claim_role(
+                        record, identity["role"], None
+                    )
+                except ActivityError:
+                    pass
+                target_owner = self._apply_identity_update(
+                    actual_owner, record, identity
+                )
+                fresh = self.credentials.usable(target_owner)
+                if fresh is not None:
+                    self._used(fresh)
+                return fresh
+            except ActivityError as error:
+                if error.code == "no_team":
+                    self._used(record)
+                return self.credentials.usable(actual_owner)
+            except CredentialError:
+                return self.credentials.usable(actual_owner)
+
     async def probe_supercore_identity(
         self, owner_qq: str, *, platform_id: str | None = None
     ) -> str:
@@ -899,7 +966,7 @@ class ActivityService:
         探测结果写 INFO 日志：所有者、流程、判定结果，不写响应原文。
         """
         record = self.credentials.usable(owner_qq)
-        if record is None or not record.get("verified") or record.get("team_id") is None:
+        if record is None or not record.get("verified"):
             return "unknown"
         actual_owner = str(record["owner_qq"])
         try:
@@ -917,14 +984,14 @@ class ActivityService:
                 if record is None:
                     return "unknown"
                 role = record.get("role") or {}
-                if not role:
+                if not role and record.get("team_id") is not None:
                     business = await self._query(record, "team_info", None)
                     identity = _team_snapshot(business, record)["identity"]
                     if identity is None:
                         raise ActivityError("missing_role")
                     role = identity["role"]
-                    self.credentials.update_identity(
-                        actual_owner, expected_headers=record["headers"], **identity
+                    actual_owner = self._apply_identity_update(
+                        actual_owner, record, identity
                     )
                     record = self.credentials.usable(actual_owner) or record
                 corrected_role = await self._claim_role(record, role, None)
@@ -933,7 +1000,7 @@ class ActivityService:
                         actual_owner,
                         expected_headers=record["headers"],
                         team_id=record.get("team_id"),
-                        team_name=record.get("team_name", ""),
+                        team_name=record.get("team_name"),
                         role=corrected_role,
                         nickname=record.get("nickname", ""),
                         avatar=record.get("avatar", ""),
@@ -1006,11 +1073,10 @@ class ActivityService:
         identity = snapshot.pop("identity")
         if identity is not None:
             try:
-                self.credentials.update_identity(
-                    record["owner_qq"],
-                    expected_headers=record["headers"],
-                    **identity,
+                new_owner = self._apply_identity_update(
+                    record["owner_qq"], record, identity
                 )
+                record["owner_qq"] = new_owner
             except CredentialError:
                 raise ActivityError("storage") from None
         return snapshot
@@ -1041,13 +1107,23 @@ class ActivityService:
         name: str = "",
         group_members: list[dict],
     ) -> dict:
-        record = self._credential(registrant)
+        record = self.credentials.usable(registrant)
+        if record is None or (
+            record.get("team_id") is None
+            and self.credentials.usable_for_initiator(registrant) is not None
+        ):
+            alt = self.credentials.usable_for_initiator(registrant)
+            if alt is not None:
+                record = alt
+        if record is None:
+            raise ActivityError("no_credential")
         snapshot = await self._snapshot(record)
         self._unique(snapshot)
-        self._used(record)
+        fresh = self.credentials.usable(record["owner_qq"]) or record
+        self._used(fresh)
         initial_mappings = (
-            {record["owner_qq"]: registrant}
-            if record["owner_qq"] != registrant
+            {fresh["owner_qq"]: registrant}
+            if fresh["owner_qq"] != registrant
             else None
         )
         try:
@@ -1560,10 +1636,15 @@ class ActivityService:
                 "invalid_credential": "invalid_credential",
             }.get(error.code, "failed")
 
+        supercore_only = all(
+            task in SUPERCORE_REWARD_TASK_IDS for task in selected
+        )
         record = self.credentials.usable(owner_qq)
-        if record is None or record.get("team_id") is None:
-            record = self.credentials.usable_for_initiator(owner_qq)
-        if record is None or record.get("team_id") is None:
+        if record is None or (not supercore_only and record.get("team_id") is None):
+            alt = self.credentials.usable_for_initiator(owner_qq)
+            if alt is not None and (supercore_only or alt.get("team_id") is not None):
+                record = alt
+        if record is None or (not supercore_only and record.get("team_id") is None):
             for task in selected:
                 finish(task, "no_credential")
             return result
@@ -1595,7 +1676,11 @@ class ActivityService:
                 record = self.credentials.usable(actual_owner)
                 if record is None:
                     raise ActivityError("no_credential")
-                record, quota = await self._panel_prepare(record, team_id)
+                record, quota = await self._panel_prepare(
+                    record, team_id, require_team=not supercore_only
+                )
+                actual_owner = str(record["owner_qq"])
+                result["owner_qq"] = actual_owner
                 if not isinstance(quota.get("holdList"), dict):
                     raise ActivityError("format")
             except (CredentialError, ActivityError) as error:
@@ -2009,19 +2094,35 @@ class ActivityService:
             existing = None
         return existing if existing and not existing.get("invalid") else None
 
-    async def _panel_prepare(self, record: dict, team_id: str | None) -> tuple[dict, dict]:
+    async def _panel_prepare(
+        self, record: dict, team_id: str | None, *, require_team: bool = True
+    ) -> tuple[dict, dict]:
         """Correct the role once, then read the shared quota table once."""
-        owner = record["owner_qq"]
+        owner = str(record["owner_qq"])
+        if record.get("team_id") is None and not require_team:
+            role = await self._claim_role(record, record.get("role") or {}, team_id)
+            updated = self.credentials.update_identity(
+                owner,
+                expected_headers=record["headers"],
+                team_id=None,
+                team_name=None,
+                role=role,
+                nickname=record.get("nickname", ""),
+                avatar=record.get("avatar", ""),
+            )
+            fresh = self.credentials.usable(owner)
+            if not updated or fresh is None:
+                raise ActivityError("no_credential")
+            quota = await self._query(fresh, "quota", team_id)
+            return fresh, quota
         business = await self._query(record, "team_info", team_id)
         identity = _team_snapshot(business, record)["identity"]
         if identity is None:
             raise ActivityError("missing_role")
         identity["role"] = await self._claim_role(record, identity["role"], team_id)
-        updated = self.credentials.update_identity(
-            owner, expected_headers=record["headers"], **identity
-        )
-        fresh = self.credentials.usable(owner)
-        if not updated or fresh is None:
+        target_owner = self._apply_identity_update(owner, record, identity)
+        fresh = self.credentials.usable(target_owner)
+        if fresh is None:
             raise ActivityError("no_credential")
         quota = await self._query(fresh, "quota", team_id)
         if team_id is not None:
