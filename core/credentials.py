@@ -1189,7 +1189,7 @@ async def refresh_wechat_token(
                 payload = await response.json(content_type=None)
             except (ValueError, TypeError):
                 log_response("GET", visible_url, response.status, started, failed=True)
-                raise CredentialError("activity", "invalid_credential") from None
+                raise CredentialError("network") from None
             if isinstance(payload, dict):
                 for field in ("access_token", "refresh_token"):
                     if isinstance(payload.get(field), str) and payload[field]:

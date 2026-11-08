@@ -523,20 +523,35 @@ class ActivityService:
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
+    def _sync_refreshed_record(self, record: dict, fresh: dict) -> None:
+        record["headers"] = fresh["headers"]
+        if "revision" in fresh:
+            record["revision"] = fresh["revision"]
+        if "refresh_token" in fresh:
+            record["refresh_token"] = fresh["refresh_token"]
+
     async def _try_refresh_credential(self, record: dict) -> bool:
         """Attempt a single official WeChat refresh_token renewal when 7001 occurs.
 
-        If successful, mutates `record` in place (headers and refresh_token) and
-        persists the updated tokens in `self.credentials`.
+        - Network errors, timeouts, or 5xx responses from WeChat raise CredentialError("network")
+          so callers treat the failure as a transient network error and keep the credential.
+        - Concurrent refresh: if another request has already updated the credential's revision
+          (or headers), adopt the fresh credential and return True without calling WeChat again.
+        - Only explicit errcode/invalid token responses return False so the caller marks invalid.
         """
         owner = record.get("owner_qq")
         current = self.credentials.get(owner) if owner else None
+        if not current or current.get("invalid"):
+            return False
+        if current.get("headers", {}).get("T-ACCOUNT-TYPE") != "wx":
+            return False
         if (
-            not current
+            (record.get("revision") and current.get("revision") != record.get("revision"))
             or current.get("headers") != record.get("headers")
-            or not current.get("refresh_token")
-            or current["headers"].get("T-ACCOUNT-TYPE") != "wx"
         ):
+            self._sync_refreshed_record(record, current)
+            return True
+        if not current.get("refresh_token"):
             return False
         try:
             new_access, new_refresh = await refresh_wechat_token(
@@ -544,26 +559,24 @@ class ActivityService:
                 current["refresh_token"],
                 client=self.client,
             )
-            updated = self.credentials.update_tokens(
-                owner,
-                expected_headers=current["headers"],
-                access_token=new_access,
-                refresh_token=new_refresh,
-            )
-            if not updated:
-                return False
-            fresh = self.credentials.get(owner)
-            if not fresh or fresh.get("invalid"):
-                return False
-            record["headers"] = fresh["headers"]
-            if "revision" in fresh:
-                record["revision"] = fresh["revision"]
-            if "refresh_token" in fresh:
-                record["refresh_token"] = fresh["refresh_token"]
-            logger.debug("[超核签到] 微信凭证已自动续期 owner=%s", owner)
-            return True
-        except CredentialError:
+        except CredentialError as error:
+            if error.category == "network":
+                raise
             return False
+        updated = self.credentials.update_tokens(
+            owner,
+            expected_headers=current["headers"],
+            access_token=new_access,
+            refresh_token=new_refresh,
+        )
+        fresh = self.credentials.get(owner)
+        if not fresh or fresh.get("invalid"):
+            return False
+        if not updated and fresh.get("headers") == current.get("headers"):
+            return False
+        self._sync_refreshed_record(record, fresh)
+        logger.debug("[超核签到] 微信凭证已自动续期 owner=%s", owner)
+        return True
 
     def _owner_platforms(
         self, record: dict, team_id: str | None = None
@@ -704,13 +717,13 @@ class ActivityService:
             )
         except CredentialError as error:
             if error.reason == "invalid_credential":
-                if await self._try_refresh_credential(record):
-                    try:
+                try:
+                    if await self._try_refresh_credential(record):
                         return await resolve_claim_role(
                             record["headers"], role, client=self.client, scope=self.scope()
                         )
-                    except CredentialError as retry_error:
-                        error = retry_error
+                except CredentialError as retry_error:
+                    error = retry_error
             if error.reason == "invalid_credential":
                 try:
                     invalidated = self.credentials.mark_invalid(
@@ -763,8 +776,8 @@ class ActivityService:
             ) from None
         except ActivityError as error:
             if error.code == "invalid_credential":
-                if await self._try_refresh_credential(record):
-                    try:
+                try:
+                    if await self._try_refresh_credential(record):
                         payload = await request_activity(
                             record["headers"],
                             flow_id,
@@ -775,14 +788,14 @@ class ActivityService:
                             scope=scope,
                         )
                         return _business(payload, flow_id, team_flows=scope["team_ids"])
-                    except CredentialError as retry_cred_error:
-                        if retry_cred_error.reason == "missing_role":
-                            raise ActivityError("missing_role") from None
-                        raise ActivityError(
-                            "network" if retry_cred_error.category == "network" else "format"
-                        ) from None
-                    except ActivityError as retry_error:
-                        error = retry_error
+                except CredentialError as retry_cred_error:
+                    if retry_cred_error.reason == "missing_role":
+                        raise ActivityError("missing_role") from None
+                    raise ActivityError(
+                        "network" if retry_cred_error.category == "network" else "format"
+                    ) from None
+                except ActivityError as retry_error:
+                    error = retry_error
                 if error.code == "invalid_credential":
                     try:
                         invalidated = self.credentials.mark_invalid(
