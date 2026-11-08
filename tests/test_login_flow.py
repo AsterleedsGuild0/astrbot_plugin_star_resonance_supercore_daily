@@ -385,6 +385,12 @@ def test_successful_passive_scan_records_consent_without_proactive_send(
 
     monkeypatch.setattr(module, "QRLogin", SuccessfulLogin)
 
+    async def probe_identity(*args, **kwargs):
+        return "unknown"
+
+    # 本测试只验登录回执；身份探测的真实请求与失效通知由超核专项测试覆盖。
+    monkeypatch.setattr(plugin.activity, "probe_supercore_identity", probe_identity)
+
     async def scenario():
         await collect(plugin.cmd_login(private()))
         consent = private("同意")
