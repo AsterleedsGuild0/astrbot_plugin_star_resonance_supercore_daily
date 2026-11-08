@@ -2155,6 +2155,75 @@ def test_claim_team_rewards_claims_gift_and_reached_tiers_then_confirms(harness)
     asyncio.run(run())
 
 
+def test_claim_daily_then_team_rewards_persists_gift_state_for_reuse_today_claim(harness):
+    """同一时刻先领每日签到（此时成行礼 remain=1）、再领成行礼与档位礼包后，reuse_today_claim=True 刷新仍保持成行礼与档位已领。"""
+    async def run():
+        at = datetime(2026, 11, 9, 9, 50, tzinfo=TZ)
+        harness.clock.value = at
+        team = await harness.create()
+        harness.client.calls.clear()
+        harness.client.responses.extend([
+            # 1) claim_daily: 此时 522114 刚领完，但 522113 与 522116 的 remain 仍为 1
+            info(),
+            quota(rewards={
+                "522113": {"remain": 1},
+                "522114": {"remain": 1},
+                "522116": {"remain": 1},
+                "522117": {"remain": 1},
+            }),
+            envelope({"ret": 0, "msg": "ok"}),
+            quota(rewards={
+                "522113": {"remain": 1},
+                "522114": {"remain": 0},
+                "522116": {"remain": 1},
+                "522117": {"remain": 1},
+            }),
+            # 2) claim_team_rewards: 领取 522113 与 522116，复查 521971 均变为 remain=0
+            info(),
+            quota(rewards={
+                "522113": {"remain": 1},
+                "522114": {"remain": 0},
+                "522116": {"remain": 1},
+                "522117": {"remain": 1},
+            }),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包：冒险者集结礼"}),
+            envelope({"ret": 0, "msg": "恭喜您获得了礼包"}),
+            quota(rewards={
+                "522113": {"remain": 0},
+                "522114": {"remain": 0},
+                "522116": {"remain": 0},
+                "522117": {"remain": 1},
+            }),
+        ])
+        daily_res = await harness.service.claim_daily(
+            team["team_id"], slot="09:50", day="2026-11-09"
+        )
+        assert daily_res[2]["status"] == "claimed"
+        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["status"] == "pending"
+        assert harness.store.get_team(team["team_id"])["gift_states"]["403"]["rewards"]["10"] == "unclaimed"
+
+        reward_res = await harness.service.claim_team_rewards(
+            team["team_id"], at=at, sleep=SleepRecorder()
+        )
+        assert reward_res[2]["status"] == "claimed"
+        assert reward_res[2]["rewards"] == {"gift": "claimed", "10": "claimed"}
+
+        calls_before_refresh = len(harness.client.calls)
+        refreshed = await harness.service.refresh_gifts(
+            team["team_id"], reuse_today_claim=True
+        )
+        assert len(harness.client.calls) == calls_before_refresh
+        state = refreshed["gift_states"]["403"]
+        assert state["checkin"] == "done"
+        assert state["claim_status"] == "claimed"
+        assert state["claim_at"] == "2026-11-09T09:50:00+08:00"
+        assert state["status"] == "claimed"
+        assert state["rewards"]["10"] == "claimed"
+        assert state["rewards"]["50"] == "unclaimed"
+
+    asyncio.run(run())
+
+
 def test_claim_team_rewards_skips_write_when_everything_already_claimed(harness):
     async def run():
         team = await harness.create()

@@ -1766,6 +1766,10 @@ class ActivityService:
                         row["rewards"] = claimed
                         row["status"] = _rollup_reward_status(claimed)
                         self._used(record)
+                        self._panel_persist(
+                            team_id, member_id, [], quota, record, moment,
+                            notify_receipts=False,
+                        )
                     except CredentialError as error:
                         if error.category == "network":
                             row["status"] = "failed"
