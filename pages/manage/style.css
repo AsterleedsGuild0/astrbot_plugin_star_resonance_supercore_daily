@@ -2829,23 +2829,29 @@ h1 {
 .credential-account-type { white-space: nowrap; }
 .credential-identity-note { color: var(--ink-3); font-size: 10px; font-weight: 400; }
 
-.credential-supercore-badge {
+.credential-supercore-badge,
+.credential-mode-badge {
+  --credential-badge-color: var(--gold);
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--credential-badge-color) 45%, transparent);
   border-radius: 5px;
-  background: color-mix(in srgb, var(--gold) 12%, var(--surface));
-  color: var(--gold);
+  background: color-mix(in srgb, var(--credential-badge-color) 12%, var(--surface));
+  color: var(--credential-badge-color);
   font-size: 10px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.credential-supercore-badge svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.credential-supercore-badge svg,
+.credential-mode-badge svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.credential-mode-badge.is-team { --credential-badge-color: var(--accent); }
+.credential-mode-badge.is-personal { --credential-badge-color: #62c8c5; }
+[data-scheme="light"] .credential-mode-badge.is-personal { --credential-badge-color: #167d83; }
+.credential-mode-badge.is-inactive { --credential-badge-color: var(--warn); }
 .credential-route { margin: 9px 0 0 42px; }
-.credential-route .status { font-size: 10px; padding: 1px 6px; }
 .credential-route .cell-sub { margin-top: 3px; font-size: 11px; }
 
 .credential-status { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; }

@@ -61,6 +61,8 @@ const ICONS = {
   crown: '<svg class="captain-crown" viewBox="0 0 28 22" aria-hidden="true"><path d="M3 6 9 10 14 2 19 10 25 6 22 19H6Z"/></svg>',
   shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg>',
   trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></svg>',
+  person: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3.5"/><path d="M5 21v-3a7 7 0 0 1 14 0v3"/></svg>',
+  people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6M18 13a5 5 0 0 1 3 5v3"/></svg>',
 };
 
 function esc(value) {
@@ -1268,14 +1270,14 @@ function credentialTime(value) {
 function claimModeCell(row) {
   const mode = row.claim_mode || (row.team_id != null && row.team_id !== "" ? "personal" : "inactive");
   if (mode === "team") {
-    return '<span class="status">按小队领取</span>';
+    return `<span class="credential-mode-badge is-team" title="每日签到随已登记小队执行；超核专属奖励仍按个人时刻领取">${ICONS.people}<span>按小队领取</span></span>`;
   }
   if (mode === "personal") {
     const group = row.delivery_group_name || row.delivery_group_id || "";
     const sub = group ? `<span class="cell-sub">投递群：${esc(group)}</span>` : "";
-    return `<span class="status status-personal">按个人领取</span>${sub}`;
+    return `<span class="credential-mode-badge is-personal" title="未纳入已登记小队，按本人凭证独立领取">${ICONS.person}<span>按个人领取</span></span>${sub}`;
   }
-  return '<span class="status status-warn">未满足前提</span>';
+  return `<span class="credential-mode-badge is-inactive" title="尚不满足普通自动领取前提，请检查凭证、小队关联与投递群">${ICONS.alert}<span>未满足领取条件</span></span>`;
 }
 
 function claimEntryFor(rowOrOwner) {
