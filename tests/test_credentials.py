@@ -217,7 +217,9 @@ def test_entire_record_encrypted_reopen_modes_and_no_logs(tmp_path, caplog):
         "invalid",
         "origin_platform_id",
         "origin_group_id",
+        "account_type",
     }
+    assert row["account_type"] == "qc"
     assert row["verified"] is True and row["invalid"] is False
     assert datetime.fromisoformat(row["last_used_at"]).tzinfo is not None
     assert row["consent_at"] == CONSENT_AT

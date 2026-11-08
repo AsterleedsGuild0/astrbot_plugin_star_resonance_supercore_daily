@@ -675,7 +675,7 @@ def test_unknown_identity_paused_on_not_supercore_and_share_stops_when_rejected(
     reason="Node.js is needed to exercise the shipped static UI",
 )
 def test_manage_ui_renders_supercore_gold_ring_tooltip_and_non_supercore_picker():
-    """用 Node VM 执行管理页渲染函数：验证队员卡片、个人领取卡片、凭证页三处只给超核成员加金色描边与悬停提示，且非超核成员代领弹窗标注「非超核」并默认不勾超核任务。"""
+    """验证队员与个人领取卡片的超核描边、凭证页账号金色徽标，以及非超核代领任务默认不勾选。"""
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     script = r"""
 const fs = require("fs");
@@ -865,10 +865,11 @@ for (const scheme of ["light", "dark"]) {
   assert(context.p1HTML.includes('title="超核玩家（依据：累登礼 7 天，2026-11-08）"'));
   assert(!context.p2HTML.includes("is-supercore"));
 
-  // 3) 凭证页：只有超核行头像有 is-supercore 和悬停提示，且显示默认 21:00；非超核行输入框禁用
+  // 3) 凭证页：金色徽标只属于扫码账号，不给关联群成员标超核；默认 21:00，非超核禁用。
   const row1001 = context.credHTML.split('data-owner-row="1001"')[1].split("</tr>")[0];
   const row1002 = context.credHTML.split('data-owner-row="1002"')[1].split("</tr>")[0];
-  assert(row1001.includes("is-supercore"));
+  assert(row1001.split("</th>")[0].includes("credential-supercore-badge is-supercore"));
+  assert(!row1001.split('class="credential-initiator"')[1].split("</td>")[0].includes("is-supercore"));
   assert(row1001.includes('title="超核玩家（依据：每日登录礼，2026-11-05）"'));
   assert(row1001.includes('value="21:00"'));
   assert(!row1002.includes("is-supercore"));

@@ -1,0 +1,157 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from core.credentials import CredentialStore
+from test_credentials import HEADERS, OTHER, save
+
+
+@pytest.mark.parametrize("account_type", ["qc", "wx"])
+def test_credential_rows_expose_account_type_without_secrets(tmp_path, account_type):
+    store = CredentialStore(tmp_path)
+    save(store, owner=OTHER, headers={**HEADERS, "T-ACCOUNT-TYPE": account_type})
+    row = store.rows()[0]
+    assert row["account_type"] == account_type
+    assert set(row).isdisjoint({"headers", "role", "refresh_token", "revision"})
+    assert HEADERS["T-ACCESS-TOKEN"] not in json.dumps(row)
+    assert HEADERS["T-OPENID"] not in json.dumps(row)
+
+
+HARNESS = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const credential = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
+const elements = {
+  "credentials-list": {innerHTML: "", setAttribute() {}, querySelectorAll: () => []},
+};
+const posted = [];
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {apiPost: async (path, body) => {
+    posted.push({path, body});
+    return {supercore_reward_times: {daily_login_reward: "21:00", ...body.supercore_reward_times}};
+  }}},
+  document: {documentElement: {dataset: {scheme: "light"}}, addEventListener() {},
+    getElementById: id => elements[id]},
+  Intl, Date, Set, Map, URL, console, encodeURIComponent,
+});
+vm.runInContext(prefix + "\n" + credential, context);
+vm.runInContext(`
+credentials.consent = "虚构测试说明";
+credentials.rows = [{owner_qq: "990000001", initiator_qq: "990000011", account_type: "wx", nickname: "微信扫码账号",
+  team_id: 81001, team_name: "虚构小队", platform_id: "preview", claim_mode: "personal", delivery_group_name: "虚构群",
+  supercore_status: "supercore", supercore_tooltip: "超核玩家（依据：累登礼）", verified: true, invalid: false,
+  today_claim: {status: "claimed"}, supercore_reward_times: {daily_login_reward: "21:00"}},
+  {owner_qq: "990000002", initiator_qq: "990000012", account_type: "qc", supercore_status: "non_supercore", verified: false, invalid: true},
+  {owner_qq: "wx_fictional_uid", initiator_qq: "990000013", account_type: "wx", supercore_status: "unknown"}];
+`, context);
+"""
+
+
+def run_node(script):
+    if not shutil.which("node"):
+        pytest.skip("Node.js is needed to exercise the shipped static UI")
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    subprocess.run(
+        [shutil.which("node"), "-e", HARNESS + script, str(app)],
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+
+
+def test_credential_ui_badge_account_types_status_order_and_picker_metadata():
+    run_node(r"""
+vm.runInContext('renderCredentials()', context);
+const html = elements["credentials-list"].innerHTML;
+const wx = html.split('data-owner-row="990000001"')[1].split("</tr>")[0];
+const qq = html.split('data-owner-row="990000002"')[1].split("</tr>")[0];
+const ownerCell = wx.split('</th>')[0];
+assert(ownerCell.includes('credential-supercore-badge'));
+assert(ownerCell.includes('微信 · UID'));
+assert(!ownerCell.includes('qlogo.cn'), "numeric WeChat UID must not request a QQ avatar");
+assert(wx.includes('nk=990000011'), "linked group member remains a QQ identity");
+assert(qq.includes('QQ') && qq.includes('nk=990000002'));
+assert(!qq.includes('credential-supercore-badge'));
+assert(wx.includes('credential-status is-ok'));
+assert(qq.includes('credential-status is-bad'));
+const head = html.split('</thead>')[0];
+assert(!head.includes('领取方式'));
+assert(head.indexOf('今日领取') < head.indexOf('核对结果'));
+assert(head.indexOf('核对结果') < head.indexOf('超核专属奖励'));
+assert(head.includes('凭证有效') && !head.includes('失效状态'));
+assert(wx.includes('按个人领取') && wx.includes('投递群：虚构群'));
+assert(wx.includes('data-empty-label="已关闭"') && wx.includes('data-floating="true"'));
+assert(!html.includes('save-rewards') && !html.includes('保存时刻'));
+assert(wx.includes('credential-delete') && wx.includes('aria-label="删除 微信扫码账号 的凭证"'));
+const paused = qq.split('data-reward-task="daily_login_reward"')[1].split('/>')[0];
+assert(paused.includes('disabled'));
+""")
+
+
+def test_credential_reward_autosave_patch_lock_rollback_and_clear():
+    run_node(r"""
+(async () => {
+  vm.runInContext(`
+    this.syncs = []; this.toasts = [];
+    syncCredentialRewards = (owner, id) => syncs.push({owner, id});
+    showToast = (message, kind) => toasts.push({message, kind});
+    this.input = {id: "reward-1", value: "22:30", disabled: false,
+      dataset: {owner: "990000001", platform: "preview", rewardTask: "daily_spend_reward"}, closest: () => null};
+  `, context);
+  await vm.runInContext('saveCredentialReward(input)', context);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].path, 'panel/user-settings');
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[0].body.supercore_reward_times)), {daily_spend_reward: '22:30'});
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_spend_reward', context), '22:30');
+  await vm.runInContext('input.value = ""; saveCredentialReward(input)', context);
+  assert.equal(posted[1].body.supercore_reward_times.daily_spend_reward, '');
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_login_reward', context), '21:00');
+  await vm.runInContext('input.value = "00:10"; saveCredentialReward(input)', context);
+  assert.equal(posted.length, 2, 'invalid time must not be posted');
+  vm.runInContext(`
+    bridge.apiPost = () => new Promise((resolve, reject) => {this.resolveSave=resolve; this.rejectSave=reject;});
+    input.value = "23:00";
+  `, context);
+  const pending = vm.runInContext('saveCredentialReward(input)', context);
+  await vm.runInContext('saveCredentialReward(input)', context);
+  assert(vm.runInContext('credentials.savingRewards.has("990000001")', context));
+  vm.runInContext('rejectSave(new Error("模拟网络失败"))', context);
+  await pending;
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_spend_reward', context), '');
+  assert(!vm.runInContext('credentials.savingRewards.has("990000001")', context));
+  assert(vm.runInContext('credentials.rewardErrors.get("990000001")', context).includes('模拟网络失败'));
+  vm.runInContext('bridge.apiPost = async () => ({}); input.value = "23:30";', context);
+  await vm.runInContext('saveCredentialReward(input)', context);
+  assert(vm.runInContext('credentials.rewardErrors.get("990000001")', context).includes('未确认保存'));
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_spend_reward', context), '');
+})().catch(error => {console.error(error); process.exit(1);});
+""")
+
+
+def test_credential_delete_requires_modal_confirmation():
+    run_node(r"""
+const listeners = {};
+const list = elements['credentials-list'];
+list.addEventListener = (event, handler) => {listeners[event] = handler;};
+const handler = full.split('$("credentials-list").addEventListener("click", (event) => {')[1]
+  .split('async function deleteCredential(owner)')[0];
+vm.runInContext(`
+  this.deleted = [];
+  closeCredentialForm = () => {};
+  closePickerMenus = () => {};
+  openConfirm = (options) => {this.confirmation = options;};
+  deleteCredential = async owner => deleted.push(owner);
+`, context);
+vm.runInContext('$("credentials-list").addEventListener("click", (event) => {' + handler, context);
+listeners.click({target: {closest: () => ({disabled: false, dataset: {owner: '990000001'}})}});
+assert.equal(context.deleted.length, 0);
+assert(context.confirmation.title.includes('删除'));
+assert(context.confirmation.text.includes('QQ / 微信授权'));
+assert.equal(context.confirmation.confirmText, '确认删除');
+context.confirmation.onConfirm();
+assert.deepEqual(Array.from(context.deleted), ['990000001']);
+""")
