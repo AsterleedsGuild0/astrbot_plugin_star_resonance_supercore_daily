@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import AsyncExitStack
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
@@ -646,7 +647,17 @@ class ActivityService:
         *,
         daily_flow_id: int | None = None,
         team_id: str | None = None,
+        fallback_day: str | None = None,
     ) -> str:
+        def check_deadline() -> None:
+            if fallback_day is not None and not timeutil.within_claim_day(
+                self.clock(), fallback_day,
+                self.store.settings_snapshot().get("month_end_reset_time") or "",
+            ):
+                raise ActivityError("claim_deadline")
+
+        check_deadline()
+        claim_day = timeutil.today(self.clock())
         scope = self.scope()
         payload = await request_activity(
             record["headers"],
@@ -662,6 +673,7 @@ class ActivityService:
         )
         if status == "invalid_credential":
             if await self._try_refresh_credential(record):
+                check_deadline()
                 payload = await request_activity(
                     record["headers"],
                     flow_id,
@@ -677,6 +689,10 @@ class ActivityService:
         self._record_supercore_identity_from_payload(
             record, flow_id, payload, scope=scope, team_id=team_id
         )
+        if status == "ineligible":
+            self.store.record_flow_ineligible(
+                str(record["owner_qq"]), int(flow_id), claim_day
+            )
         return status
 
     async def _claim_role(
@@ -1484,6 +1500,8 @@ class ActivityService:
         interval: float = 1.0,
         sleep=None,
         on_progress=None,
+        team_id: str | None = None,
+        fallback: bool = False,
     ) -> dict:
         """Run selected panel tasks with the owner's own credential and owner lock.
 
@@ -1540,32 +1558,69 @@ class ActivityService:
         result["owner_qq"] = actual_owner
         wait = self._sleep if sleep is None else sleep
         cache = {} if points_cache is None else points_cache
-        async with self._lock(f"owner:{actual_owner}"):
+        async with AsyncExitStack() as locks:
+            if team_id is not None:
+                await locks.enter_async_context(self._lock(team_id))
+            await locks.enter_async_context(self._lock(f"owner:{actual_owner}"))
+            member_id = None
+            if team_id is not None:
+                team = self._team(team_id)
+                member_id = next(
+                    (
+                        key for key, mate in (team.get("activity_members") or {}).items()
+                        if mate.get("uid") == actual_owner
+                    ),
+                    None,
+                )
+                if (
+                    member_id is None
+                    or str(record["team_id"]) != str(team.get("server_team_id"))
+                ):
+                    raise ActivityError("team_mismatch")
             try:
                 # Re-read after waiting: another run may have invalidated it.
                 record = self.credentials.usable(actual_owner)
                 if record is None:
                     raise ActivityError("no_credential")
-                record, quota = await self._panel_prepare(record, None)
+                record, quota = await self._panel_prepare(record, team_id)
                 if not isinstance(quota.get("holdList"), dict):
                     raise ActivityError("format")
             except (CredentialError, ActivityError) as error:
                 result["status"] = failure(error)
                 for task in selected:
                     finish(task, result["status"])
+                if member_id is not None:
+                    self._panel_persist(team_id, member_id, result["tasks"], None, record, at)
                 return result
+            initial_quota = quota
             wrote = False
 
             async def send_write(active_record, flow, *, daily_flow_id=None):
                 nonlocal wrote
+                if fallback and self.store.flow_ineligible(actual_owner, flow, timeutil.today(at)):
+                    return "ineligible"
                 if wrote:
                     await wait(interval)
+                if fallback and flow in {allowed.get(key) for key in SUPERCORE_EXCLUSIVE_FLOW_KEYS}:
+                    if any(
+                        self.store.supercore_identity(plat, actual_owner)["status"] == "non_supercore"
+                        for plat in self._owner_platforms(active_record, team_id)
+                    ):
+                        return "not_supercore"
                 wrote = True
                 return await self._write_outcome(
-                    active_record, flow, daily_flow_id=daily_flow_id
+                    active_record, flow, daily_flow_id=daily_flow_id, team_id=team_id,
+                    fallback_day=timeutil.today(at) if fallback else None,
                 )
 
             for index, task in enumerate(selected):
+                if fallback and not timeutil.within_claim_day(
+                    self.clock(), timeutil.today(at),
+                    self.store.settings_snapshot().get("month_end_reset_time") or "",
+                ):
+                    for rest in selected[index:]:
+                        finish(rest, "failed")
+                    break
                 if on_progress is not None:
                     on_progress(task, None)
                 try:
@@ -1591,17 +1646,17 @@ class ActivityService:
                         status = "ineligible"
                     elif task == "daily_checkin":
                         status, quota = await self._panel_daily(
-                            record, quota, None, send_write
+                            record, quota, team_id, send_write
                         )
                     elif task == "daily_task":
                         status, quota = await self._panel_share(
-                            record, quota, None, flows, send_write
+                            record, quota, team_id, flows, send_write
                         )
                     else:
                         details = {}
                         try:
                             status, quota = await self._panel_rewards(
-                                record, quota, None, flows, send_write,
+                                record, quota, team_id, flows, send_write,
                                 details=details,
                             )
                         finally:
@@ -1631,6 +1686,11 @@ class ActivityService:
                     "unknown" if remaining is None else "done" if remaining == 0 else "pending"
                 )
                 self._used(record)
+            if member_id is not None:
+                self._panel_persist(
+                    team_id, member_id, result["tasks"], quota, record, at,
+                    initial_quota=initial_quota, notify_receipts=not fallback,
+                )
             return result
 
     async def claim_team_rewards(
@@ -2185,6 +2245,7 @@ class ActivityService:
         at: datetime,
         *,
         initial_quota: dict | None = None,
+        notify_receipts: bool = True,
     ) -> None:
         """Persist the run once; only the daily sign-in result is a claim record.
 
@@ -2243,7 +2304,7 @@ class ActivityService:
         panel_claimed = self._panel_claimed_receipts(
             team, member_id, results, state, initial_quota
         )
-        if panel_claimed:
+        if panel_claimed and notify_receipts:
             try:
                 self.store.mark_auto_claimed(
                     team_id, panel_claimed, timeutil.today(at)

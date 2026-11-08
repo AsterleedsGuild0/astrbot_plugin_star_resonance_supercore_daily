@@ -32,6 +32,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # 领取时刻来源：derive 沿用「提醒时刻前 N 分钟」，custom 用下面的独立列表。
     "claim_time_source": "derive",
     "claim_times": [],
+    "fallback_claim_time": "23:30",
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
@@ -436,6 +437,19 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
             raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
         merged[key] = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
 
+    fallback = merged.get("fallback_claim_time", "23:30")
+    if not isinstance(fallback, str):
+        raise SettingsError("兜底领取时刻格式应为 HH:MM，留空表示关闭")
+    fallback = fallback.strip()
+    fallback_parsed = timeutil.parse_hhmm(fallback) if fallback else None
+    if fallback and fallback_parsed is None:
+        raise SettingsError("兜底领取时刻格式应为 HH:MM，留空表示关闭")
+    if fallback_parsed and fallback_parsed > (23, 45):
+        raise SettingsError("兜底领取时刻不能晚于 23:45")
+    merged["fallback_claim_time"] = (
+        f"{fallback_parsed[0]:02d}:{fallback_parsed[1]:02d}" if fallback_parsed else ""
+    )
+
     for legacy_key in LEGACY_REWARD_TIME_KEYS:
         merged.pop(legacy_key, None)
     # 月末重置会解散小队并清空活动地址，必须晚于总结，否则总结必然发不出去。
@@ -443,6 +457,8 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     reset_parsed = timeutil.parse_hhmm(merged.get("month_end_reset_time") or "")
     if summary_parsed and reset_parsed and summary_parsed >= reset_parsed:
         raise SettingsError("月末总结时刻必须早于月末失效解散时刻")
+    if fallback_parsed and reset_parsed and fallback_parsed >= reset_parsed:
+        raise SettingsError("兜底领取时刻必须早于月末失效解散时刻")
 
     check_times = merged.get("activity_link_check_times")
     if not isinstance(check_times, list) or not all(
@@ -570,6 +586,12 @@ class Store:
         elif "reminder_times" in loaded_settings:
             logger.warning("[超核签到] 丢弃不合规的旧提醒时刻设置")
             loaded_settings.pop("reminder_times", None)
+        # 旧实例可能已把月末解散提前到 23:30 之前；不改其重置安排，禁用新增兜底。
+        if "fallback_claim_time" not in loaded_settings:
+            reset = timeutil.parse_hhmm(loaded_settings.get("month_end_reset_time") or "")
+            if reset and reset <= (23, 30):
+                loaded_settings["fallback_claim_time"] = ""
+                logger.warning("[超核签到] 旧月末解散时刻不晚于 23:30，兜底领取默认关闭")
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
         if (had_legacy_binding_keys or had_legacy_reward_keys) and self.settings_path.exists():
             self._save_settings()
@@ -1958,6 +1980,8 @@ class Store:
                 "status": status,
                 "at": self._clock().isoformat(timespec="seconds"),
             }
+            if slot == "fallback":
+                slots[str(slot)]["source"] = "fallback"
             if tasks is not None:
                 slots[str(slot)]["tasks"] = [
                     {"task": row["task"], "status": row["status"]}
@@ -1996,6 +2020,28 @@ class Store:
                     latest["rewards"] = rewards
                 result[owner] = latest
             return result
+
+    def last_fallback_claims(self) -> dict[str, dict]:
+        """保留本期最近一次兜底详情供次日查看，不混入今日签到状态。"""
+        with self._locked():
+            result: dict[str, dict] = {}
+            for day, owners in sorted(self.state["claims"].items()):
+                for owner, slots in owners.items():
+                    if isinstance(slots.get("fallback"), dict):
+                        result[owner] = {"day": day, **copy.deepcopy(slots["fallback"])}
+            return result
+
+    def record_flow_ineligible(self, owner: str, flow: int, day: str) -> None:
+        """保留已明确无资格的逐流程结果，兜底不重放，次日重新判断。"""
+        with self._locked():
+            flows = self.state.setdefault("ineligible_flows", {}).setdefault(day, {}).setdefault(str(owner), [])
+            if flow not in flows:
+                flows.append(flow)
+                self._save_state()
+
+    def flow_ineligible(self, owner: str, flow: int, day: str) -> bool:
+        with self._locked():
+            return flow in self.state.get("ineligible_flows", {}).get(day, {}).get(str(owner), [])
 
     def notice_sent(self, owner_qq: str, kind: str, day: str | None = None) -> bool:
         """同一天同一种失败只提醒一次。"""

@@ -29,6 +29,7 @@ from .core.binding import (
 )
 from .core.claims import (
     AUTOMATIC_CLAIM_TASKS,
+    AUTOMATIC_REWARD_TASKS,
     CLAIM_MESSAGES,
     DEFAULT_PANEL_TASKS,
     PANEL_REWARD_MESSAGES,
@@ -61,7 +62,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.20.4"
+PLUGIN_VERSION = "v0.21.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -361,6 +362,11 @@ class SupercoreCheckin(Star):
                     self._run_claims,
                 ),
                 ScheduledTask(
+                    "fallback_claim",
+                    self._next_fallback_claim,
+                    self._run_fallback_claims,
+                ),
+                ScheduledTask(
                     "paid_checkin",
                     lambda now: timeutil.next_fire(now, self._claim_times()),
                     self._run_paid_checkin,
@@ -511,6 +517,102 @@ class SupercoreCheckin(Star):
         return timeutil.derive_claim_times(
             self._reminder_times(), int(settings.get("claim_before_minutes", 10))
         )
+
+    def _next_fallback_claim(self, now: datetime) -> datetime | None:
+        value = self.store.settings_snapshot().get("fallback_claim_time") or ""
+        return timeutil.next_fire(now, [value]) if value else None
+
+    async def _run_fallback_claims(self) -> None:
+        """每天静默补领一次；不探测未知身份，也不调用任何通知入口。"""
+        now_dt = timeutil.now()
+        settings = self._activity_settings(now_dt)
+        value = settings.get("fallback_claim_time") or ""
+        today = timeutil.today(now_dt)
+        reset_time = settings.get("month_end_reset_time") or ""
+        current_hhmm = now_dt.strftime("%H:%M")
+        if (
+            not value or current_hhmm < value
+            or not self._activity_active(now_dt, settings)
+            or not timeutil.within_claim_day(now_dt, today, reset_time)
+        ):
+            return
+        rows = self._usable_credential_rows()
+        routing = await self._resolve_credential_routing(rows)
+        teams = [
+            team for team in self.store.teams()
+            if self.store.is_bound(team["platform_id"], team["group_id"])
+        ]
+        allowed = self.activity.scope()["allowed"]
+        keys_by_task = {task["id"]: task["keys"] for task in PANEL_TASKS}
+        done = self.store.supercore_rewards_today(today)
+        points_cache: dict[str, int] = {}
+        for row in rows:
+            if not timeutil.within_claim_day(timeutil.now(), today, reset_time):
+                break
+            owner = str(row.get("owner_qq") or "")
+            route = routing.get(owner) or {}
+            if route.get("claim_mode") not in {"team", "personal"}:
+                continue
+            team = next(
+                (
+                    team for team in teams
+                    if str(team.get("server_team_id")) == str(row.get("team_id"))
+                    and any(
+                        mate.get("uid") == owner
+                        for mate in (team.get("activity_members") or {}).values()
+                    )
+                ),
+                None,
+            )
+            if route.get("claim_mode") == "team" and team is None:
+                continue
+            plat = team["platform_id"] if team else route["platform_id"]
+            tasks = ["daily_checkin", "paid_checkin"]
+            if settings.get("auto_team_rewards"):
+                tasks.extend(AUTOMATIC_REWARD_TASKS)
+            if self.store.supercore_identity(plat, owner)["status"] == "supercore":
+                effective = self.store.effective_supercore_reward_times(plat, owner)
+                for task in SUPERCORE_REWARD_TASKS:
+                    task_id = task["id"]
+                    status = (done.get(owner, {}).get(task_id) or {}).get("status")
+                    terminal = {"already", "ineligible", "not_supercore", "pending"}
+                    # 组合任务的 claimed 可能只成功一档，仍需按本人资格逐档筛选。
+                    if len(task["keys"]) == 1:
+                        terminal.add("claimed")
+                    if (
+                        effective.get(task_id)
+                        and effective[task_id] <= current_hhmm
+                        and status not in terminal
+                    ):
+                        tasks.append(task_id)
+            tasks = [
+                task for task in tasks
+                if all(allowed.get(key) for key in keys_by_task[task])
+            ]
+            if not tasks or not self.store.begin_owner_claim(owner, "fallback", day=today):
+                continue
+            try:
+                result = await self.activity.claim_one_owner(
+                    owner, tasks=tasks, points_cache=points_cache,
+                    team_id=team["team_id"] if team else None, fallback=True,
+                )
+            except (ActivityError, TeamError) as error:
+                self.store.finish_owner_claim(owner, "fallback", "failed", day=today)
+                logger.info(
+                    "[超核签到] 兜底领取失败 code=%s",
+                    getattr(error, "code", "team_conflict"),
+                )
+                continue
+            self.store.finish_owner_claim(
+                owner, "fallback", result["status"], day=today,
+                tasks=result.get("tasks"), rewards=result.get("rewards"),
+            )
+            for task in result.get("tasks") or []:
+                if task["task"] in SUPERCORE_REWARD_TASK_IDS:
+                    self.store.finish_supercore_reward(
+                        owner, task["task"], task["status"], day=today
+                    )
+            logger.info("[超核签到] 兜底领取完成 status=%s", result["status"])
 
     def _activity_settings(self, now: datetime | None = None) -> dict[str, Any]:
         settings = self.store.settings_snapshot()
@@ -2646,6 +2748,17 @@ class SupercoreCheckin(Star):
             return
         yield event.plain_result("已撤销今天的手动标记")
 
+    def _fallback_claim_note(self, owner: str) -> str:
+        entry = self.store.last_fallback_claims().get(owner)
+        if not entry:
+            return ""
+        labels = {task["id"]: task["label"] for task in PANEL_TASKS}
+        details = "；".join(
+            f"{labels.get(row['task'], row['task'])}：{panel_task_message(row['task'], row['status'])}"
+            for row in entry.get("tasks", [])
+        ) or entry.get("status", "")
+        return f"最近兜底（{entry['day']}）：{details}"
+
     async def _personal_status(self, umo: str, sender: str) -> str:
         rows = [
             row for row in self.credentials.rows()
@@ -2683,6 +2796,9 @@ class SupercoreCheckin(Star):
             for tier, status in entry.get("rewards", {}).items():
                 if tier.isdigit():
                     lines.append(f"{tier} 分档：{panel_task_message('team_point_tiers', status)}")
+            fallback_note = self._fallback_claim_note(owner)
+            if fallback_note:
+                lines.append(fallback_note)
             lines.append(f"失败提醒：{'开启' if route.get('failure_notify') else '关闭'}")
             windows = route.get("reminder_windows") or []
             lines.append("提醒时段：" + ("、".join(windows) if windows else "全天"))
@@ -2732,13 +2848,18 @@ class SupercoreCheckin(Star):
             points_dropped=set(day.get("points_dropped") or []),
         )
         points = self.store.points(team)
+        fallback_notes = [
+            f"{row.get('label') or '队员'} · {note}"
+            for row in rows
+            if (note := self._fallback_claim_note(str(row.get("uid") or "")))
+        ]
         html = reminder.compose_status_card(
             team=team,
             now=now_dt,
             rows=rows,
             points=points,
             settings=settings,
-            notes=[],
+            notes=fallback_notes,
             baseline_early=baseline_early,
             member_labels=self._member_labels(members),
         )
@@ -2751,6 +2872,7 @@ class SupercoreCheckin(Star):
         done = sum(row["done"] for row in rows)
         yield event.plain_result(
             f"{team.get('name') or '小队'} 今日已签 {done}/{len(rows)} 人 · 小队 {points} 分"
+            + ("\n" + "\n".join(fallback_notes) if fallback_notes else "")
         )
 
     @classmethod
@@ -3334,7 +3456,7 @@ class SupercoreCheckin(Star):
         targets = await self._personal_claim_targets()
         for owner, notify_qq, platform_id, group_id in targets:
             latest = today_claims.get(owner)
-            if not isinstance(latest, dict):
+            if not isinstance(latest, dict) or latest.get("source") == "fallback":
                 continue
             status = str(latest.get("status") or "")
             if status in store_module.PERSONAL_FAILURE_KINDS:
@@ -4928,10 +5050,14 @@ class SupercoreCheckin(Star):
                 "next_reminder": next_reminder.isoformat() if next_reminder else None,
                 "claim_times": claim_times,
                 "next_claim": next_claim.isoformat() if next_claim else None,
+                "next_fallback_claim": (
+                    target.isoformat() if (target := self._next_fallback_claim(now)) else None
+                ),
             },
             "settings": settings, "bindings": bindings, "teams": teams,
             # 按所有者汇总的今日签到状态，供凭证页展示。
             "silent_claims": self.store.owner_claims_today(today),
+            "fallback_claims": self.store.last_fallback_claims(),
             "claim_tasks": [
                 {
                     "id": task["id"],

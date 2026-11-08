@@ -133,6 +133,8 @@
                   <ul class="time-list" id="claim-time-list"></ul>
                 </div>
                 <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
+                <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
+                <small class="field-note">默认 23:30，留空关闭。静默补领当天尚未领到的项目，不发送群消息；仅补领已确认超核成员本人开启的专属奖励。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
               </fieldset>
 
               <fieldset class="schedule-card">

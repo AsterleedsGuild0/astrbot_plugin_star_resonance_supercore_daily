@@ -792,6 +792,14 @@ function mappingEditor(team) {
 }
 
 
+function fallbackClaimDetails(owner) {
+  const entry = state.overview?.fallback_claims?.[owner];
+  if (!entry) return "";
+  const labels = new Map(claimTasks().map((task) => [task.id, task.label]));
+  const details = (entry.tasks || []).map((row) => `<li>${esc(labels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`).join("");
+  return `<details class="personal-results"><summary>最近兜底 · ${esc(entry.day)}（北京时间）</summary>${details ? `<ul>${details}</ul>` : esc(claimStatusText({ today_claim: entry }))}</details>`;
+}
+
 function memberRow(member, team) {
   const name = member.label || "队员";
   if (!team.server_team_id) {
@@ -814,6 +822,7 @@ function memberRow(member, team) {
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${portraits}${member.leader ? ICONS.crown : ""}</span>
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
+    ${fallbackClaimDetails(member.uid)}
   </li>`;
 }
 
@@ -836,6 +845,7 @@ function personalMemberRow(member) {
       <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
       <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div></dl>
     ${details.length ? `<ul class="personal-results" aria-label="今日领取明细">${details.join("")}</ul>` : ""}
+    ${fallbackClaimDetails(member.owner_qq)}
     <div class="member-facts">${member.has_usable_credential
       ? claimTaskPicker(target.member, target.team)
       : '<span>无可用凭证，请重新登录</span><button class="btn btn-quiet btn-small" type="button" disabled>代领</button>'}</div>
@@ -2759,6 +2769,7 @@ function setupCustomSettingsControls() {
   createTimePicker($("link-check-input"), "新增巡检时刻");
   createTimePicker($("claim-time-input"), "新增领取时刻");
   for (const [id, label] of [
+    ["fallback-claim-time", "兜底领取时刻"],
     ["monthly-summary-time", "月末总结时间"],
     ["month-end-reset-time", "月末失效与解散时间"],
   ]) createTimePicker($(id), label);
@@ -2848,8 +2859,10 @@ function fillSchedule() {
   // 先定来源再渲染，列表才知道该显示推算结果还是独立时刻。
   applyClaimTimeSource(source);
   renderClaimTimes();
-  $("monthly-summary-time").value = settings.monthly_summary_time || "12:00";
-  $("month-end-reset-time").value = settings.month_end_reset_time || "23:59";
+  $("fallback-claim-time").value = settings.fallback_claim_time ?? "23:30";
+  $("fallback-claim-time")._syncPicker?.();
+  $("monthly-summary-time").value = settings.monthly_summary_time ?? "12:00";
+  $("month-end-reset-time").value = settings.month_end_reset_time ?? "23:59";
   $("monthly-summary-time")._syncPicker?.();
   $("month-end-reset-time")._syncPicker?.();
   $("link-check-input")._syncPicker?.();
@@ -2897,7 +2910,7 @@ function applyClaimTimeSource(source) {
   const note = $("claim-times-note");
   if (note) {
     note.textContent = custom
-      ? "留空表示不自动领取；必须晚于 00:10。独立于提醒时刻运行，小队与个人自动领取共用这份列表。"
+      ? "留空表示不执行常规领取，兜底单独控制；必须晚于 00:10。独立于提醒时刻运行，小队与个人自动领取共用这份列表。"
       : "跟随提醒时刻推算；改上面的分钟数后点「保存」生效。";
   }
 }
@@ -2996,6 +3009,7 @@ async function patchSchedule(key, value) {
 }
 
 const SCHEDULE_TIME_FIELDS = {
+  "fallback-claim-time": "fallback_claim_time",
   "monthly-summary-time": "monthly_summary_time",
   "month-end-reset-time": "month_end_reset_time",
 };

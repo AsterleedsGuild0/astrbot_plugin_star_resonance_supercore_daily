@@ -46,6 +46,19 @@ def parse_hhmm(value: str) -> tuple[int, int] | None:
         return None
     return hour, minute
 
+def within_claim_day(now_dt: datetime, day: str, reset_time: str) -> bool:
+    """兜底不能跨日，也不能在月末解散后继续发送领取请求。"""
+    local = now_dt.astimezone(TZ)
+    if today(local) != day:
+        return False
+    reset = parse_hhmm(reset_time)
+    return not (
+        reset
+        and local.day == monthrange(local.year, local.month)[1]
+        and (local.hour, local.minute) >= reset
+    )
+
+
 def parse_window_point(value: str, *, allow_24: bool = False) -> tuple[int, int] | None:
     """解析时段端点 HH:MM；结束端点允许 24:00 表示当天结束。"""
     text = (value or "").strip()
