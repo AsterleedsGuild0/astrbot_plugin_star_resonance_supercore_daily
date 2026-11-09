@@ -11,6 +11,46 @@ from typing import Any, Callable, Iterable
 
 MAX_NOTIFY_GROUPS = 50
 
+# 通知元数据同时用于存储校验、投递门禁和管理页面。
+NOTIFY_KINDS: tuple[dict[str, Any], ...] = (
+    {"id": "checkin", "label": "签到提醒", "note": "未签提醒与状态卡片",
+     "group_only": False, "user_level": True, "admin_only": False, "accounting": "本次不补发"},
+    {"id": "all_done", "label": "全员已签提示", "note": "所有队员签到后的完成提示",
+     "group_only": True, "user_level": False, "admin_only": False, "accounting": "当天补发"},
+    {"id": "rewards", "label": "领奖提示", "note": "提醒领取符合条件的奖励",
+     "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
+    {"id": "auto_claimed", "label": "代领回执", "note": "通知已代领的奖励",
+     "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
+    {"id": "tier_congrats", "label": "档位恭喜", "note": "达成新积分档位",
+     "group_only": True, "user_level": False, "admin_only": False, "accounting": "下次提醒补发"},
+    {"id": "invalid_credential", "label": "凭证失效提示", "note": "提醒重新登录",
+     "group_only": False, "user_level": True, "admin_only": True, "accounting": "保留待通知记录"},
+    {"id": "failure", "label": "个人失败提醒", "note": "个人自动领取失败",
+     "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
+    {"id": "supercore_failure", "label": "超核奖励失败", "note": "超核专属奖励领取失败",
+     "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
+    {"id": "monthly_summary", "label": "月度总结", "note": "月末小队总结",
+     "group_only": True, "user_level": False, "admin_only": False, "accounting": "当月不补发"},
+    {"id": "link_missing", "label": "活动链接缺失提醒", "note": "私聊管理员",
+     "group_only": False, "user_level": False, "admin_only": True, "accounting": "下次巡检提醒"},
+)
+GROUP_NOTIFY_KINDS = frozenset(
+    item["id"] for item in NOTIFY_KINDS if item["id"] != "link_missing"
+)
+USER_NOTIFY_KINDS = frozenset(
+    item["id"] for item in NOTIFY_KINDS if item["user_level"] and item["id"] != "checkin"
+)
+
+
+def clean_user_kinds(raw: Any, legacy_failure: Any = True) -> dict[str, bool]:
+    source = raw if isinstance(raw, dict) else {}
+    return {
+        kind: source[kind] if type(source.get(kind)) is bool else (
+            legacy_failure if kind in {"failure", "supercore_failure"} and type(legacy_failure) is bool else True
+        )
+        for kind in sorted(USER_NOTIFY_KINDS)
+    }
+
 
 class NotifyError(ValueError):
     """通知群订阅输入不合法。"""
@@ -190,6 +230,11 @@ NOTIFY_PERSON_GROUPS: tuple[dict[str, Any], ...] = (
     {
         "id": "failure",
         "label": "失败提醒",
-        "note": "只对没有登记小队、由插件单独代领的人生效；领取成功与已领保持静默。",
+        "note": "个人失败与超核奖励失败分别控制；领取成功与已领保持静默。",
+    },
+    {
+        "id": "kinds",
+        "label": "通知类型",
+        "note": "按类型控制个人通知；凭证失效提示仅管理员可修改。",
     },
 )

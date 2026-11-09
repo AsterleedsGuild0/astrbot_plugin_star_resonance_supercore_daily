@@ -29,6 +29,7 @@ const state = {
   linkChecks: [],
   // #41 已关闭签到提醒的群清单，由通知模块写入，定时页据此显示红字提示。
   checkinMutedGroups: [],
+  groupNotify: [],
   // 群与小队默认只展开第一个群的第一支小队；其余折叠，状态只保存在本次会话。
   collapsed: { groups: new Set(), teams: new Set() },
   knownGroups: new Set(),
@@ -139,10 +140,10 @@ function showBanner(message) {
 /* ------------------------------------------------------------------ 数据 */
 
 function syncCheckinMutedGroupsFromOverview(overview) {
-  const muted = overview?.settings?.muted_checkin_groups;
+  const muted = overview?.settings?.group_notify;
   if (!Array.isArray(muted)) return;
   const bindings = overview?.bindings || [];
-  state.checkinMutedGroups = muted.map((item) => {
+  state.groupNotify = muted.map((item) => {
     const found = bindings.find(
       (b) => String(b.platform_id) === String(item.platform_id)
         && String(b.group_id) === String(item.group_id),
@@ -151,6 +152,7 @@ function syncCheckinMutedGroupsFromOverview(overview) {
       platform_id: item.platform_id,
       group_id: item.group_id,
       group_name: found?.group_name || item.group_name || null,
+      disabled: item.disabled || [],
     };
   });
 }
@@ -1795,7 +1797,7 @@ async function loadNotifications({ initial = false } = {}) {
     }
     notifications.data = data;
     // #41 定时页的「哪些群关了签到提醒」提示依赖这份清单。
-    state.checkinMutedGroups = data.muted_checkin_groups || [];
+    state.groupNotify = data.groups || [];
     // 成功后清空状态行：群数、成员数与「全部在提醒队列中」这类汇总已由下方
     // 页签计数与每张卡片的结论表达，再写一行只会重复。
     if (status) status.textContent = "";
@@ -1888,30 +1890,13 @@ function notifyViewTabsHTML(data) {
 
 function notifyGlobalHTML(data) {
   const switches = data.switches || {};
-  const busyAllDone = notifications.saving.has("notify_all_done");
-  const busyRewards = notifications.saving.has("notify_rewards");
-  // 固定在页签顶部、两种视图共用：与下面的「某个群 / 某个人」互不影响。
   return `<section class="notify-global">
     <h3 class="notify-global-title">全局开关</h3>
-    <div class="notify-global-switches">
-      ${notifySwitch({
-        id: "notify_all_done",
-        label: "全员已签提示",
-        note: "全员签到时发一次完成提示与卡片",
-        checked: switches.notify_all_done !== false,
-        busy: busyAllDone,
-        action: "notify-toggle-global",
-      })}
-      ${notifySwitch({
-        id: "notify_rewards",
-        label: "领奖提示与代领回执",
-        note: "催促未领取的奖励并回执已代领的奖励",
-        checked: switches.notify_rewards !== false,
-        busy: busyRewards,
-        action: "notify-toggle-global",
-      })}
-    </div>
-    <p class="notify-global-note">影响所有群与所有人。关闭后只是不发这类消息，领取与去重台账照旧，重新打开当天仍可补发。</p>
+    <div class="notify-global-switches">${notifySwitch({
+      id: "notify_link_missing", label: "活动链接缺失提醒",
+      note: "链接缺失时私聊 Bot 管理员", checked: switches.notify_link_missing !== false,
+      busy: notifications.saving.has("notify_link_missing"), action: "notify-toggle-global",
+    })}</div>
   </section>`;
 }
 
@@ -1996,25 +1981,24 @@ function notifyGroupsHTML(data) {
     const staleNote = stale.length
       ? `<p class="notify-warn">${stale.map((qq) => esc(qq)).join("、")} 已不在本群，之前的订阅不会生效。</p>`
       : "";
-    // #41 群级签到提醒开关：关掉只停本群的 @ 与状态卡片，自动领取照常。
-    const checkinMuted = group.checkin_muted === true;
-    const checkinKey = `checkin:${group.platform_id}:${group.group_id}`;
-    return `<section class="notify-block notify-group-card${checkinMuted ? " is-muted" : ""}">
+    const disabled = group.disabled || [];
+    const switches = (data.kinds || []).filter((kind) => kind.id !== "link_missing").map((kind) => {
+      const key = `${kind.id}:${group.platform_id}:${group.group_id}`;
+      return notifySwitch({
+        id: key, label: kind.label, note: "", checked: !disabled.includes(kind.id),
+        busy: notifications.saving.has(key), action: "notify-toggle-group-kind",
+        dataset: `data-kind="${esc(kind.id)}" data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}"`,
+      });
+    }).join("");
+    return `<section class="notify-block notify-group-card">
       <header class="notify-group-head">
         <span class="cell-group">${avatar(groupAvatar(group.group_id), group.group_name || group.group_id, "avatar-square")}
           <span><span class="cell-title">${name}</span>
           <span class="cell-sub">${esc(group.platform_id)} · ${group.team_count} 支小队 · ${group.subscriber_count} 人订阅</span></span></span>
-        <span class="notify-group-flags">${notifySwitch({
-          id: checkinKey,
-          label: "签到提醒",
-          note: "",
-          checked: !checkinMuted,
-          busy: notifications.saving.has(checkinKey),
-          action: "notify-toggle-group-checkin",
-          dataset: `data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}"`,
-        })}${deliveryBadge(group)}</span>
+        <span class="notify-group-flags">${deliveryBadge(group)}</span>
       </header>
-      ${checkinMuted ? `<p class="notify-warn">本群签到提醒已关闭，本群成员收不到 @ 与状态卡片；自动领取照常。</p>` : ""}
+      <div class="notify-kind-grid">${switches}</div>
+      ${disabled.includes("invalid_credential") ? `<p class="notify-warn">凭证失效提示已关闭：成员凭证失效不会被通知，可能导致整月自动领取失败。</p>` : ""}
       ${staleNote}
       <ul class="notify-group-members">${rows}</ul>
     </section>`;
@@ -2058,7 +2042,7 @@ function notifyPersonEditorHTML(person, data) {
     <form class="notify-person-form" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}" novalidate>
       <fieldset class="notify-fieldset">
         <legend>提醒队列</legend>
-        <p class="section-note">决定是否 @ 他。退出后状态卡片与名单里仍会显示名字。</p>
+        <p class="section-note">签到提醒的用户级控制由提醒队列、订阅群、个人时段三项组成；退出队列后状态卡片与名单里仍会显示名字。</p>
         <div class="notify-queue-list">${queue}</div>
       </fieldset>
       <fieldset class="notify-fieldset">
@@ -2095,26 +2079,20 @@ function notifyPersonEditorHTML(person, data) {
         </div>
       </fieldset>
       <fieldset class="notify-fieldset">
-        <legend>失败提醒与消费签到</legend>
-        <p class="section-note">失败提醒对独立代领与超核奖励异常生效（未登录游戏不提醒）；消费签到默认关闭，开启后只在晚间兜底时刻请求一次。</p>
-        <div class="notify-fieldset-row">
-          ${notifySwitch({
-            id: "failure_notify",
-            label: "自动领取失败提醒",
-            note: "结果未确认或领取失败时 @ 本人（未登录游戏不提醒）",
-            checked: editor.failureNotify,
-            busy: editor.saving,
-            action: "notify-toggle-failure",
-          })}
-          ${notifySwitch({
-            id: "paid_checkin",
-            label: "自动领取消费签到",
-            note: "当天在活动指定入口消费满 10 元才可领，开启后只在兜底时刻请求一次",
-            checked: editor.paidCheckin,
-            busy: editor.saving,
-            action: "notify-toggle-paid",
-          })}
-        </div>
+        <legend>通知类型</legend>
+        <p class="section-note">凭证失效提示仅管理员可改；关闭后可能导致整月自动领取失败。</p>
+        <div class="notify-fieldset-row">${(data.kinds || []).filter((kind) => kind.user_level && kind.id !== "checkin").map((kind) => notifySwitch({
+          id: kind.id, label: kind.label + (kind.admin_only ? "（仅管理员可改）" : ""),
+          note: kind.note, checked: (editor.notifyKinds || {})[kind.id] !== false, busy: editor.saving,
+          action: "notify-toggle-person-kind", dataset: `data-kind="${esc(kind.id)}"`,
+        })).join("")}</div>
+      </fieldset>
+      <fieldset class="notify-fieldset">
+        <legend>消费签到</legend>
+        <div class="notify-fieldset-row">${notifySwitch({
+          id: "paid_checkin", label: "自动领取消费签到", note: "默认关闭，只在兜底时刻请求一次",
+          checked: editor.paidCheckin, busy: editor.saving, action: "notify-toggle-paid",
+        })}</div>
       </fieldset>
       <div class="notify-actions">
         <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
@@ -2208,7 +2186,7 @@ function notifyEditingFor(button) {
     notifyCard: person.notify_card === true,
     rawWindows: Array.isArray(person.reminder_windows) ? person.reminder_windows.join(",") : "",
     workdayDnd: person.workday_dnd === true,
-    failureNotify: person.failure_notify !== false,
+    notifyKinds: {...(person.notify_kinds || {})},
     paidCheckin: person.paid_checkin === true,
     saving: false,
     error: "",
@@ -2229,7 +2207,7 @@ async function saveNotifyPerson(form) {
       qq: editor.qq,
       reminder_windows: rawText,
       workday_dnd: Boolean(editor.workdayDnd),
-      failure_notify: Boolean(editor.failureNotify),
+      notify_kinds: editor.notifyKinds,
       paid_checkin: Boolean(editor.paidCheckin),
       notify_groups: Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [],
       notify_card: Boolean(editor.notifyCard),
@@ -2246,14 +2224,8 @@ async function saveNotifyPerson(form) {
 }
 
 const NOTIFY_SWITCH_META = {
-  notify_all_done: {
-    label: "全员已签提示",
-    off: "关闭后全员已签时不再发送完成提示与卡片；凭证失效提示与代领回执照常发送。当天已发过的那次不会撤回，重新打开后当天仍可补发。",
-  },
-  notify_rewards: {
-    label: "领奖提示与代领回执",
-    off: "关闭后不再催促未领取的奖励，也不再回执已代领的奖励；签到提醒、档位恭喜卡片与凭证失效提示不受影响。被关掉的提示不记账，重新打开后当天仍可补发。",
-  },
+  notify_link_missing: { label: "活动链接缺失提醒", off: "关闭后链接缺失时不再私聊管理员。" },
+  invalid_credential: { label: "凭证失效提示", off: "关闭后成员凭证失效不会被通知，可能导致整月自动领取失败。" },
 };
 
 async function toggleNotifyGlobal(button) {
@@ -2293,55 +2265,38 @@ async function applyNotifyGlobal(key, next) {
   }
 }
 
-async function toggleGroupCheckin(button) {
-  const platform = button.dataset.platform || "";
-  const group = button.dataset.group || "";
-  if (!platform || !group) return;
-  const key = `checkin:${platform}:${group}`;
+async function toggleGroupNotify(button) {
+  const {platform, group, kind} = button.dataset;
+  if (!platform || !group || !kind) return;
+  const key = `${kind}:${platform}:${group}`;
   if (notifications.saving.has(key)) return;
   const row = (notifications.data?.groups || []).find(
     (item) => String(item.platform_id) === platform && String(item.group_id) === group,
   );
-  // 点击是「切换」：当前关着（muted=true）就点开，当前开着就点关。
-  const next = row?.checkin_muted === true;
-  // 关闭会停掉本群的 @ 与状态卡片，容易误触，所以只在关闭时二次确认。
+  const next = (row?.disabled || []).includes(kind);
+  const meta = (notifications.data?.kinds || []).find((item) => item.id === kind);
   if (!next) {
     openConfirm({
-      title: "关闭本群的签到提醒？",
-      text: "关闭后本群不再收到签到提醒的 @ 与状态卡片。\n\n自动领取、领奖催促、代领回执与凭证失效提示都不受影响。",
-      confirmText: "确认关闭",
-      onConfirm: () => applyGroupCheckin(platform, group, false),
+      title: `关闭本群「${meta?.label || kind}」？`,
+      text: NOTIFY_SWITCH_META[kind]?.off || "关闭后本群不再收到此类消息，其他群不受影响。",
+      risk: kind === "invalid_credential", confirmText: "确认关闭",
+      onConfirm: () => applyGroupNotify(platform, group, kind, false),
     });
     return;
   }
-  await applyGroupCheckin(platform, group, true);
+  await applyGroupNotify(platform, group, kind, true);
 }
 
-async function applyGroupCheckin(platform, group, next) {
-  const key = `checkin:${platform}:${group}`;
+async function applyGroupNotify(platform, group, kind, next) {
+  const key = `${kind}:${platform}:${group}`;
   if (notifications.saving.has(key)) return;
   notifications.saving.add(key);
   renderNotifications();
   try {
-    await bridge.apiPost("panel/group-checkin", {
-      platform_id: platform,
-      group_id: group,
-      muted: !next,
-    });
-    const row = (notifications.data?.groups || []).find(
-      (item) => String(item.platform_id) === platform && String(item.group_id) === group,
-    );
-    if (row) row.checkin_muted = !next;
-    const currentMuted = Array.isArray(state.checkinMutedGroups) ? state.checkinMutedGroups : [];
-    const filtered = currentMuted.filter(
-      (item) => !(String(item.platform_id) === platform && String(item.group_id) === group),
-    );
-    state.checkinMutedGroups = next
-      ? filtered
-      : [...filtered, { platform_id: platform, group_id: group, group_name: row?.group_name || null }];
-    await loadOverview().catch(() => {});
+    await bridge.apiPost("panel/group-notify", {platform_id: platform, group_id: group, kind, muted: !next});
+    await Promise.all([loadNotifications(), loadOverview()]);
     renderAll();
-    showToast(next ? "已开启本群签到提醒" : "已关闭本群签到提醒");
+    showToast(next ? "已开启本群通知" : "已关闭本群通知");
   } catch (error) {
     showToast(error?.message || "保存失败", "bad");
   } finally {
@@ -2431,9 +2386,9 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     await toggleNotifyGlobal(target);
     return;
   }
-  if (action === "notify-toggle-group-checkin") {
+  if (action === "notify-toggle-group-kind") {
     if (!onSwitch()) return;
-    await toggleGroupCheckin(target);
+    await toggleGroupNotify(target);
     return;
   }
   if (action === "notify-view") {
@@ -2495,6 +2450,18 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     renderNotifications();
     return;
   }
+  if (action === "notify-toggle-person-kind") {
+    if (!onSwitch()) return;
+    const editor = notifications.editing;
+    const kind = target.dataset.kind;
+    if (!editor || editor.saving || !kind) return;
+    const apply = () => { editor.notifyKinds[kind] = editor.notifyKinds[kind] === false; renderNotifications(); };
+    if (kind === "invalid_credential" && editor.notifyKinds[kind] !== false) {
+      openConfirm({title: "关闭成员凭证失效提示？", text: NOTIFY_SWITCH_META.invalid_credential.off,
+        risk: true, confirmText: "确认关闭", onConfirm: apply});
+    } else apply();
+    return;
+  }
   if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-paid" || action === "notify-toggle-card") {
     if (!onSwitch()) return;
     const editor = notifications.editing;
@@ -2505,6 +2472,12 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     else editor.notifyCard = !editor.notifyCard;
     renderNotifications();
     return;
+  }
+});
+
+$("notify-content")?.addEventListener("input", (event) => {
+  if (event.target.matches('.notify-person-form input[name="raw_windows"]') && notifications.editing) {
+    notifications.editing.rawWindows = event.target.value;
   }
 });
 
@@ -2949,19 +2922,33 @@ function renderTimes() {
 
 // #41 有群关掉签到提醒时，在提醒时刻卡片上点明是哪几个群，避免「以为提醒坏了」。
 // 关闭清单由通知模块写入 state.checkinMutedGroups，这里只负责渲染。
-function renderCheckinMutedNote() {
-  const note = $("checkin-muted-note");
-  if (!note) return;
-  const muted = state.checkinMutedGroups || [];
-  if (!muted.length) {
-    note.hidden = true;
-    note.textContent = "";
-    return;
+function renderScheduleNotifyNotes() {
+  const groups = state.groupNotify || [];
+  const definitions = [
+    ["checkin-muted-note", ["checkin", "all_done", "tier_congrats"]],
+    ["claim-notify-note", ["rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential"]],
+    ["monthly-notify-note", ["monthly_summary"]],
+  ];
+  const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示", monthly_summary: "月度总结"};
+  for (const [id, kinds] of definitions) {
+    const note = $(id);
+    if (!note) continue;
+    const lines = groups.flatMap((group) => {
+      const closed = (group.disabled || []).filter((kind) => kinds.includes(kind));
+      if (!closed.length) return [];
+      const risk = closed.includes("invalid_credential") ? "（风险：成员凭证失效不会被通知）" : "";
+      return [`${group.group_name || group.group_id} 已关闭${closed.map((kind) => labels[kind]).join("、")}${risk}`];
+    });
+    note.hidden = !lines.length;
+    note.textContent = lines.join("；");
   }
-  const labels = muted.map((item) => item.group_name || String(item.group_id));
-  note.hidden = false;
-  note.textContent = `${labels.join("、")} 已关闭签到提醒：这些群不会收到 @ 与状态卡片，自动领取照常。可在「通知」页按群重新开启。`;
+  const link = $("link-notify-note");
+  if (link) {
+    link.hidden = state.overview?.settings?.notify_link_missing !== false;
+    link.textContent = link.hidden ? "" : "已关闭活动链接缺失提醒";
+  }
 }
+function renderCheckinMutedNote() { renderScheduleNotifyNotes(); }
 
 function renderLinkChecks() {
   $("link-check-list").innerHTML = state.linkChecks.length
@@ -3175,11 +3162,12 @@ const CLEAR_URL_WARNING = "清空超核活动地址后所有功能不可用，�
 let confirmState = null;
 
 /** 页面中心的二次确认弹窗：聚焦确认按钮，Esc/遮罩/取消都还原焦点。 */
-function openConfirm({ title, text, confirmText = "确认", onConfirm }) {
+function openConfirm({ title, text, confirmText = "确认", onConfirm, risk = false }) {
   const modal = $("confirm-modal");
   confirmState = { onConfirm, opener: document.activeElement };
   $("confirm-title").textContent = title;
   $("confirm-text").textContent = text;
+  $("confirm-text").classList.toggle("notify-risk", risk);
   $("confirm-ok").textContent = confirmText;
   $("confirm-ok").disabled = false;
   modal.hidden = false;

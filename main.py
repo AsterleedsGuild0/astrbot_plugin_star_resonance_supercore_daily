@@ -212,10 +212,20 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_failure_notify",
         "category": "个人提醒",
         "usage_suffix": "失败提醒 [开|关|查看]",
-        "summary": "设置个人领取失败、超核奖励异常及未登记小队时的小队成行礼和档位奖励回执的 @ 提醒",
+        "summary": "设置个人自动领取失败的 @ 提醒",
         "scopes": ("group",),
         "admin_badge": "",
     },
+    *(
+        {"name": name, "handler": handler, "category": "个人提醒",
+         "usage_suffix": f"{name} [开|关|查看]", "summary": summary,
+         "scopes": ("group",), "admin_badge": ""}
+        for name, handler, summary in (
+            ("领奖提醒", "cmd_reward_notify", "设置领奖提示"),
+            ("代领回执", "cmd_auto_claimed_notify", "设置代领成功回执"),
+            ("超核奖励提醒", "cmd_supercore_failure_notify", "设置超核奖励失败提醒"),
+        )
+    ),
     {
         "name": "提醒时段",
         "handler": "cmd_reminder_windows",
@@ -442,6 +452,7 @@ class SupercoreCheckin(Star):
             ("notifications", self.panel_notifications, "GET"),
             ("notification-queue", self.panel_notification_queue, "POST"),
             ("group-checkin", self.panel_group_checkin, "POST"),
+            ("group-notify", self.panel_group_notify, "POST"),
             ("logs", self.panel_logs, "GET"),
             ("log-level", self.panel_log_level, "GET"),
             ("log-level", self.panel_set_log_level, "POST"),
@@ -2625,10 +2636,7 @@ class SupercoreCheckin(Star):
         cmd_usage = self._cmd(umo, "失败提醒 [开|关|查看]")
         details = (
             "个人领取遇到结果未确认、无角色或领取失败时（未登录游戏不提醒），"
-            "同一天同一种最多 @ 你一次；超核专属奖励异常也受此开关控制。"
-            "每日签到成功或已领不主动通知；未登记小队时，小队成行礼和积分档位奖励的领取成功回执"
-            "也由此开关控制，并受领奖通知开关和个人提醒时段限制。"
-            "凭证失效和小队通知不受此开关影响。"
+            "同一天同一种最多 @ 你一次。超核奖励失败、代领回执和凭证失效分别控制。"
         )
         if choice in {"", "查看"}:
             enabled = self.store.failure_notify_enabled(platform_id, sender)
@@ -2645,11 +2653,43 @@ class SupercoreCheckin(Star):
         if choice == "关":
             self.store.set_failure_notify(platform_id, sender, False)
             yield event.plain_result(
-                "已关闭个人自动领取失败提醒及未登记小队时的小队成行礼、档位奖励领取回执。"
-                "凭证失效和小队通知不受此开关影响。"
+                "已关闭个人自动领取失败提醒。超核奖励失败、代领回执和凭证失效不受影响。"
             )
             return
         yield event.plain_result(f"用法：{cmd_usage}")
+
+    def _personal_notify_command(self, event: AstrMessageEvent, action: str, kind: str, label: str) -> str | None:
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if not group_id or not self._bound_event(event):
+            return None
+        self._log_command(event, label)
+        choice = (action or "").strip()
+        if choice in {"", "查看"}:
+            enabled = self.store.user_settings(platform_id, sender)["notify_kinds"][kind]
+            return f"{label}：{'已开启' if enabled else '已关闭'}。"
+        if choice in {"开", "关"}:
+            enabled = choice == "开"
+            self.store.update_user_settings(platform_id, sender, notify_kinds={kind: enabled})
+            return f"已{'开启' if enabled else '关闭'}{label}。"
+        return f"用法：{self._cmd(umo, label + ' [开|关|查看]')}"
+
+    @_register_supercore_subcommand(supercore, "领奖提醒", priority=HANDLER_PRIORITY)
+    async def cmd_reward_notify(self, event: AstrMessageEvent, action: str = ""):
+        result = self._personal_notify_command(event, action, "rewards", "领奖提醒")
+        if result is not None:
+            yield event.plain_result(result)
+
+    @_register_supercore_subcommand(supercore, "代领回执", priority=HANDLER_PRIORITY)
+    async def cmd_auto_claimed_notify(self, event: AstrMessageEvent, action: str = ""):
+        result = self._personal_notify_command(event, action, "auto_claimed", "代领回执")
+        if result is not None:
+            yield event.plain_result(result)
+
+    @_register_supercore_subcommand(supercore, "超核奖励提醒", priority=HANDLER_PRIORITY)
+    async def cmd_supercore_failure_notify(self, event: AstrMessageEvent, action: str = ""):
+        result = self._personal_notify_command(event, action, "supercore_failure", "超核奖励提醒")
+        if result is not None:
+            yield event.plain_result(result)
 
     @_register_supercore_subcommand(
         supercore, "消费签到", priority=HANDLER_PRIORITY
@@ -3482,6 +3522,7 @@ class SupercoreCheckin(Star):
             self._reminder_member_cache = None
             self._reminder_self_id_cache = None
         await self._flush_pending_personal_failure_notices(now_dt)
+        await self._flush_pending_supercore_failure_notices(now_dt)
 
     async def _cached_group_members(
         self, platform_id: str, group_id: str
@@ -3772,22 +3813,19 @@ class SupercoreCheckin(Star):
                     if matched_team is not None
                     else (origin_platform or (bound_pairs[0][0] if bound_pairs else "aiocqhttp"))
                 )
-                t_notify_prefs = self.store.user_settings(team_plat, initiator_qq)
+                team_mate = next(
+                    (mate for mate in ((matched_team or {}).get("activity_members") or {}).values()
+                     if str(mate.get("uid") or "") == owner_qq), None
+                )
+                team_notify_qq = str((team_mate or {}).get("reminder_qq") or initiator_qq)
+                t_notify_prefs = self.store.user_settings(team_plat, team_notify_qq)
                 t_owner_prefs = self.store.user_settings(team_plat, owner_qq)
                 routing[owner_qq] = {
                     "claim_mode": "team",
                     "platform_id": None,
                     "group_id": None,
-                    "notify_qq": initiator_qq,
-                    "failure_notify": bool(
-                        t_notify_prefs.get("failure_notify", True)
-                        and t_owner_prefs.get("failure_notify", True)
-                        if initiator_qq == owner_qq
-                        else (
-                            t_notify_prefs.get("failure_notify")
-                            or t_owner_prefs.get("failure_notify")
-                        )
-                    ),
+                    "notify_qq": team_notify_qq,
+                    "failure_notify": bool(t_notify_prefs.get("failure_notify", True)),
                     "paid_checkin": bool(
                         t_notify_prefs.get("paid_checkin")
                         or t_owner_prefs.get("paid_checkin")
@@ -3832,11 +3870,7 @@ class SupercoreCheckin(Star):
             if check_platform:
                 notify_prefs = self.store.user_settings(check_platform, notify_qq)
                 owner_prefs = self.store.user_settings(check_platform, owner_qq)
-                failure_notify = (
-                    bool(notify_prefs.get("failure_notify", True))
-                    if notify_qq == owner_qq or notify_qq in (self.store.users.get("users", {}).get(check_platform) or {})
-                    else bool(owner_prefs.get("failure_notify", True))
-                )
+                failure_notify = bool(notify_prefs.get("failure_notify", True))
                 paid_checkin = bool(
                     notify_prefs.get("paid_checkin")
                     or owner_prefs.get("paid_checkin")
@@ -3853,7 +3887,6 @@ class SupercoreCheckin(Star):
             else:
                 failure_notify = any(
                     self.store.failure_notify_enabled(plat, notify_qq)
-                    or self.store.failure_notify_enabled(plat, owner_qq)
                     for plat, _ in bound_pairs
                 ) if bound_pairs else True
                 paid_checkin = any(
@@ -4093,18 +4126,39 @@ class SupercoreCheckin(Star):
                 owner, notify_qq, platform_id, group_id, today, now_dt
             )
 
+    async def _flush_pending_supercore_failure_notices(self, now_dt: datetime) -> None:
+        """补发当天因开关或时段未发送的超核奖励失败；兜底领取保持静默。"""
+        today = timeutil.today(now_dt)
+        pending = self.store.supercore_rewards_today(today)
+        if not pending:
+            return
+        rows = self._usable_credential_rows()
+        routing = await self._resolve_credential_routing(rows)
+        latest = self.store.owner_claims_today(today)
+        for row in rows:
+            owner = str(row.get("owner_qq") or "")
+            if (latest.get(owner) or {}).get("source") == "fallback":
+                continue
+            platform_id, group_id, notify_qq = self._owner_delivery_context(owner, row, routing)
+            if not platform_id or not group_id:
+                continue
+            for task_id, result in (pending.get(owner) or {}).items():
+                status = str(result.get("status") or "") if isinstance(result, dict) else ""
+                if status in {"failed", "unconfirmed", "no_role", "not_supercore"}:
+                    await self._notify_supercore_reward_failure(
+                        owner, notify_qq, task_id, status, platform_id, group_id, today, now_dt
+                    )
+
     async def _notify_personal_rewards(
         self, owner: str, notify_qq: str, platform_id: str,
         group_id: str, today: str, now_dt: datetime,
     ) -> None:
         if not self.store.is_bound(platform_id, group_id):
             return
-        if not self.store.settings_snapshot().get("notify_rewards", True):
+        if not self._notify_enabled("auto_claimed", platform_id, group_id, notify_qq):
             return
         prefs = self.store.user_settings(platform_id, notify_qq)
         owner_prefs = self.store.user_settings(platform_id, owner)
-        if not (prefs.get("failure_notify") or owner_prefs.get("failure_notify")):
-            return
         effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
         if not timeutil.can_mention_member(now_dt, effective):
             return
@@ -4135,6 +4189,20 @@ class SupercoreCheckin(Star):
             ]
         except CredentialError:
             return []
+    def _notify_enabled(
+        self, kind: str, platform_id: str = "", group_id: str = "", qq: str | None = None
+    ) -> bool:
+        """通知投递的统一开关门禁；签到的队列、订阅和时段由原有业务规则处理。"""
+        if kind == "link_missing":
+            return bool(self.store.settings_snapshot().get("notify_link_missing", True))
+        if kind not in notify.GROUP_NOTIFY_KINDS:
+            return False
+        if self.store.notify_muted(platform_id, group_id, kind):
+            return False
+        if qq and kind in notify.USER_NOTIFY_KINDS:
+            return self.store.user_settings(platform_id, qq)["notify_kinds"].get(kind, True)
+        return True
+
     def _can_mention(
         self, platform_id: str, qq: str, now_dt: datetime
     ) -> bool:
@@ -4157,13 +4225,11 @@ class SupercoreCheckin(Star):
         if kind not in CLAIM_MESSAGES:
             return
         check_dt = now_dt or timeutil.now()
+        notify_kind = "invalid_credential" if kind == "invalid_credential" else "failure"
+        if not self._notify_enabled(notify_kind, platform_id, group_id, notify_qq):
+            return
         if kind != "invalid_credential":
             if kind not in store_module.PERSONAL_FAILURE_KINDS:
-                return
-            enabled = self.store.failure_notify_enabled(
-                platform_id, notify_qq
-            ) or self.store.failure_notify_enabled(platform_id, owner)
-            if not enabled:
                 return
             # 时段外不 @，也不记入 notices，留待进入可提醒时段后补发。
             notify_prefs = self.store.user_settings(platform_id, notify_qq)
@@ -4520,11 +4586,32 @@ class SupercoreCheckin(Star):
                 now_dt=now_dt,
             )
             return
-        enabled = self.store.failure_notify_enabled(
-            platform_id, notify_qq
-        ) or self.store.failure_notify_enabled(platform_id, owner)
-        if not enabled:
-            return
+        if not self._notify_enabled("supercore_failure", platform_id, group_id, notify_qq):
+            # 登记群关闭不能阻止同 Bot 下其他已订阅群接收。
+            fallback_group = None
+            for team in self.store.teams():
+                if str(team.get("platform_id")) != platform_id or str(team.get("group_id")) != group_id:
+                    continue
+                if not any(str(mate.get("uid") or "") == owner
+                           for mate in (team.get("activity_members") or {}).values()):
+                    continue
+                queue = self._reminder_queue(team)
+                for candidate in self._subscription_groups(team, queue, exclude=group_id):
+                    if not self._notify_enabled("supercore_failure", platform_id, candidate, notify_qq):
+                        continue
+                    if not self._group_mention_filter(team, queue, candidate, now_dt)(notify_qq):
+                        continue
+                    members = await self._cached_group_members(platform_id, candidate)
+                    self_id = await self._cached_self_id(platform_id)
+                    present = {str(item.get("user_id")) for item in members or []}
+                    if self_id and self_id in present and notify_qq in present:
+                        fallback_group = candidate
+                        break
+                if fallback_group:
+                    break
+            if fallback_group is None:
+                return
+            group_id = fallback_group
         notify_prefs = self.store.user_settings(platform_id, notify_qq)
         owner_prefs = self.store.user_settings(platform_id, owner)
         effective_prefs = (
@@ -4594,6 +4681,8 @@ class SupercoreCheckin(Star):
         return [str(item).strip() for item in admins if str(item).strip().isdigit()]
 
     async def _notify_admins_missing_activity_url(self) -> None:
+        if not self._notify_enabled("link_missing"):
+            return
         admins = self._admin_ids()
         if not admins:
             logger.info("[超核签到] link_check_admins success=false")
@@ -4903,7 +4992,7 @@ class SupercoreCheckin(Star):
     async def _send_team_reminder(self, team, members, self_id, now_dt, settings) -> None:
         if not self.store.is_bound(team["platform_id"], team["group_id"]):
             return
-        ok, present, reason = membership_check(members, self_id, team)
+        ok, _, reason = membership_check(members, self_id, team)
         if not ok:
             logger.info("[超核签到] stage=reminder_preflight reason=%s", reason)
             return
@@ -4913,464 +5002,178 @@ class SupercoreCheckin(Star):
                 team, members, slot=now_dt.isoformat(timespec="minutes")
             )
             team = await self._refresh_gifts(team, reuse_today_claim=True)
-        day = self.store.day_record(team["team_id"], today)
-        baseline, baseline_early = self.store.baseline_for_day(
-            team["team_id"], today
-        )
-        raw_invalid_owners = list(team.get("pending_invalid_owners") or [])
-        recovered_owners = [
-            owner_id
-            for owner_id in raw_invalid_owners
-            if self.credentials.usable(owner_id) is not None
-        ]
-        if recovered_owners:
-            self.store.acknowledge_invalid_owners(team["team_id"], recovered_owners)
+        recovered = [owner for owner in team.get("pending_invalid_owners") or []
+                     if self.credentials.usable(owner) is not None]
+        if recovered:
+            self.store.acknowledge_invalid_owners(team["team_id"], recovered)
             team = self.store.get_team(team["team_id"]) or team
-        invalid_owners = [
-            owner_id
-            for owner_id in (team.get("pending_invalid_owners") or [])
-            if owner_id not in recovered_owners
-        ]
-        present_ids = {str(item.get("user_id")) for item in members or []}
+        day = self.store.day_record(team["team_id"], today)
+        baseline, baseline_early = self.store.baseline_for_day(team["team_id"], today)
         rows = reminder.member_rows(
-            team,
-            day["done"],
-            today=today,
+            team, day["done"], today=today,
             credential_owners=self._credential_owners(team),
             usable_credential_owners=self._usable_credential_owners(team),
-            baseline=baseline,
-            points_dropped=set(day.get("points_dropped") or []),
+            baseline=baseline, points_dropped=set(day.get("points_dropped") or []),
         )
         queue = self._reminder_queue(team)
-        platform_id = str(team["platform_id"])
-        all_pending = [qq for qq in self._pending_qqs(rows) if qq in present_ids]
-        queued_pending = [qq for qq in all_pending if qq in queue]
-        allow_here = self._group_mention_filter(
-            team, queue, str(team["group_id"]), now_dt
-        )
-        pending = [qq for qq in queued_pending if allow_here(qq)]
-        # 区分「当前不在他们的可提醒时段内，暂不 @」与「已改为在其他通知群提醒，本群不 @」。
-        mentionable_here = [
-            qq for qq in queued_pending if self._can_mention(platform_id, qq, now_dt)
-        ]
-        all_pending_opted_out = bool(all_pending) and not queued_pending
         points = self.store.points(team)
-        goal_points = (
-            int(team.get("goal_points") or 100)
-            if team.get("goal_points") in rewards.TIER_VALUES
-            else 100
-        )
-        goal_reached = points >= goal_points
-        sent_tiers = {
-            int(v)
-            for v in (team.get("tier_congrats_sent") or [])
-            if type(v) in (int, str)
-            and str(v).isdigit()
-            and int(v) in rewards.TIER_VALUES
-        }
-        crossed_tiers = [
-            tier
-            for tier in rewards.TIER_VALUES
-            if points >= tier and tier not in sent_tiers
-        ]
-        # #41 群级签到提醒开关：关闭后本群不再发签到提醒（@ 未签名单、状态卡片、
-        # 档位恭喜都算签到提醒），但领奖催促、代领回执与凭证失效提示照常，
-        # 自动领取完全不受影响（提醒时刻与领取时刻的推算不变）。
-        muted_checkin = self.store.checkin_muted(
-            str(team["platform_id"]), str(team["group_id"])
-        )
-        if crossed_tiers and not muted_checkin:
+        sent_tiers = {int(v) for v in (team.get("tier_congrats_sent") or [])
+                      if str(v).isdigit() and int(v) in rewards.TIER_VALUES}
+        crossed = [tier for tier in rewards.TIER_VALUES if points >= tier and tier not in sent_tiers]
+        platform_id, group_id = str(team["platform_id"]), str(team["group_id"])
+        if crossed and self._notify_enabled("tier_congrats", platform_id, group_id):
             await self._send_tier_congrats(
-                team=team,
-                members=members,
-                present_ids=present_ids,
-                now_dt=now_dt,
-                today=today,
-                rows=rows,
-                points=points,
-                crossed_tiers=crossed_tiers,
-                settings=settings,
+                team=team, members=members,
+                present_ids={str(item.get("user_id")) for item in members or []},
+                now_dt=now_dt, today=today, rows=rows, points=points,
+                crossed_tiers=crossed, settings=settings,
             )
             team = self.store.get_team(team["team_id"]) or team
-            day = self.store.day_record(team["team_id"], today)
-        reward_notices, auto_claimed_notices = self._reward_notice_targets(
-            team=team,
-            day=day,
-            points=points,
-            today=today,
-            now_dt=now_dt,
-            present_ids=present_ids,
-            allow_mention=allow_here,
-        )
-        all_done = bool(rows) and all(row["done"] for row in rows)
-        # #40 的两个全局开关只影响投递，不影响领取与去重台账：被关掉的提示不记账，
-        # 重新打开后当天仍可补发。默认都开启，升级后行为与之前完全一致。
-        notify_all_done = bool(settings.get("notify_all_done", True))
-        notify_rewards = bool(settings.get("notify_rewards", True))
-        if not notify_rewards:
-            reward_notices = []
-            auto_claimed_notices = []
-        # 群 A 静默不等于整个小队静默：其他订阅群可能还有没 @ 过的人，
-        # 所以这里只决定「群 A 发不发」，不能直接 return。
-        send_group_a = True
-        if day["all_done_sent"]:
-            if not invalid_owners and not auto_claimed_notices:
-                send_group_a = False
-            reward_notices = []
-            include_card = False
-        elif all_done and not notify_all_done:
-            # 关闭完成提示后，这个时刻只剩凭证失效与代领回执值得发送；
-            # 卡片也不再发，避免「静默的完成样式卡片」误导。
-            send_group_a = bool(invalid_owners or auto_claimed_notices)
-            reward_notices = []
-            include_card = False
-        elif muted_checkin:
-            # 本群关了签到提醒：不 @ 未签队员、不发状态卡片，但领奖催促、
-            # 代领回执与凭证失效提示照常，所以不能直接 return。
-            send_group_a = bool(
-                reward_notices or auto_claimed_notices or invalid_owners
-            )
-            include_card = False
-        elif goal_reached:
-            # 达标后仍要发送代领回执、催促与凭证失效提示，三者都为空的时刻群 A 才彻底静默。
-            # 失效提示不因达标被吞掉：吞掉会让消息只剩标题，待通知记录也永远清不掉。
-            send_group_a = bool(
-                reward_notices or auto_claimed_notices or invalid_owners
-            )
-            # 只剩凭证失效时不附卡片，与「新失效只发一条提示」的口径一致。
-            include_card = bool(reward_notices or auto_claimed_notices)
-        elif all_pending_opted_out:
-            # 待签的人全部退出了提醒队列：这一轮不发签到提醒与状态卡片，
-            # 但领奖提示、代领回执与凭证失效提示照常发。
-            send_group_a = bool(
-                reward_notices or auto_claimed_notices or invalid_owners
-            )
-            include_card = False
-        else:
-            include_card = True
-        if not send_group_a:
-            await self._send_subscription_reminders(
-                team=team,
-                rows=rows,
-                queue=queue,
-                points=points,
-                today=today,
-                now_dt=now_dt,
-                settings=settings,
-                invalid_owners=invalid_owners,
-                reward_notices=[],
-                auto_claimed_notices=auto_claimed_notices,
-                goal_reached=goal_reached,
-                all_done_sent=bool(day["all_done_sent"]),
-                baseline_early=baseline_early,
-            )
-            return
-        team_name = team.get("name") or "小队"
-        chain: list[Any] = []
-        if day["all_done_sent"]:
-            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
-        elif muted_checkin:
-            # 本群关了签到提醒：这条消息只承载领奖催促、代领回执与凭证失效，
-            # 所以标题不写未签名单，也不 @ 未签队员。
-            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
-        elif goal_reached:
-            chain.append(
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team_name}\n已达成本月奖励目标（{goal_points} 分）"
-                )
-            )
-        elif all_done and notify_all_done:
-            chain.append(Comp.Plain(reminder.all_done_text(team_name)))
-        elif pending:
-            chain.append(
-                Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}\n今天尚未签到：")
-            )
-            chain.extend(Comp.At(qq=qq) for qq in pending)
-            chain.append(
-                Comp.Plain(
-                    "\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"
-                )
-            )
-        elif queued_pending:
-            # 有未签且在提醒队列里的人但一个都没 @：区分「个人提醒时段外暂不 @」与「已改到其他通知群」。
-            reason = (
-                "已改为在其他通知群提醒，本群不 @"
-                if mentionable_here
-                else "当前不在他们的可提醒时段内，暂不 @"
-            )
-            chain.append(
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team_name}\n今天仍有队员尚未签到（{reason}），完成后发送 "
-                    + self._cmd(team["umo"], "已签")
-                    + " 刷新状态。"
-                )
-            )
-        else:
-            chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
-        for _, tier_label, qqs in auto_claimed_notices:
-            self._append_text(chain, "\n")
-            chain.extend(Comp.At(qq=qq) for qq in qqs)
-            chain.append(Comp.Plain(f" {tier_label}已代为领取。"))
-        for _, tier_label, qqs in reward_notices:
-            self._append_text(chain, "\n")
-            chain.extend(Comp.At(qq=qq) for qq in qqs)
-            chain.append(
-                Comp.Plain(f" {tier_label}已满足条件且尚未领取，请前往活动页领取。")
-            )
-        if invalid_owners:
-            # 凭证失效提示不受个人提醒时段限制，只按订阅关系筛选；
-            # 也不因小队达标而省略，否则待通知记录会一直留着、每个时刻重复。
-            invalid_allow = self._group_mention_filter(
-                team,
-                queue,
-                str(team["group_id"]),
-                now_dt,
-                respect_windows=False,
-            )
-            targets = self._invalid_owner_targets(
-                team, invalid_owners, present_ids, invalid_allow
-            )
-            self._append_text(
-                chain,
-                f"\n活动凭证已失效。{self._login_prompt(team['umo'], relogin=True)}凭证所有者：",
-            )
-            chain.extend(Comp.At(qq=qq) for qq in targets)
-        if include_card:
-            card_url = await self._render_card(
-                reminder.compose_status_card(
-                    team=team,
-                    now=now_dt,
-                    rows=rows,
-                    points=points,
-                    settings=settings,
-                    notes=[],
-                    baseline_early=baseline_early,
-                    member_labels=self._member_labels(members),
-                    group_id=str(team["group_id"]),
-                    queue=queue,
-                    user_prefs=lambda key, p=platform_id: self.store.user_settings(p, key),
-                    supercore_rewards_today=self._supercore_rewards_summary_today(today),
-                )
-            )
-            self._append_text(chain, "\n")
-            if card_url:
-                chain.append(
-                    Comp.Image.fromURL(card_url)
-                    if card_url.startswith("http")
-                    else Comp.Image.fromFileSystem(card_url)
-                )
-            activity_url = (settings.get("activity_url") or "").strip()
-            if activity_url:
-                chain.append(Comp.Plain("\n" + activity_url))
-        if await self._send_chain(team["umo"], chain):
+        if not self._notify_enabled("checkin", platform_id, group_id):
+            # 过期的签到提醒不补发；其他类型各自控制记账。
             self.store.mark_reminder_sent(team["team_id"], today)
-            if reward_notices:
-                self.store.mark_reward_notices_sent(
-                    team["team_id"],
-                    {tier_key: qqs for tier_key, _, qqs in reward_notices},
-                    today,
-                )
-            if auto_claimed_notices:
-                self.store.mark_auto_claimed_sent(
-                    team["team_id"],
-                    {tier_key: qqs for tier_key, _, qqs in auto_claimed_notices},
-                    today,
-                )
-            # 关闭完成提示时不记账：重新打开后当天仍应补发一次。
-            if all_done and notify_all_done and not goal_reached and not day["all_done_sent"]:
-                self.store.mark_all_done_sent(team["team_id"])
-            if invalid_owners:
-                self.store.acknowledge_invalid_owners(team["team_id"], invalid_owners)
+        await self._deliver_team_reminder_group(
+            team, group_id, members or [], rows, queue, points, today, now_dt,
+            settings, baseline_early, registered=True,
+        )
         await self._send_subscription_reminders(
-            team=team,
-            rows=rows,
-            queue=queue,
-            points=points,
-            today=today,
-            now_dt=now_dt,
-            settings=settings,
-            invalid_owners=invalid_owners,
-            reward_notices=reward_notices,
-            auto_claimed_notices=auto_claimed_notices,
-            goal_reached=goal_reached,
-            all_done_sent=bool(day["all_done_sent"]),
-            baseline_early=baseline_early,
+            team=team, rows=rows, queue=queue, points=points, today=today,
+            now_dt=now_dt, settings=settings, baseline_early=baseline_early,
         )
-    async def _send_subscription_reminders(
-        self,
-        *,
-        team: dict[str, Any],
-        rows: list[dict[str, Any]],
-        queue: set[str],
-        points: int,
-        today: str,
-        now_dt: datetime,
-        settings: dict[str, Any],
-        invalid_owners: list[str],
-        reward_notices: list[tuple[str, str, list[str]]],
-        auto_claimed_notices: list[tuple[str, str, list[str]]],
-        goal_reached: bool,
-        all_done_sent: bool,
-        baseline_early: bool = False,
-    ) -> None:
-        """登记群以外的订阅群：同一小队同一时刻合并成一条文字提醒。
 
-        登记群已经发过的 @ 会先记入当天台账，所以这里只补群 A 没覆盖到的人，
-        同一条提示对同一个人一天只 @ 一次。发送失败的群直接跳过，不改发别处。
-        """
-        groups = self._subscription_groups(
-            team, queue, exclude=str(team["group_id"])
-        )
-        if not groups:
-            return
-        # #40：副群与登记群共用同一份开关语义，避免出现「登记群关了、副群还在催」。
-        notify_rewards = bool(settings.get("notify_rewards", True))
-        notify_all_done = bool(settings.get("notify_all_done", True))
-        if not notify_rewards:
-            reward_notices = []
-            auto_claimed_notices = []
+    async def _deliver_team_reminder_group(
+        self, team, group_id, members, rows, queue, points, today, now_dt,
+        settings, baseline_early, *, registered,
+    ) -> None:
+        """登记群和订阅群共用段落过滤、发送和记账，避免三者的条件漂移。"""
         platform_id = str(team["platform_id"])
-        today_pending = self._pending_qqs(rows)
-        for group_id in groups:
+        day = self.store.day_record(team["team_id"], today)
+        current = self.store.get_team(team["team_id"]) or team
+        present = {str(item.get("user_id")) for item in members}
+        allow = self._group_mention_filter(team, queue, group_id, now_dt)
+        allow_invalid = self._group_mention_filter(
+            team, queue, group_id, now_dt, respect_windows=False
+        )
+        pending = [qq for qq in self._pending_qqs(rows) if qq in present]
+        queued = [qq for qq in pending if qq in queue]
+        here_pending = [qq for qq in queued if allow(qq)]
+        all_done = bool(rows) and all(row["done"] for row in rows)
+        goal = int(team.get("goal_points") or 100)
+        goal_reached = points >= goal
+        reward_rows, claimed_rows = self._reward_notice_targets(
+            team=team, day=day, points=points, today=today, now_dt=now_dt,
+            present_ids=present, allow_mention=allow,
+        )
+
+        def filter_rows(kind, entries):
+            return [(key, label, targets) for key, label, qqs in entries
+                    if (targets := [qq for qq in qqs
+                                    if self._notify_enabled(kind, platform_id, group_id, qq)])]
+
+        reward_rows = filter_rows("rewards", reward_rows)
+        claimed_rows = filter_rows("auto_claimed", claimed_rows)
+        invalid = {}
+        for owner in current.get("pending_invalid_owners") or []:
+            targets = self._invalid_owner_targets(team, [owner], present, allow_invalid)
+            if targets and self._notify_enabled("invalid_credential", platform_id, group_id, targets[0]):
+                invalid[owner] = targets[0]
+
+        # 各段只在业务前提满足时收集，群/个人门禁已在这里或 filter_rows 中应用。
+        sections: list[tuple[str, list[Any]]] = []
+        if self._notify_enabled("checkin", platform_id, group_id) and not goal_reached and not all_done and not day["all_done_sent"]:
+            if here_pending:
+                fragment: list[Any] = [Comp.Plain("今天尚未签到：")]
+                fragment.extend(Comp.At(qq=qq) for qq in here_pending)
+                if registered:
+                    fragment.append(Comp.Plain("\n完成后发送 " + self._cmd(team["umo"], "已签") + " 刷新状态。"))
+                sections.append(("checkin", fragment))
+            elif registered and queued:
+                mentionable = any(self._can_mention(platform_id, qq, now_dt) for qq in queued)
+                reason = "已改为在其他通知群提醒，本群不 @" if mentionable else "当前不在他们的可提醒时段内，暂不 @"
+                sections.append(("checkin", [Comp.Plain(
+                    f"今天仍有队员尚未签到（{reason}），完成后发送 "
+                    + self._cmd(team["umo"], "已签") + " 刷新状态。"
+                )]))
+        if registered and all_done and not goal_reached and not day["all_done_sent"] and self._notify_enabled("all_done", platform_id, group_id):
+            sections.append(("all_done", [Comp.Plain("今日全员已签，今天不再催签。")]))
+        for kind, entries in (("auto_claimed", claimed_rows), ("rewards", reward_rows)):
+            for _, label, qqs in entries:
+                fragment = [Comp.At(qq=qq) for qq in qqs]
+                text = f" {label}已代为领取。" if kind == "auto_claimed" else f" {label}已满足条件且尚未领取，请前往活动页领取。"
+                fragment.append(Comp.Plain(text))
+                sections.append((kind, fragment))
+        if invalid:
+            fragment = [Comp.Plain(f"活动凭证已失效。{self._login_prompt(team['umo'], relogin=True)}凭证所有者：")]
+            fragment.extend(Comp.At(qq=qq) for qq in dict.fromkeys(invalid.values()))
+            sections.append(("invalid_credential", fragment))
+
+        checkin_enabled = self._notify_enabled("checkin", platform_id, group_id)
+        if registered:
+            include_card = (checkin_enabled and not day["all_done_sent"] and not goal_reached
+                            and not (pending and not queued)
+                            and (not all_done or self._notify_enabled("all_done", platform_id, group_id)))
+        else:
+            include_card = checkin_enabled and bool(sections) and any(
+                notify.wants_card(qq=qq, stored_lookup=lambda q: self.store.user_settings(platform_id, q))
+                for qq in queue if allow(qq)
+            )
+        card_url = None
+        if include_card:
+            labels = self._member_labels(members)
+            if not registered:
+                labels = self._member_labels(await self._mapping_candidates(team) or members)
+            card_url = await self._render_card(reminder.compose_status_card(
+                team=team, now=now_dt, rows=rows, points=points, settings=settings,
+                notes=[], baseline_early=baseline_early, member_labels=labels,
+                group_id=group_id, queue=queue,
+                user_prefs=lambda q: self.store.user_settings(platform_id, q),
+                supercore_rewards_today=self._supercore_rewards_summary_today(today),
+            ))
+        if not sections and not card_url:
+            return
+        chain: list[Any] = [Comp.Plain(f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}")]
+        if goal_reached and (reward_rows or claimed_rows):
+            self._append_text(chain, f"\n已达成本月奖励目标（{goal} 分）")
+        for _, fragment in sections:
+            self._append_text(chain, "\n")
+            chain.extend(fragment)
+        if card_url:
+            self._append_text(chain, "\n")
+            chain.append(Comp.Image.fromURL(card_url) if card_url.startswith("http") else Comp.Image.fromFileSystem(card_url))
+        activity_url = (settings.get("activity_url") or "").strip()
+        if activity_url and (card_url or not registered):
+            chain.append(Comp.Plain("\n" + activity_url))
+        umo = team["umo"] if registered else f"{platform_id}:GroupMessage:{group_id}"
+        if not await self._send_chain(umo, chain):
+            return
+        kinds = {kind for kind, _ in sections}
+        if registered:
+            self.store.mark_reminder_sent(team["team_id"], today)
+        if "rewards" in kinds:
+            self.store.mark_reward_notices_sent(team["team_id"], {key: qqs for key, _, qqs in reward_rows}, today)
+        if "auto_claimed" in kinds:
+            self.store.mark_auto_claimed_sent(team["team_id"], {key: qqs for key, _, qqs in claimed_rows}, today)
+        if "all_done" in kinds:
+            self.store.mark_all_done_sent(team["team_id"])
+        if "invalid_credential" in kinds:
+            self.store.acknowledge_invalid_owners(team["team_id"], list(invalid))
+
+    async def _send_subscription_reminders(
+        self, *, team, rows, queue, points, today, now_dt, settings,
+        baseline_early=False, **_unused,
+    ) -> None:
+        platform_id = str(team["platform_id"])
+        for group_id in self._subscription_groups(team, queue, exclude=str(team["group_id"])):
             members = await self._cached_group_members(platform_id, group_id)
             if members is None:
-                logger.info(
-                    "[超核签到] stage=subscription_reminder group=%s reason=members_unknown",
-                    group_id,
-                )
                 continue
             self_id = await self._cached_self_id(platform_id)
-            present = {str(item.get("user_id")) for item in members}
-            if not self_id or self_id not in present:
-                logger.info(
-                    "[超核签到] stage=subscription_reminder group=%s reason=bot_missing",
-                    group_id,
-                )
+            if not self_id or self_id not in {str(item.get("user_id")) for item in members}:
                 continue
-            allow_here = self._group_mention_filter(team, queue, group_id, now_dt)
-            day = self.store.day_record(team["team_id"], today)
-            here_rewards, here_auto_claimed = self._reward_notice_targets(
-                team=team,
-                day=day,
-                points=points,
-                today=today,
-                now_dt=now_dt,
-                present_ids=present,
-                allow_mention=allow_here,
+            await self._deliver_team_reminder_group(
+                team, group_id, members, rows, queue, points, today, now_dt,
+                settings, baseline_early, registered=False,
             )
-            here_pending = [
-                qq for qq in today_pending if qq in present and allow_here(qq)
-            ]
-            here_invalid = self._invalid_owner_targets(
-                team,
-                invalid_owners,
-                present,
-                self._group_mention_filter(
-                    team, queue, group_id, now_dt, respect_windows=False
-                ),
-            )
-            if all_done_sent and not here_invalid and not here_auto_claimed:
-                continue
-            # #41：该群关了签到提醒时，这里同样不发未签 @ 与状态卡片，
-            # 只保留领奖催促、代领回执与凭证失效提示。
-            muted_here = self.store.checkin_muted(platform_id, group_id)
-            if muted_here:
-                here_pending = []
-            if (
-                not here_pending
-                and not here_rewards
-                and not here_auto_claimed
-                and not here_invalid
-            ):
-                logger.debug(
-                    "[超核签到] stage=subscription_reminder group=%s reason=no_content",
-                    group_id,
-                )
-                continue
-            chain: list[Any] = []
-            team_name = team.get("name") or "小队"
-            if here_pending:
-                chain.append(
-                    Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}\n今天尚未签到：")
-                )
-                chain.extend(Comp.At(qq=qq) for qq in here_pending)
-            else:
-                chain.append(Comp.Plain(f"{reminder.REMINDER_MARKER}{team_name}"))
-            for _, tier_label, qqs in here_auto_claimed:
-                self._append_text(chain, "\n")
-                chain.extend(Comp.At(qq=qq) for qq in qqs)
-                chain.append(Comp.Plain(f" {tier_label}已代为领取。"))
-            for _, tier_label, qqs in here_rewards:
-                self._append_text(chain, "\n")
-                chain.extend(Comp.At(qq=qq) for qq in qqs)
-                chain.append(
-                    Comp.Plain(f" {tier_label}已满足条件且尚未领取，请前往活动页领取。")
-                )
-            if here_invalid:
-                self._append_text(
-                    chain,
-                    f"\n活动凭证已失效。{self._login_prompt(team['umo'], relogin=True)}凭证所有者：",
-                )
-                chain.extend(Comp.At(qq=qq) for qq in here_invalid)
-            want_card = not muted_here and any(
-                notify.wants_card(
-                    qq=qq,
-                    stored_lookup=lambda q, p=platform_id: self.store.user_settings(p, q),
-                )
-                for qq in queue
-                if allow_here(qq)
-            )
-            if want_card:
-                all_candidates = await self._mapping_candidates(team)
-                sub_labels = self._member_labels(all_candidates or members)
-                card_url = await self._render_card(
-                    reminder.compose_status_card(
-                        team=team,
-                        now=now_dt,
-                        rows=rows,
-                        points=points,
-                        settings=settings,
-                        notes=[],
-                        baseline_early=baseline_early,
-                        member_labels=sub_labels,
-                        group_id=group_id,
-                        queue=queue,
-                        user_prefs=lambda key, p=platform_id: self.store.user_settings(p, key),
-                        supercore_rewards_today=self._supercore_rewards_summary_today(today),
-                    )
-                )
-                self._append_text(chain, "\n")
-                if card_url:
-                    chain.append(
-                        Comp.Image.fromURL(card_url)
-                        if card_url.startswith("http")
-                        else Comp.Image.fromFileSystem(card_url)
-                    )
-            activity_url = (settings.get("activity_url") or "").strip()
-            if activity_url:
-                chain.append(Comp.Plain("\n" + activity_url))
-            umo = f"{platform_id}:GroupMessage:{group_id}"
-            if not await self._send_chain(umo, chain):
-                logger.info(
-                    "[超核签到] stage=subscription_reminder group=%s reason=send_failed",
-                    group_id,
-                )
-                continue
-            # 与登记群共用同一份按人台账，保证同一档位一天只 @ 一次。
-            if here_rewards:
-                self.store.mark_reward_notices_sent(
-                    team["team_id"],
-                    {tier_key: qqs for tier_key, _, qqs in here_rewards},
-                    today,
-                )
-            if here_auto_claimed:
-                self.store.mark_auto_claimed_sent(
-                    team["team_id"],
-                    {tier_key: qqs for tier_key, _, qqs in here_auto_claimed},
-                    today,
-                )
-            if here_invalid:
-                self.store.acknowledge_invalid_owners(team["team_id"], here_invalid)
 
     async def _send_tier_congrats(
         self,
@@ -5386,11 +5189,12 @@ class SupercoreCheckin(Star):
         settings: dict[str, Any],
     ) -> None:
         platform_id = str(team["platform_id"])
+        group_id = str(team["group_id"])
+        if not self._notify_enabled("tier_congrats", platform_id, group_id):
+            return
         queue = self._reminder_queue(team)
-        allow_here = self._group_mention_filter(
-            team, queue, str(team["group_id"]), now_dt
-        )
-        notify_rewards = bool(settings.get("notify_rewards", True))
+        allow_here = self._group_mention_filter(team, queue, group_id, now_dt)
+        notify_rewards = self._notify_enabled("rewards", platform_id, group_id)
         unconfirmed: list[str] = []
         tier_unconfirmed: dict[str, list[str]] = {}
         if notify_rewards:
@@ -5403,6 +5207,7 @@ class SupercoreCheckin(Star):
                         or qq not in present_ids
                         or qq not in queue
                         or not allow_here(qq)
+                        or not self._notify_enabled("rewards", platform_id, group_id, qq)
                     ):
                         continue
                     state = team.get("gift_states", {}).get(member_id, {})
@@ -5416,7 +5221,8 @@ class SupercoreCheckin(Star):
                                 unconfirmed.append(qq)
             else:
                 for qq in team.get("members", []):
-                    if qq in present_ids and qq not in unconfirmed and allow_here(qq):
+                    if (qq in present_ids and qq not in unconfirmed and allow_here(qq)
+                            and self._notify_enabled("rewards", platform_id, group_id, qq)):
                         unconfirmed.append(qq)
                 for tier in crossed_tiers:
                     tier_unconfirmed[str(tier)] = list(unconfirmed)
@@ -5462,6 +5268,7 @@ class SupercoreCheckin(Star):
                 team.get("server_team_id") is None
                 or team.get("monthly_summary_sent")
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
+                or not self._notify_enabled("monthly_summary", str(team["platform_id"]), str(team["group_id"]))
             ):
                 continue
             members = await group_members(
@@ -6183,6 +5990,8 @@ class SupercoreCheckin(Star):
             if type(payload["failure_notify"]) is not bool:
                 return error_response("失败提醒开关必须是布尔值", status_code=400)
             kwargs["failure_notify"] = payload["failure_notify"]
+        if "notify_kinds" in payload:
+            kwargs["notify_kinds"] = payload["notify_kinds"]
         if "paid_checkin" in payload:
             if type(payload["paid_checkin"]) is not bool:
                 return error_response("消费签到开关必须是布尔值", status_code=400)
@@ -6281,6 +6090,7 @@ class SupercoreCheckin(Star):
             "reminder_windows": list(updated.get("reminder_windows") or []),
             "workday_dnd": bool(updated.get("workday_dnd", False)),
             "failure_notify": bool(updated.get("failure_notify", True)),
+            "notify_kinds": updated["notify_kinds"],
             "paid_checkin": bool(updated.get("paid_checkin", False)),
             "notify_groups": updated.get("notify_groups"),
             "notify_card": bool(updated.get("notify_card", False)),
@@ -6401,6 +6211,7 @@ class SupercoreCheckin(Star):
                     "reminder_windows": list(entry.get("reminder_windows") or []),
                     "workday_dnd": bool(entry.get("workday_dnd", False)),
                     "failure_notify": bool(entry.get("failure_notify", True)),
+                    "notify_kinds": entry["notify_kinds"],
                     "paid_checkin": bool(entry.get("paid_checkin", False)),
                 }
             )
@@ -6469,6 +6280,7 @@ class SupercoreCheckin(Star):
                         "reminder_windows": person["reminder_windows"],
                         "workday_dnd": person["workday_dnd"],
                         "failure_notify": person["failure_notify"],
+                        "notify_kinds": person["notify_kinds"],
                         "paid_checkin": person["paid_checkin"],
                     }
                 )
@@ -6484,6 +6296,9 @@ class SupercoreCheckin(Star):
                     ),
                     # #41 群级签到提醒开关：默认开启，只有显式关闭才为 True。
                     "checkin_muted": self.store.checkin_muted(platform_id, group_id),
+                    "disabled": [kind["id"] for kind in notify.NOTIFY_KINDS
+                                 if kind["id"] in notify.GROUP_NOTIFY_KINDS
+                                 and self.store.notify_muted(platform_id, group_id, kind["id"])],
                     # #43：成员名单读不到时页面要说明「无法确认谁在群里」，
                     # 而不是显示一个空列表让人以为群里真没人。
                     "members_known": present is not None,
@@ -6512,9 +6327,9 @@ class SupercoreCheckin(Star):
                     "activity_active": self._activity_active(now, settings),
                 },
                 "switches": {
-                    "notify_all_done": bool(settings.get("notify_all_done", True)),
-                    "notify_rewards": bool(settings.get("notify_rewards", True)),
+                    "notify_link_missing": bool(settings.get("notify_link_missing", True)),
                 },
+                "kinds": [dict(item) for item in notify.NOTIFY_KINDS],
                 "person_groups": [
                     {**group} for group in notify.NOTIFY_PERSON_GROUPS
                 ],
@@ -6527,7 +6342,8 @@ class SupercoreCheckin(Star):
                             (item["platform_id"], item["group_id"])
                         ),
                     }
-                    for item in settings.get("muted_checkin_groups") or []
+                    for item in settings.get("group_notify") or []
+                    if "checkin" in item["disabled"]
                 ],
                 "groups": groups,
                 "people": people,
@@ -6535,11 +6351,11 @@ class SupercoreCheckin(Star):
         )
 
     async def panel_group_checkin(self):
-        """开关某个群的签到提醒（#41）。
+        """旧接口兼容：未指定 kind 时只切换签到提醒。"""
+        return await self.panel_group_notify()
 
-        只影响该群的签到提醒投递（@ 未签队员、状态卡片、档位恭喜），
-        自动领取、领奖催促、代领回执与凭证失效提示都不受影响。
-        """
+    async def panel_group_notify(self):
+        """切换已绑定群的一类通知。"""
         denied = self._panel_denied()
         if denied is not None:
             return denied
@@ -6549,12 +6365,15 @@ class SupercoreCheckin(Star):
         platform_id = str(payload.get("platform_id") or "").strip()
         group_id = str(payload.get("group_id") or "").strip()
         muted = payload.get("muted")
+        kind = payload.get("kind", "checkin")
+        if not isinstance(kind, str) or kind not in notify.GROUP_NOTIFY_KINDS:
+            return error_response("未知的群通知类型", status_code=400)
         if not platform_id or not group_id:
             return error_response("请指定群", status_code=400)
         if type(muted) is not bool:
             return error_response("muted 必须是布尔值", status_code=400)
         try:
-            self.store.set_checkin_muted(platform_id, group_id, muted)
+            self.store.set_notify_muted(platform_id, group_id, kind, muted)
         except SettingsError as exc:
             return error_response(str(exc), status_code=400)
         logger.info(
@@ -6567,7 +6386,9 @@ class SupercoreCheckin(Star):
             {
                 "platform_id": platform_id,
                 "group_id": group_id,
-                "checkin_muted": muted,
+                "kind": kind,
+                "muted": muted,
+                "checkin_muted": self.store.checkin_muted(platform_id, group_id),
             }
         )
 

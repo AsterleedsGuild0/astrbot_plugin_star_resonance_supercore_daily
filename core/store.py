@@ -52,15 +52,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # 小队成行礼与积分档位礼包的自动领取。开启后会用各队员本人凭证真正
     # 提交领取请求；关闭时只领每日签到积分。
     "auto_team_rewards": True,
-    # 通知开关（#40）：只影响投递，不影响领取与记账。默认开启，升级后行为不变。
-    # 全员已签后是否发完成提示与卡片；关闭时该时刻只剩凭证失效提示。
-    "notify_all_done": True,
-    # 领奖提示与代领回执；关闭时签到提醒与凭证失效提示照常。
-    "notify_rewards": True,
-    # 群级「签到提醒」开关（#41）：只记录被关闭的群，默认空表示全部开启，
-    # 老数据无需迁移。关闭后该群不发签到提醒（@ 与卡片），自动领取与
-    # 其他通知照常。
-    "muted_checkin_groups": [],
+    # 只保存关闭的群级通知；新增类型对旧群默认开启。
+    "group_notify": [],
+    "notify_link_missing": True,
 }
 LEGACY_REWARD_TIME_KEYS = (
     "daily_task_time",
@@ -181,7 +175,7 @@ def _empty_users() -> dict[str, Any]:
 
 def _default_user_entry() -> dict[str, Any]:
     return {
-        "failure_notify": True,
+        "notify_kinds": notify.clean_user_kinds(None),
         "paid_checkin": False,
         "reminder_windows": [],
         "workday_dnd": False,
@@ -270,7 +264,9 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
                 else None
             )
             kept: dict[str, Any] = {
-                "failure_notify": bool(entry.get("failure_notify", True)),
+                "notify_kinds": notify.clean_user_kinds(
+                    entry.get("notify_kinds"), entry.get("failure_notify", True)
+                ),
                 "paid_checkin": bool(entry.get("paid_checkin", False)),
                 "reminder_windows": _normalize_user_windows(
                     entry.get("reminder_windows", [])
@@ -293,7 +289,7 @@ def _normalize_users(raw: dict[str, Any] | None) -> dict[str, Any]:
             if normalized_times is not None:
                 kept["supercore_reward_times"] = normalized_times
             for extra_key, extra_val in entry.items():
-                if extra_key not in kept:
+                if extra_key not in kept and extra_key != "failure_notify":
                     kept[extra_key] = copy.deepcopy(extra_val)
             bucket[clean_qq] = kept
         if bucket:
@@ -357,30 +353,31 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError(f"最多绑定 {MAX_BINDINGS} 个群")
     merged["bindings"] = normalized
 
-    # 群级签到提醒开关（#41）：只保留仍然绑定的群，解绑后自动失效。
-    # 不挂在 bindings 项上，因为上面会把额外字段丢掉。
+    # 只保留已绑定的群和已知类型；重复群条目合并，解绑时自动清理。
     bound_pairs = {(item["platform_id"], item["group_id"]) for item in normalized}
-    muted = merged.get("muted_checkin_groups", [])
-    if not isinstance(muted, list):
-        raise SettingsError("关闭签到提醒的群必须是平台与群号对象列表")
-    muted_pairs: list[tuple[str, str]] = []
-    for item in muted:
+    group_notify = merged.get("group_notify", [])
+    if not isinstance(group_notify, list):
+        raise SettingsError("群通知设置必须是平台与群号对象列表")
+    disabled_by_group: dict[tuple[str, str], set[str]] = {}
+    for item in group_notify:
         if not isinstance(item, dict):
-            raise SettingsError("关闭签到提醒的群必须是平台与群号对象列表")
-        platform_id = str(item.get("platform_id") or "").strip()
-        group_id = str(item.get("group_id") or "").strip()
-        if not platform_id or not group_id:
-            raise SettingsError("关闭签到提醒的群必须包含 platform_id 与 group_id")
-        pair = (platform_id, group_id)
-        if pair not in bound_pairs:
-            # 已解绑的群静默失效，不当作错误：解绑与清理之间可能有时序差。
-            continue
-        if pair not in muted_pairs:
-            muted_pairs.append(pair)
-    merged["muted_checkin_groups"] = [
-        {"platform_id": platform_id, "group_id": group_id}
-        for platform_id, group_id in sorted(muted_pairs)
+            raise SettingsError("群通知设置必须是平台与群号对象列表")
+        pair = (str(item.get("platform_id") or "").strip(), str(item.get("group_id") or "").strip())
+        if not all(pair):
+            raise SettingsError("群通知设置必须包含 platform_id 与 group_id")
+        disabled = item.get("disabled", [])
+        if not isinstance(disabled, list):
+            raise SettingsError("关闭的通知类型必须是列表")
+        if pair in bound_pairs:
+            disabled_by_group.setdefault(pair, set()).update(
+                kind for kind in disabled if isinstance(kind, str) and kind in notify.GROUP_NOTIFY_KINDS
+            )
+    merged["group_notify"] = [
+        {"platform_id": platform_id, "group_id": group_id, "disabled": sorted(disabled)}
+        for (platform_id, group_id), disabled in sorted(disabled_by_group.items()) if disabled
     ]
+    for legacy_key in ("muted_checkin_groups", "notify_all_done", "notify_rewards"):
+        merged.pop(legacy_key, None)
 
     times = merged.get("reminder_times")
     if not isinstance(times, list) or not all(isinstance(item, str) for item in times):
@@ -549,8 +546,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "private_login_enabled",
         "group_login_enabled",
         "auto_team_rewards",
-        "notify_all_done",
-        "notify_rewards",
+        "notify_link_missing",
     ):
         if type(merged.get(key)) is not bool:
             raise SettingsError(f"{key} 必须是布尔值")
@@ -567,6 +563,22 @@ class Store:
 
         raw_settings_disk = _read_json(self.settings_path)
         loaded_settings = dict(raw_settings_disk or {})
+        legacy_notify = any(
+            key in loaded_settings for key in ("muted_checkin_groups", "notify_all_done", "notify_rewards")
+        )
+        old_muted = loaded_settings.pop("muted_checkin_groups", [])
+        if isinstance(old_muted, list):
+            existing_groups = loaded_settings.get("group_notify", [])
+            if not isinstance(existing_groups, list):
+                existing_groups = []
+            loaded_settings["group_notify"] = [
+                *existing_groups,
+                *(
+                    {**item, "disabled": ["checkin", "all_done", "tier_congrats"]}
+                    for item in old_muted if isinstance(item, dict)
+                    and item.get("platform_id") and item.get("group_id")
+                ),
+            ]
         had_legacy_binding_keys = isinstance(
             loaded_settings.get("bindings"), list
         ) and any(
@@ -616,12 +628,27 @@ class Store:
                 loaded_settings["fallback_claim_time"] = ""
                 logger.warning("[超核签到] 旧月末解散时刻不晚于 23:30，兜底领取默认关闭")
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
-        if (had_legacy_binding_keys or had_legacy_reward_keys) and self.settings_path.exists():
-            self._save_settings()
+        if (had_legacy_binding_keys or had_legacy_reward_keys or legacy_notify) and self.settings_path.exists():
+            try:
+                self._save_settings()
+            except OSError:
+                logger.exception("[超核签到] 通知设置迁移写入失败，下次启动重试")
         raw_users_disk = _read_json(self.users_path)
         self.users = _normalize_users(raw_users_disk)
         if isinstance(raw_users_disk, dict) and not self.users.get("issue49_migrated"):
-            self._migrate_issue49_users()
+            try:
+                self._migrate_issue49_users()
+            except OSError:
+                logger.exception("[超核签到] 个人设置迁移写入失败，下次启动重试")
+        if isinstance(raw_users_disk, dict) and isinstance(raw_users_disk.get("users"), dict) and any(
+            "failure_notify" in entry
+            for bucket in raw_users_disk["users"].values() if isinstance(bucket, dict)
+            for entry in bucket.values() if isinstance(entry, dict)
+        ):
+            try:
+                self._save_users()
+            except OSError:
+                logger.exception("[超核签到] 个人通知迁移写入失败，下次启动重试")
         self.state = _read_json(self.state_path) or _empty_state(self._month())
         changed = "groups" in self.state
         self.state.pop("groups", None)
@@ -759,37 +786,44 @@ class Store:
                 for binding in self.settings["bindings"]
             )
 
-    def checkin_muted(self, platform_id: str, group_id: str) -> bool:
-        """该群的签到提醒是否已关闭（#41）。默认开启，只有显式关闭才为 True。"""
+    def notify_muted(self, platform_id: str, group_id: str, kind: str) -> bool:
         with self._locked():
             return any(
                 item["platform_id"] == platform_id and item["group_id"] == group_id
-                for item in self.settings.get("muted_checkin_groups") or []
+                and kind in item["disabled"]
+                for item in self.settings.get("group_notify") or []
             )
 
-    def set_checkin_muted(
-        self, platform_id: str, group_id: str, muted: bool
+    def set_notify_muted(
+        self, platform_id: str, group_id: str, kind: str, muted: bool
     ) -> dict[str, Any]:
-        """打开或关闭某个群的签到提醒；只影响该群的提醒投递，不影响自动领取。"""
+        if kind not in notify.GROUP_NOTIFY_KINDS:
+            raise SettingsError("未知的群通知类型")
+        if type(muted) is not bool:
+            raise SettingsError("muted 必须是布尔值")
         with self._locked():
             if not self.is_bound(platform_id, group_id):
                 raise SettingsError("只能设置已绑定的群")
-            current = [
-                item for item in self.settings.get("muted_checkin_groups") or []
-            ]
-            pair = (platform_id, group_id)
-            kept = [
-                item
-                for item in current
-                if (item["platform_id"], item["group_id"]) != pair
-            ]
+            current = copy.deepcopy(self.settings.get("group_notify") or [])
+            entry = next((item for item in current if item["platform_id"] == platform_id and item["group_id"] == group_id), None)
+            if entry is None:
+                entry = {"platform_id": platform_id, "group_id": group_id, "disabled": []}
+                current.append(entry)
+            disabled = set(entry["disabled"])
             if muted:
-                kept.append({"platform_id": platform_id, "group_id": group_id})
-            self.settings = validate_settings(
-                {"muted_checkin_groups": kept}, self.settings
-            )
+                disabled.add(kind)
+            else:
+                disabled.discard(kind)
+            entry["disabled"] = sorted(disabled)
+            self.settings = validate_settings({"group_notify": current}, self.settings)
             self._save_settings()
             return self.settings_snapshot()
+
+    def checkin_muted(self, platform_id: str, group_id: str) -> bool:
+        return self.notify_muted(platform_id, group_id, "checkin")
+
+    def set_checkin_muted(self, platform_id: str, group_id: str, muted: bool) -> dict[str, Any]:
+        return self.set_notify_muted(platform_id, group_id, "checkin", muted)
 
     def bind_group(self, platform_id: str, group_id: str) -> bool:
         """绑定一个群；已绑定时返回 False，新增绑定时返回 True。"""
@@ -856,9 +890,13 @@ class Store:
                 .get(clean_qq)
             )
             if not isinstance(stored, dict):
-                return _default_user_entry()
+                result = _default_user_entry()
+                result["failure_notify"] = result["notify_kinds"]["failure"]
+                return result
+            kinds = notify.clean_user_kinds(stored.get("notify_kinds"), stored.get("failure_notify", True))
             result: dict[str, Any] = {
-                "failure_notify": bool(stored.get("failure_notify", True)),
+                "notify_kinds": kinds,
+                "failure_notify": kinds["failure"],
                 "paid_checkin": bool(stored.get("paid_checkin", False)),
                 "reminder_windows": _normalize_user_windows(
                     stored.get("reminder_windows", [])
@@ -885,6 +923,7 @@ class Store:
             for key, value in stored.items():
                 if key not in {
                     "failure_notify",
+                    "notify_kinds",
                     "paid_checkin",
                     "reminder_windows",
                     "workday_dnd",
@@ -924,6 +963,7 @@ class Store:
         qq: str,
         *,
         failure_notify: bool | None = None,
+        notify_kinds: Any = _UNSET,
         paid_checkin: bool | None = None,
         reminder_windows: str | list[str] | None = None,
         workday_dnd: bool | None = None,
@@ -943,6 +983,12 @@ class Store:
             raise SettingsError("QQ 号必须是数字字符串")
         if failure_notify is not None and type(failure_notify) is not bool:
             raise SettingsError("失败提醒开关必须是布尔值")
+        if notify_kinds is not _UNSET:
+            if not isinstance(notify_kinds, dict) or any(
+                kind not in notify.USER_NOTIFY_KINDS or type(enabled) is not bool
+                for kind, enabled in notify_kinds.items()
+            ):
+                raise SettingsError("个人通知类型或开关无效")
         if paid_checkin is not None and type(paid_checkin) is not bool:
             raise SettingsError("消费签到开关必须是布尔值")
         if workday_dnd is not None and type(workday_dnd) is not bool:
@@ -1002,8 +1048,13 @@ class Store:
                 if isinstance(existing, dict)
                 else _default_user_entry()
             )
+            kinds = notify.clean_user_kinds(entry.get("notify_kinds"), entry.get("failure_notify", True))
             if failure_notify is not None:
-                entry["failure_notify"] = failure_notify
+                kinds["failure"] = failure_notify
+            if notify_kinds is not _UNSET:
+                kinds.update(notify_kinds)
+            entry["notify_kinds"] = kinds
+            entry.pop("failure_notify", None)
             if paid_checkin is not None:
                 entry["paid_checkin"] = paid_checkin
             if parsed_windows is not None:
@@ -1041,7 +1092,7 @@ class Store:
             bucket[clean_qq] = entry
             _write_json(self.users_path, updated)
             self.users = updated
-            return copy.deepcopy(entry)
+            return self.user_settings(clean_platform, clean_qq)
     def set_failure_notify(
         self, platform_id: str, qq: str, enabled: bool
     ) -> dict[str, Any]:
@@ -1061,10 +1112,9 @@ class Store:
     def _migrate_issue49_users(self) -> None:
         """#49 一次性升级迁移：
 
-        1) 将所有现有成员的 `failure_notify` 设为开启；
-        2) `supercore_reward_times` 中显式存为旧默认值 `21:00` 的默认开启项（每日登录礼、每日分享礼、累登礼），
-           因旧版凭证页自动保存与本人手填无法区分，统一视为默认值清除，改为跟随新的默认时刻（20:50）。
-        通过 `users.json` 顶层 `issue49_migrated` 标记保证只执行一次；此后本人再关闭或改为 21:00 不会被改回。
+        `supercore_reward_times` 中显式存为旧默认值 `21:00` 的默认开启项（每日登录礼、每日分享礼、累登礼），
+        因旧版凭证页自动保存与本人手填无法区分，统一清除，改为跟随新的默认时刻（20:50）。
+        通过 `issue49_migrated` 保证只执行一次；#50 迁移时保留旧失败提醒的实际值。
         """
         with self._lock:
             for platform_users in (self.users.get("users") or {}).values():
@@ -1073,7 +1123,6 @@ class Store:
                 for entry in platform_users.values():
                     if not isinstance(entry, dict):
                         continue
-                    entry["failure_notify"] = True
                     times = entry.get("supercore_reward_times")
                     if isinstance(times, dict):
                         for task_id in SUPERCORE_DEFAULT_ENABLED_TASKS:

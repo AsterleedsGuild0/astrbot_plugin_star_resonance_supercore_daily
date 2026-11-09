@@ -67,7 +67,7 @@ uv run --extra dev python scripts/parse_activity_flows.py <活动页URL>
 - **角色核对**：每次使用队员本人凭证先读取小队信息流程，取得本人角色候选、昵称与头像，再只读查询 `RoleSrv/GetRecentRoleList`，按角色 ID、游戏 openid、区服和平台唯一匹配本人角色，校正真实 `game_app_id` 后加密保存，再以完整角色与 `user_attach` 查询本人资格流程。小队字段中的 `gameGopenid` 不直接作为游戏 app ID 使用；角色缺失或不唯一时停止该成员本次领取。
 - **每日签到与复查**：资格查询显示剩余次数为 `0` 时跳过；`giftQualified` 为不满足时记为「未登录游戏」且不调用领取；确认待领后才调用每日签到流程，返回成功或已领取后再查一次本人资格，确认剩余次数归零才更新为已签。已确认 `supercore` 身份的成员在当天每日签到由插件领取成功或首次确认已签后，立即复用当前凭证与 `quota` 顺带领取本人已开启的超核专属奖励。
 - **已登记小队的其他自动领取**：在管理页「设置 → 自动领取范围」开启「小队成行礼与积分档位奖励」（默认开启）时，每个领取时刻还会尝试小队成行礼（每月 8 日开放后才发写请求）与小队总积分已达成的档位礼包（10 / 50 / 100 / 200 / 300 分，成行礼在前、档位从低到高，写请求间隔至少 1 秒）。消费签到（`paid_checkin`）按人保存在 `users.json`，默认关闭；开启后只在 `fallback_claim_time`（兜底清空时为当天最后一个领取时刻）请求一次。
-- **按人自动领取（不建队）**：未登记游戏小队的合格凭证通过 `claim_one_owner` 执行每日签到、成行礼及已达成档位（关闭 `auto_team_rewards` 时仅每日签到；消费签到按个人开关在兜底或末次领取时刻执行）。所有自动领取入口（常规领取时刻、签到后顺带领取、超核奖励时刻、晚间兜底）共用 `state.json` 的 `ineligible_flows[day][owner]` 当天逐流程结论（`claimed` / `already` / `ineligible` / `not_supercore`），命中即跳过，跨天自动清理；面板手动代领不受当天结论限制并把新结果写回当天结论。失败提醒（`failure_notify`）默认开启，`not_logged_in` 不算失败、不 @ 人。
+- **按人自动领取（不建队）**：未登记游戏小队的合格凭证通过 `claim_one_owner` 执行每日签到、成行礼及已达成档位（关闭 `auto_team_rewards` 时仅每日签到；消费签到按个人开关在兜底或末次领取时刻执行）。所有自动领取入口（常规领取时刻、签到后顺带领取、超核奖励时刻、晚间兜底）共用 `state.json` 的 `ineligible_flows[day][owner]` 当天逐流程结论（`claimed` / `already` / `ineligible` / `not_supercore`），命中即跳过，跨天自动清理；面板手动代领不受当天结论限制并把新结果写回当天结论。失败提醒（`notify_kinds.failure`）默认开启，`not_logged_in` 不算失败、不 @ 人。
 
 ### 晚间兜底领取与超核默认时刻（#46、#49）
 
@@ -90,10 +90,10 @@ uv run --extra dev python scripts/parse_activity_flows.py <活动页URL>
 ### 3. 提醒与免打扰规则
 
 - **签到与领奖提醒**：每次提醒只 @ 本群内已对应、未退出提醒、订阅了本群且状态为未签的队员。全员已签时发送一次完成样式的状态卡片，当天后续时刻不再提醒（新出现的凭证失效除外）。小队每跨过一个积分档位发送一张恭喜卡片；达到小队奖励目标（默认 100 分）后停止签到提醒，但仍有可领未领的小队奖励或代领回执时照常发送领奖提示。
-- **个人提醒时段与工作时间免打扰**：队员可通过 `超核 提醒时段`、`超核 工作时间免打扰` 或由管理员在管理页「通知 → 按成员」设置可被 @ 的范围（保存在 `users.json`，跨月保留）。工作日基于随包内置的 `core/holidays/`（[NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)，MIT）判定，工作时间固定为 `08:00–18:00`。时段外不 @ 签到提醒、未登录提醒、领奖提示与个人失败提醒（未 @ 出去的领奖提示与个人失败提醒在进入可提醒时段后补发），状态卡片照常发送；凭证失效（`7001`）始终 @ 一次，不受时段限制。时段按「平台 + QQ」保存一份，对所有订阅群共用——**没有**按群独立的时段；按群能控制的是「在哪些群 @ 他」（`notify_groups`）。
+- **个人提醒时段与工作时间免打扰**：队员可通过 `超核 提醒时段`、`超核 工作时间免打扰` 或由管理员在管理页「通知 → 按成员」设置可被 @ 的范围（保存在 `users.json`，跨月保留）。工作日基于随包内置的 `core/holidays/`（[NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)，MIT）判定，工作时间固定为 `08:00–18:00`。时段外不 @ 签到提醒、未登录提醒、领奖提示与个人失败提醒（未 @ 出去的领奖提示与个人失败提醒在进入可提醒时段后补发），状态卡片照常发送；凭证失效（`7001`）不受时段限制，但受群级和管理员设置的个人凭证失效开关控制。时段按「平台 + QQ」保存一份，对所有订阅群共用——**没有**按群独立的时段；按群能控制的是「在哪些群 @ 他」（`notify_groups`）。
 - **队员自选通知群（#25）**：订阅按「平台 + QQ」存在 `users.json` 的 `notify_groups`（`null` = 从未设置、按默认值计算；`[]` = 显式不订阅任何群）与 `notify_card`。默认值是「仍在登记群提醒队列里 → 只订阅登记群，否则一个都不订阅」。登记群发完整提醒但只 @ 订阅者；其他已绑定群按「群 + 小队 + 时刻」合并成一条文字提醒，订阅者有人开启通知卡片时附卡片。领奖提示与代领回执共用 `reward_notices_sent`／`auto_claimed_sent` 台账，同一条提示对同一个人一天只 @ 一次。订阅群发送失败只跳过并写日志，不改发别处。实现在 `core/notify.py`（纯函数）与 `main.py` 的 `_send_subscription_reminders`。
-- **通知开关（#40）**：`settings.json` 的 `notify_all_done` 与 `notify_rewards`（默认均为 `true`）只影响投递，不影响领取与去重台账——被关掉的提示不记账，重新打开后当天仍可补发。`_send_team_reminder` 与 `_send_subscription_reminders` 在入口读取这两个键，登记群与副群语义一致。管理页「通知」页签通过 `GET panel/notifications` 读取「按群」与「按成员」两种视图的数据；个人开关的分类元数据在 `core/notify.py` 的 `NOTIFY_PERSON_GROUPS`。`POST panel/notification-queue` 一个接口覆盖两种写入：`target=team` 改提醒队列（`state.json` 的 `members` / `opted_out`），`target=group` 改通知群订阅（`users.json` 的 `notify_groups`），后者未显式设置时先按 `default_groups` 展开再增删。个人提醒设置（时段、免打扰、通知群、失败提醒）只在「通知」页签维护：队员卡片与凭证页都不再提供入口，写入统一走 `POST panel/user-settings`；原 `POST teams/<team_id>/member-settings` 已删除，避免出现第二个写入口。
-- **群级签到提醒开关（#41）**：`settings.json` 的 `muted_checkin_groups`（每项 `{platform_id, group_id}`，默认 `[]` = 全部开启，只记录被关闭的群，老数据无需迁移）。`validate_settings` 会丢掉已解绑群的条目，所以 `unbind_group` 之后不会留脏数据，也不需要额外清理。`_send_team_reminder`（登记群）与 `_send_subscription_reminders`（副群）在入口调用 `store.checkin_muted()`：命中时只停 @ 未签队员、状态卡片与档位恭喜，领奖催促、代领回执、凭证失效提示照常发送，因此**不能**直接 `return`——要按「还剩什么可发」重算 `send_group_a` / `include_card`。自动领取与提醒时刻推算完全不读这个键。写入走独立的 `POST panel/group-checkin`（`{platform_id, group_id, muted}`），不复用 `notification-queue`：那里必须先有 `qq`，而群级开关与人无关。`GET panel/notifications` 每群返回 `checkin_muted`，顶层 `muted_checkin_groups` 带群名，供定时页红字提示复用（前端经 `state.checkinMutedGroups` 传递，`renderCheckinMutedNote` 只负责渲染）。
+- **通知开关（#50）**：`settings.json` 通过 `group_notify` 保存每个绑定群关闭的类型，`users.json` 通过 `notify_kinds` 保存五个个人类型开关，缺省开启；`notify_link_missing` 是唯一的全局通知开关。`_notify_enabled` 统一判断，段落发送与记账来自同一批过滤后的 sections。
+- **迁移与接口（#50）**：旧 `muted_checkin_groups` 迁为 `checkin`、`all_done`、`tier_congrats` 三项关闭；旧 `failure_notify` 迁为 `failure` 与 `supercore_failure`，旧全局领奖和全员已签开关丢弃。迁移幂等；解绑清理群设置。`GET panel/notifications` 下发类型元数据与关闭列表，`POST panel/group-notify` 写入群开关，`group-checkin` 保持兼容。凭证失效关闭时保留尚未发送的所有者，其他订阅群仍可发送；只有成功投递的所有者才清除。
 - **群投递模式标签（#41）**：`full_delivery` 只表示「本群有没有小队登记」，不等于「会不会发」——副群还要有人订阅才有投递，所以界面上不再用它当状态文案。群卡片右上角只渲染绿色「完整模式」或橙色「简易模式」两个标签（`deliveryBadge`，元数据在 `NOTIFY_MODE_META`），细节放进问号按钮的悬浮框。悬浮框靠 CSS 的 `:hover` / `:focus-visible` 展开（`.notify-mode-tip` 绝对定位 + `z-index: 60`），**不要**在 `document` 上加 click/keydown 监听：`test_claim_task_picker_*` 按 `document.addEventListener("click", async` 这类文本切分 `app.js`，新增同名监听会截走它的切片起点。祖先链（`.notify-mode` / `.notify-group-flags` / `.notify-group-head` / `.notify-block`）都不能设 `overflow: hidden`，否则悬浮框会被裁掉。
 - **按群视图的成员校验（#43）**：`panel_notifications` 先用 `_group_member_ids()` 为每个已绑定群读一次 `get_group_member_list`，群视图只列「同一 `platform_id` + 该群真实成员」的人。以前只跳过 `settings-only`，于是 A 群的人会出现在 B 群的列表里并显示「会被 @」，还能把这条订阅存下来——投递侧本来就会按真实名单过滤，所以不会乱 @ 人，但面板显示与 `users.json` 都和事实不符。名单读不到时**不能**当成空群也不能当成「谁都在」：该群 `members_known=false`、成员列表留空，页面显示「群成员名单读取失败」。写入侧由 `_group_membership_error()` 兜底，但只拦**新增**的订阅：`_toggle_notify_group` 仅在 `join` 时校验（`leave` 必须放行，否则人退群后那条订阅永远清不掉），`_apply_panel_user_settings` 只校验不在 `existing` 里的群（否则残留的旧订阅会让整份设置连同时段、免打扰一起改不动）。名单读不到时放行并记 `panel_notify_group_membership_unknown` 日志——拒绝会让 OneBot 故障期间完全没法调整设置。老数据里的失效订阅不改写，由 `stale_subscribers` 交给页面提示。
 
@@ -105,9 +105,9 @@ uv run --extra dev python scripts/parse_activity_flows.py <活动页URL>
 
 | 文件 | 用途 | 跨月行为 |
 | --- | --- | --- |
-| `settings.json` | 群绑定列表、活动页地址与解析出的流程编号、提醒与领取时刻、扫码开关、主题设置、通知开关（`notify_all_done` / `notify_rewards`） | 绑定与常规设置保留；月末定时清空活动地址与流程编号 |
+| `settings.json` | 群绑定、活动及排程设置、`group_notify` 和 `notify_link_missing` | 绑定与常规设置保留；月末清空活动地址与流程编号 |
 | `state.json` | 小队登记记录、每日签到状态、积分基准、领取台账与通知去重记录 | 跨月自动清空 |
-| `users.json` | 按「平台 + QQ」划分的个人设置（`failure_notify`、`reminder_windows`、`workday_dnd`、`notify_groups`、`notify_card`） | 跨月保留 |
+| `users.json` | 按平台与 QQ 保存 `notify_kinds`、时段、免打扰与通知群 | 跨月保留 |
 | `credentials.enc` / `credentials.key` | Fernet 加密的凭证记录（含本人角色、昵称、头像）与独立密钥，POSIX 权限 `0600` | 跨月保留 |
 
 静态资源与图标：

@@ -115,6 +115,7 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>自动签到</legend>
                 <p class="section-note">每个领取时刻为小队成员和独立成员尝试每日签到、消费签到、8 日起的成行礼及本人小队已达成档位。关闭「自动领取范围」时，个人路径只领每日签到。</p>
+                <p class="notify-warn" id="claim-notify-note" hidden></p>
                 <div class="field-row claim-source">
                   <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
                     <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
@@ -150,6 +151,7 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">04</span>月末总结</legend>
                 <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
+                <p class="notify-warn" id="monthly-notify-note" hidden></p>
                 <div class="field-row">
                   <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
                   <label class="field"><span>失效与解散</span><input type="time" id="month-end-reset-time" step="60" /></label>
@@ -160,6 +162,7 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">05</span>活动地址巡检</legend>
                 <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
+                <p class="notify-warn" id="link-notify-note" hidden></p>
                 <ul class="time-list" id="link-check-list"></ul>
                 <div class="time-add">
                   <label class="visually-hidden" for="link-check-input">新增巡检时刻</label>
