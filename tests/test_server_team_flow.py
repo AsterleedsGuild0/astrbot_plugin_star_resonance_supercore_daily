@@ -862,11 +862,10 @@ def test_login_success_binds_old_manual_team_without_changing_owner(
 
     async def scenario():
         event = FakeEvent(sender=OWNER, group_id="")
-        await plugin._complete_login(
-            event,
-            OWNER,
-            {"platform_id": "aiocqhttp", "consent_at": "2026-11-08T10:00:00+08:00"},
-        )
+        session = {"platform_id": "aiocqhttp", "consent_at": "2026-11-08T10:00:00+08:00"}
+        plugin._login_sessions[OWNER] = session
+        await plugin._complete_login(event, OWNER, session)
+        plugin._login_sessions.pop(OWNER, None)
         team = plugin.store.get_team(legacy["team_id"])
         assert str(team["server_team_id"]) == "8123"
         assert plugin.store.points(team) == 13
@@ -1161,9 +1160,9 @@ def test_quoted_confirmation_and_revocation_use_authoritative_status(
         await collect(plugin.on_group_message(event))
         assert plugin.store.member_checkin_days(team["team_id"]) == {"11": 1}
         if surface == "private":
-            await collect(
-                plugin.cmd_delete_credential(FakeEvent(sender=OWNER, group_id=""))
-            )
+            from test_login_flow import confirm_private_delete
+
+            await confirm_private_delete(plugin, owner=OWNER)
         else:
             module.request.username = "admin"
             module.request.body = {"owner_qq": OWNER}

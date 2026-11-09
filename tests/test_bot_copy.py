@@ -91,8 +91,11 @@ def test_consent_image_and_fallback_use_configured_commands(tmp_path, render_fai
             assert "泄露会有什么风险" in sections
             assert "收货地址及手机号" in sections
             assert "撤销微信授权" in sections
-            expected = module.CONSENT_TEXT.replace("超核 奖励时刻", "!超核 奖励时刻").replace(
-                "超核 删除凭证", "!超核 删除凭证"
+            expected = module.CONSENT_TEXT.replace(
+                "超核 奖励时刻", "!超核 奖励时刻"
+            ).replace(
+                "在设置允许的私聊或已绑定群聊中发送「超核 删除凭证」，二次确认后可删除 Bot 保存的副本；也可联系管理员在管理页面删除。",
+                "可在已绑定群或私聊 Bot 发送「!超核 删除凭证」，二次确认后删除保存的凭证。",
             )
             assert sections == expected
             result = event.sent[0] if is_group else results[0]

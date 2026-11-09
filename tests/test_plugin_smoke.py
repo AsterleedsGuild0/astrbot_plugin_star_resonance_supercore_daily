@@ -1008,7 +1008,7 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     private_names = {item["name"] for grp in private_groups for item in grp["commands"]}
     assert group_names | private_names == set(ast_subcommands)
     assert private_names == {"登录", "删除凭证", "设置链接", "帮助"}
-    assert "删除凭证" not in group_names
+    assert "删除凭证" in group_names
     assert "设置链接" in group_names
     assert "签到" in group_names and "签到" not in private_names
     assert [grp["category"] for grp in group_groups] == [
@@ -1070,7 +1070,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     assert "&amp;超核 状态" in group_html
     assert "仅 Bot 管理员" in group_html
     assert "群管 / Bot 管理员" in group_html
-    assert "删除凭证" not in [
+    assert "删除凭证" in [
         item["name"] for grp in group_data["groups"] for item in grp["commands"]
     ]
 
@@ -1117,7 +1117,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     group_text = fallback_group[0].payload[1]
     assert "&超核 签到" in group_text
     assert "（仅 Bot 管理员）" in group_text
-    assert "&超核 删除凭证" not in group_text
+    assert "&超核 删除凭证" in group_text
 
     priv_ev2 = FakeEvent(group_id="", sender="1001", text="超核")
     priv_ev2.unified_msg_origin = "aiocqhttp:FriendMessage:1001"

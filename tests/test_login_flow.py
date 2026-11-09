@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import re
 
 import pytest
 
@@ -23,6 +24,13 @@ def private(text="超核 登录", owner=OWNER, platform="aiocqhttp"):
     event.unified_msg_origin = f"{platform}:FriendMessage:{owner}"
     event.get_platform_id = lambda: platform
     return event
+
+
+async def confirm_private_delete(plugin, owner=OWNER):
+    prompt = await collect(plugin.cmd_delete_credential(private("超核 删除凭证", owner=owner)))
+    match = re.search(r"确认删除\s+([0-9a-f]{8})", prompt[0].payload[1])
+    assert match
+    return await collect(plugin.credential_message(private(f"确认删除 {match.group(1)}", owner=owner)))
 
 
 def setup(tmp_path):
@@ -134,10 +142,9 @@ def test_consent_render_failure_falls_back_without_exception_details(tmp_path, c
         result = await anext(handler)
         await handler.aclose()
         assert result.payload[0] == "plain"
-        expected = module.CONSENT_TEXT.replace("超核 奖励时刻", "/超核 奖励时刻").replace(
-            "超核 删除凭证", "/超核 删除凭证"
-        )
-        assert expected in result.payload[1]
+        assert "核对你的游戏角色" in result.payload[1]
+        assert "可在已绑定群或私聊 Bot 发送「/超核 删除凭证」" in result.payload[1]
+        assert "二次确认" in result.payload[1] and "撤销微信授权" in result.payload[1]
         assert plugin._consent_pending("aiocqhttp", OWNER)
         assert plugin._login_sessions[OWNER]["task"] is None
         assert not plugin.credentials.rows()
@@ -167,7 +174,7 @@ def test_consent_waits_for_notice_and_does_not_reply_after_cancel(tmp_path, canc
         assert await collect(plugin.credential_message(private("同意"))) == []
         assert plugin._login_sessions[OWNER]["task"] is None
         if cancel:
-            await collect(plugin.cmd_delete_credential(private("超核 删除凭证")))
+            await confirm_private_delete(plugin)
         release.set()
         results = await reply
         if cancel:
@@ -231,7 +238,7 @@ def test_delete_cancels_scan_preventing_late_save(tmp_path, monkeypatch):
         await collect(plugin.credential_message(private("同意")))
         await entered.wait()
         plugin.store.update_settings({"bindings": []})
-        assert await collect(plugin.cmd_delete_credential(private("超核 删除凭证")))
+        assert await confirm_private_delete(plugin)
         assert disposed == [True]
         assert not plugin._login_sessions
         assert not plugin.credentials.rows()
