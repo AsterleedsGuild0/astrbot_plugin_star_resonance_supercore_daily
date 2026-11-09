@@ -293,9 +293,11 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
 ):
     """个人设置按平台 + QQ 存放在 users.json，跨月清空小队数据时保留。"""
     store, clock = make_store(tmp_path, "2026-11-30 23:50")
-    assert store.failure_notify_enabled("bot-a", "1001") is False
+    assert store.failure_notify_enabled("bot-a", "1001") is True
+    assert store.paid_checkin_enabled("bot-a", "1001") is False
     assert store.user_settings("bot-a", "1001") == {
-        "failure_notify": False,
+        "failure_notify": True,
+        "paid_checkin": False,
         "reminder_windows": [],
         "workday_dnd": False,
         "notify_groups": None,
@@ -305,15 +307,15 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     saved = store.set_failure_notify("bot-a", "1001", True)
     assert saved == {
         "failure_notify": True,
+        "paid_checkin": False,
         "reminder_windows": [],
         "workday_dnd": False,
         "notify_groups": None,
         "notify_card": False,
     }
     assert store.failure_notify_enabled("bot-a", "1001") is True
-    assert store.failure_notify_enabled("bot-b", "1001") is False
-    assert store.failure_notify_enabled("bot-a", "1002") is False
-
+    assert store.failure_notify_enabled("bot-b", "1001") is True
+    assert store.failure_notify_enabled("bot-a", "1002") is True
     for bad_args in (
         ("", "1001", True),
         ("bot-a", "abc", True),
@@ -340,6 +342,7 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     reloaded = Store(tmp_path, clock=clock)
     assert reloaded.user_settings("bot-a", "1001") == {
         "failure_notify": True,
+        "paid_checkin": False,
         "reminder_windows": ["12:00-13:00", "19:00-24:00"],
         "workday_dnd": True,
         "notify_groups": None,

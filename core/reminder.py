@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cards, notify, rewards, timeutil
+from . import cards, claims, notify, rewards, timeutil
 
 REMINDER_MARKER = "【超核签到】"
 
@@ -380,6 +380,43 @@ def card_theme(settings: dict[str, Any]) -> str:
     return theme if theme in cards.STATUS_TEMPLATES else "light"
 
 
+def _format_supercore_claimed_text(
+    sc_status: str,
+    row: dict[str, Any],
+    supercore_rewards_today: dict[str, dict[str, Any]] | None,
+) -> str:
+    if sc_status != "supercore":
+        return ""
+    if "supercore_rewards_text" in row:
+        return str(row.get("supercore_rewards_text") or "")
+    owner_map: dict[str, Any] = {}
+    if isinstance(row.get("supercore_rewards"), dict):
+        owner_map = row["supercore_rewards"]
+    elif isinstance(supercore_rewards_today, dict):
+        for key in (row.get("uid"), row.get("qq")):
+            if key and str(key) in supercore_rewards_today:
+                cand = supercore_rewards_today[str(key)]
+                if isinstance(cand, dict):
+                    owner_map = cand
+                    break
+    if not owner_map:
+        return ""
+    labels: list[str] = []
+    for task in claims.SUPERCORE_REWARD_TASKS:
+        tid = task["id"]
+        entry = owner_map.get(tid)
+        status = (
+            entry.get("status")
+            if isinstance(entry, dict)
+            else entry
+            if isinstance(entry, str)
+            else None
+        )
+        if status in {"claimed", "already"}:
+            labels.append(f"{task['label']}✓")
+    return " ".join(labels)
+
+
 def compose_status_card(
     *,
     team: dict[str, Any],
@@ -393,6 +430,7 @@ def compose_status_card(
     group_id: str | None = None,
     queue: set[str] | None = None,
     user_prefs: dict[str, dict[str, Any]] | Callable[[str], dict[str, Any]] | None = None,
+    supercore_rewards_today: dict[str, dict[str, Any]] | None = None,
     holidays_dir: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
     today = timeutil.today(now)
@@ -461,6 +499,9 @@ def compose_status_card(
                 "group_avatar": row.get("group_avatar")
                 or (f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100" if qq else ""),
                 "supercore_status": sc_status,
+                "supercore_rewards_text": _format_supercore_claimed_text(
+                    sc_status, row, supercore_rewards_today
+                ),
                 "skip_reason": skip_reason,
                 "source_note": (
                     row.get("source_label") or ""

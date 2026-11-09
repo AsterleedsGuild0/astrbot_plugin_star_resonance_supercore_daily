@@ -36,7 +36,7 @@ def test_personal_overview_fields_and_unbinding(tmp_path, monkeypatch, owner):
     assert row["avatar"] == "https://example.invalid/avatar.jpg"
     assert row["team_name"] == "虚构服务器小队"
     assert row["last_used_at"] == plugin.credentials.rows()[0]["last_used_at"]
-    assert row["failure_notify"] is False
+    assert row["failure_notify"] is True
     assert row["today_claim"]["tasks"] == [{"task": "daily_checkin", "status": "claimed"}]
     plugin.store.update_settings({"bindings": []})
     _, data = panel_call(module, plugin, "panel_overview")
@@ -110,6 +110,7 @@ def test_personal_receipt_requires_opt_in_window_and_deduplicates(tmp_path, monk
     module, plugin, context = setup(tmp_path)
     moment = freeze(module, plugin, monkeypatch)
     save_credential(plugin)
+    plugin.store.set_failure_notify("aiocqhttp", PERSONAL_OWNER, False)
     plugin.store.finish_owner_claim(PERSONAL_OWNER, "09:50", "claimed",
         rewards={"gift": "claimed", "10": "claimed", "50": "unconfirmed"})
     async def notify(at):

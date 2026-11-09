@@ -71,7 +71,8 @@ PANEL_TASKS = (
 DEFAULT_PANEL_TASKS = ("daily_checkin",)
 # Team rewards and personal claims share this ordered reward selection.
 AUTOMATIC_REWARD_TASKS = ("team_gift", "team_point_tiers")
-# Personal claims additionally include paid check-in; team behavior stays unchanged.
+# Personal claims run daily check-in and automatic team rewards; paid check-in
+# is opt-in per owner and only runs at fallback (or the day's last claim slot).
 AUTOMATIC_CLAIM_TASKS = (
     "daily_checkin", "paid_checkin", *AUTOMATIC_REWARD_TASKS,
 )
@@ -79,24 +80,26 @@ PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
 # 需要按本期小队的开放日 / 已达档位再筛一遍的任务：编号齐全也不代表能发请求。
 CONDITIONAL_PANEL_TASKS = frozenset(AUTOMATIC_REWARD_TASKS)
 
+DEFAULT_SUPERCORE_REWARD_TIME = "20:50"
+
 SUPERCORE_REWARD_TASKS = (
     {
         "id": "daily_login_reward",
         "label": "每日登录礼",
         "keys": ("daily_login_reward",),
-        "default_time": "21:00",
+        "default_time": DEFAULT_SUPERCORE_REWARD_TIME,
     },
     {
         "id": "daily_task",
         "label": "每日分享礼",
         "keys": ("share_daily_task", "claim_daily_task"),
-        "default_time": "21:00",
+        "default_time": DEFAULT_SUPERCORE_REWARD_TIME,
     },
     {
         "id": "login_streak_reward",
         "label": "累登礼",
         "keys": ("login_streak_7", "login_streak_15", "login_streak_28"),
-        "default_time": "21:00",
+        "default_time": DEFAULT_SUPERCORE_REWARD_TIME,
     },
     {
         "id": "daily_spend_reward",

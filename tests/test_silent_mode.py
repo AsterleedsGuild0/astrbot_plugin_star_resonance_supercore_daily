@@ -437,8 +437,11 @@ def test_personal_claim_result_classification(tmp_path, payloads, expected, extr
     entry = plugin.store.owner_claim(PERSONAL_OWNER, "09:50", day="2026-11-02")
     assert entry["status"] == expected
     assert len(plugin.client.calls) == extra
-    # 默认未开启个人失败提醒，非 7001 失败与成功均不发群消息。
-    assert context.sent == []
+    # 默认开启个人失败提醒：unconfirmed 与 failed 会 @ 本人一次，already 与 not_logged_in 保持静默。
+    if expected in {"unconfirmed", "failed"}:
+        assert len(context.sent) == 1
+    else:
+        assert context.sent == []
 
 
 # ---------------- 验收 4：凭证失效默认 @ 一次（含 522114 写阶段 M1），其他失败按个人开关 ----------------
@@ -506,41 +509,32 @@ def test_other_failures_only_mention_after_user_enables_command_and_deduplicate_
     )
     save_credential(plugin, owner=PERSONAL_OWNER)
 
-    # 1) 默认关闭：查看命令显示已关闭，自动领取失败不 @。
-    view_off = consume(plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER)))
-    assert "已关闭" in view_off[0].payload[1]
+    # 1) 默认开启：查看命令显示已开启；遇到「未登录游戏」不算失败、不 @ 人。
+    view_on = consume(plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER)))
+    assert "已开启" in view_on[0].payload[1]
 
     plugin.client.responses.extend([team_info(), quota(1, qualified=0)])
     run_claims(plugin, day=2, hhmm="09:50")
     assert context.sent == []
 
-    # 2) 本人发送「超核 失败提醒 开」开启，再次查看显示已开启；非法参数返回用法提示。
-    turned_on = consume(
-        plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "开")
-    )
-    assert "已开启" in turned_on[0].payload[1]
-    view_on = consume(
-        plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "查看")
-    )
-    assert "已开启" in view_on[0].payload[1]
+    # 2) 非法参数返回用法提示；16:50 遇到请求失败（如 unconfirmed / failed）时 @ 本人一次。
     bad_arg = consume(
         plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "随便")
     )
     assert "用法：" in bad_arg[0].payload[1]
 
-    # 3) 16:50 遇到未登录游戏：@ 本人一次，文案使用固定安全消息，不回显服务端原文。
-    plugin.client.responses.extend([team_info(), quota(1, qualified=0)])
+    plugin.client.responses.extend([team_info(), quota(1), envelope({"ret": 0}), quota(1)])
     run_claims(plugin, day=2, hhmm="16:50")
     assert len(context.sent) == 1
     assert any(getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain)
-    assert any("今天尚未登录游戏" in getattr(seg, "text", "") for seg in context.sent[0][1].chain)
+    assert any("尚未确认" in getattr(seg, "text", "") for seg in context.sent[0][1].chain)
 
-    # 4) 20:50 同一天再次遇到同一种失败（not_logged_in）：不重复 @。
-    plugin.client.responses.extend([team_info(), quota(1, qualified=0)])
+    # 3) 20:50 同一天再次遇到同一种失败（unconfirmed）：不重复 @。
+    plugin.client.responses.extend([team_info(), quota(1), envelope({"ret": 0}), quota(1)])
     run_claims(plugin, day=2, hhmm="20:50")
     assert len(context.sent) == 1
 
-    # 5) 次日遇到失败可再次提醒；本人发送「超核 失败提醒 关」后恢复静默。
+    # 4) 本人发送「超核 失败提醒 关」后恢复静默；再次「超核 失败提醒 开」可重新开启。
     turned_off = consume(
         plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "关")
     )
@@ -548,6 +542,10 @@ def test_other_failures_only_mention_after_user_enables_command_and_deduplicate_
     plugin.client.responses.extend([OSError("synthetic network")])
     run_claims(plugin, day=3, hhmm="09:50")
     assert len(context.sent) == 1
+    turned_on = consume(
+        plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "开")
+    )
+    assert "已开启" in turned_on[0].payload[1]
 
 
 # ---------------- 验收 5：私聊登录与来源群前提校验（含 M3） ----------------
@@ -570,12 +568,13 @@ def test_private_login_not_in_any_bound_group_or_unbound_origin_never_claims(tmp
     #    且失败提醒投递到第一个符合条件的已绑定群 GROUP。
     save_credential(plugin, owner=PERSONAL_OWNER, origin=None, team_id=91003)
     plugin.store.set_failure_notify("aiocqhttp", PERSONAL_OWNER, True)
-    plugin.client.responses.extend([team_info(PERSONAL_OWNER, team_id=91003), quota(1, qualified=0)])
+    plugin.client.responses.extend([team_info(PERSONAL_OWNER, team_id=91003), quota(1), envelope({"ret": 999999})])
 
     run_claims(plugin, day=2, hhmm="09:50")
     assert plugin.client.calls == [
         TEST_FLOW_MAP["team_info"],
         TEST_FLOW_MAP["quota"],
+        TEST_FLOW_MAP["daily_checkin"],
     ]
     assert len(context.sent) == 1
     assert context.sent[0][0] == f"aiocqhttp:GroupMessage:{GROUP}"
@@ -701,12 +700,14 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
 
     # 1) 09:50 自动领取（均在 20:00-24:00 时段外）：
     #    - MEMBER_IN_GROUP 遇到 7001 凭证失效 → 时段外照常立即 @；
-    #    - PERSONAL_OWNER 遇到 not_logged_in → 时段外不 @，且不记入 notices（notice_sent=False）。
+    #    - PERSONAL_OWNER 遇到 unconfirmed → 时段外不 @，且不记入 notices（notice_sent=False）。
     plugin.client.responses.extend(
         [
             {"ret": 7001, "data": {}},
             team_info(PERSONAL_OWNER, team_id=82002),
-            quota(1, qualified=0),
+            quota(1),
+            envelope({"ret": 0}),
+            quota(1),
         ]
     )
     run_claims(plugin, day=2, hhmm="09:50")
@@ -719,7 +720,7 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
         getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
     )
     assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        plugin.store.notice_sent(PERSONAL_OWNER, "unconfirmed", day="2026-11-02")
         is False
     )
 
@@ -732,17 +733,19 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
     asyncio.run(plugin._run_reminders())
     assert context.sent == []
     assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        plugin.store.notice_sent(PERSONAL_OWNER, "unconfirmed", day="2026-11-02")
         is False
     )
 
     # 3) 20:50 自动领取（进入 20:00-24:00 时段内）：
-    #    PERSONAL_OWNER 仍未登录游戏 → 此时在时段内，立即发出 @ 提醒并记入 notices；
+    #    PERSONAL_OWNER 再次遇到 unconfirmed → 此时在时段内，立即发出 @ 提醒并记入 notices；
     #    随后 21:00 提醒时刻因已提醒过，不再重复补发。
     plugin.client.responses.extend(
         [
             team_info(PERSONAL_OWNER, team_id=82002),
-            quota(1, qualified=0),
+            quota(1),
+            envelope({"ret": 0}),
+            quota(1),
         ]
     )
     run_claims(plugin, day=2, hhmm="20:50")
@@ -751,7 +754,7 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
         getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
     )
     assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-02")
+        plugin.store.notice_sent(PERSONAL_OWNER, "unconfirmed", day="2026-11-02")
         is True
     )
 
@@ -767,13 +770,15 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
     plugin.client.responses.extend(
         [
             team_info(PERSONAL_OWNER, team_id=82002),
-            quota(1, qualified=0),
+            quota(1),
+            envelope({"ret": 0}),
+            quota(1),
         ]
     )
     run_claims(plugin, day=3, hhmm="09:50")
     assert context.sent == []
     assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-03")
+        plugin.store.notice_sent(PERSONAL_OWNER, "unconfirmed", day="2026-11-03")
         is False
     )
 
@@ -787,7 +792,7 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
         getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
     )
     assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-03")
+        plugin.store.notice_sent(PERSONAL_OWNER, "unconfirmed", day="2026-11-03")
         is True
     )
 
@@ -837,7 +842,7 @@ def test_personal_40006_not_logged_in_retries_next_slot_and_mentions_once_within
     assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 1
 
     # 2) 16:50（进入 16:00-24:00 时段内）：再次请求 522114，仍返回 40006 请登录游戏后再来
-    #    -> 记为 not_logged_in，触发一次 @，文案为固定安全提示
+    #    -> 记为 not_logged_in，未登录游戏不算失败、不发 @
     plugin.client.responses.extend(
         [
             team_info(PERSONAL_OWNER, team_id=82002),
@@ -851,19 +856,9 @@ def test_personal_40006_not_logged_in_retries_next_slot_and_mentions_once_within
         == "not_logged_in"
     )
     assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 2
-    assert len(context.sent) == 1
-    assert any(
-        getattr(seg, "qq", None) == PERSONAL_OWNER for seg in context.sent[0][1].chain
-    )
-    assert any(
-        "今天尚未登录游戏" in getattr(seg, "text", "") for seg in context.sent[0][1].chain
-    )
-    assert (
-        plugin.store.notice_sent(PERSONAL_OWNER, "not_logged_in", day="2026-11-07")
-        is True
-    )
+    assert context.sent == []
 
-    # 3) 20:50（同一天下一时刻）：仍未登录游戏时继续请求 522114，但当天已 @ 过不再重复 @
+    # 3) 20:50（同一天下一时刻）：仍未登录游戏时继续请求 522114，且不发 @
     plugin.client.responses.extend(
         [
             team_info(PERSONAL_OWNER, team_id=82002),
@@ -873,4 +868,4 @@ def test_personal_40006_not_logged_in_retries_next_slot_and_mentions_once_within
     )
     run_claims(plugin, day=7, hhmm="20:50")
     assert plugin.client.calls.count(TEST_FLOW_MAP["daily_checkin"]) == 3
-    assert len(context.sent) == 1
+    assert context.sent == []

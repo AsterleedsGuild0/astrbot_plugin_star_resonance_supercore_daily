@@ -925,14 +925,20 @@ function personalMemberRow(member) {
   const sc = supercoreAvatarMeta(member);
   const frontCls = ["identity-front", sc.cls].filter(Boolean).join(" ");
   const taskLabels = new Map(claimTasks().map((task) => [task.id, task.label]));
-  const details = (entry?.tasks || [])
-    .filter((row) => !MONTHLY_TASK_IDS.has(row.task))
-    .map((row) =>
-      `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`);
-  if (!details.length) {
+  const rawTasks = (entry?.tasks || []).filter((row) => !MONTHLY_TASK_IDS.has(row.task));
+  const details = rawTasks.map((row) => {
+    if (row.task === "paid_checkin" && row.status !== "claimed" && row.status !== "already" && entry?.source !== "fallback") {
+      return `<li>${esc(taskLabels.get(row.task) || row.task)}：${member.paid_checkin ? "兜底时领取" : "未开启"}</li>`;
+    }
+    return `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`;
+  });
+  if (!rawTasks.some((row) => row.task === "daily_checkin") && !details.length) {
     details.push(`<li>每日签到：<span class="${claimStatusClass(member)}">${esc(claimStatusText(member))}</span></li>`);
   }
   const isNoTeam = member.claim_mode === "no_team" || member.team_id == null || member.team_id === "";
+  if (!isNoTeam && !rawTasks.some((row) => row.task === "paid_checkin")) {
+    details.push(`<li>消费签到：${member.paid_checkin ? "兜底时领取" : "未开启"}</li>`);
+  }
   const teamDesc = isNoTeam
     ? `无小队（尚未加入活动小队${member.pending_identity ? " · 活动身份待确认" : ""}）`
     : `游戏小队：${member.team_name || member.team_id}`;
@@ -1342,9 +1348,9 @@ function currentBindings() {
 /* ------------------------------------------------------------------ 凭证 */
 
 const FALLBACK_SUPERCORE_REWARD_TASKS = [
-  { id: "daily_login_reward", label: "每日登录礼", default_time: "21:00" },
-  { id: "daily_task", label: "每日分享礼", default_time: "21:00" },
-  { id: "login_streak_reward", label: "累登礼", default_time: "21:00" },
+  { id: "daily_login_reward", label: "每日登录礼", default_time: "20:50" },
+  { id: "daily_task", label: "每日分享礼", default_time: "20:50" },
+  { id: "login_streak_reward", label: "累登礼", default_time: "20:50" },
   { id: "daily_spend_reward", label: "每日消费礼", default_time: "" },
   { id: "spend_streak_reward", label: "累充礼", default_time: "" },
 ];
@@ -1847,9 +1853,12 @@ function notifySummaryChips(person) {
   chips.push(person.workday_dnd === true
     ? '<span class="notify-tag is-off">工作时间免打扰</span>'
     : '<span class="notify-tag is-off">无工作时间免打扰</span>');
-  chips.push(person.failure_notify === true
+  chips.push(person.failure_notify !== false
     ? '<span class="notify-tag">失败提醒开</span>'
     : '<span class="notify-tag is-off">失败提醒关</span>');
+  chips.push(person.paid_checkin === true
+    ? '<span class="notify-tag">消费签到开</span>'
+    : '<span class="notify-tag is-off">消费签到关</span>');
   if (person.notify_card === true) chips.push('<span class="notify-tag">附小队卡片</span>');
   return chips.join("");
 }
@@ -2086,16 +2095,24 @@ function notifyPersonEditorHTML(person, data) {
         </div>
       </fieldset>
       <fieldset class="notify-fieldset">
-        <legend>失败提醒</legend>
-        <p class="section-note">只对没有登记小队、由插件单独代领的人生效；领取成功与已领保持静默。</p>
+        <legend>失败提醒与消费签到</legend>
+        <p class="section-note">失败提醒对独立代领与超核奖励异常生效（未登录游戏不提醒）；消费签到默认关闭，开启后只在晚间兜底时刻请求一次。</p>
         <div class="notify-fieldset-row">
           ${notifySwitch({
             id: "failure_notify",
             label: "自动领取失败提醒",
-            note: "未登录游戏、结果未确认或领取失败时 @ 本人",
+            note: "结果未确认或领取失败时 @ 本人（未登录游戏不提醒）",
             checked: editor.failureNotify,
             busy: editor.saving,
             action: "notify-toggle-failure",
+          })}
+          ${notifySwitch({
+            id: "paid_checkin",
+            label: "自动领取消费签到",
+            note: "当天在活动指定入口消费满 10 元才可领，开启后只在兜底时刻请求一次",
+            checked: editor.paidCheckin,
+            busy: editor.saving,
+            action: "notify-toggle-paid",
           })}
         </div>
       </fieldset>
@@ -2191,7 +2208,8 @@ function notifyEditingFor(button) {
     notifyCard: person.notify_card === true,
     rawWindows: Array.isArray(person.reminder_windows) ? person.reminder_windows.join(",") : "",
     workdayDnd: person.workday_dnd === true,
-    failureNotify: person.failure_notify === true,
+    failureNotify: person.failure_notify !== false,
+    paidCheckin: person.paid_checkin === true,
     saving: false,
     error: "",
   };
@@ -2212,6 +2230,7 @@ async function saveNotifyPerson(form) {
       reminder_windows: rawText,
       workday_dnd: Boolean(editor.workdayDnd),
       failure_notify: Boolean(editor.failureNotify),
+      paid_checkin: Boolean(editor.paidCheckin),
       notify_groups: Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [],
       notify_card: Boolean(editor.notifyCard),
     });
@@ -2476,12 +2495,13 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     renderNotifications();
     return;
   }
-  if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-card") {
+  if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-paid" || action === "notify-toggle-card") {
     if (!onSwitch()) return;
     const editor = notifications.editing;
     if (!editor || editor.saving) return;
     if (action === "notify-toggle-dnd") editor.workdayDnd = !editor.workdayDnd;
     else if (action === "notify-toggle-failure") editor.failureNotify = !editor.failureNotify;
+    else if (action === "notify-toggle-paid") editor.paidCheckin = !editor.paidCheckin;
     else editor.notifyCard = !editor.notifyCard;
     renderNotifications();
     return;
@@ -2877,6 +2897,7 @@ function setupCustomSettingsControls() {
   createTimePicker($("link-check-input"), "新增巡检时刻");
   createTimePicker($("claim-time-input"), "新增领取时刻");
   for (const [id, label] of [
+    ["supercore-reward-default-time", "超核奖励默认时刻"],
     ["fallback-claim-time", "兜底领取时刻"],
     ["monthly-summary-time", "月末总结时间"],
     ["month-end-reset-time", "月末失效与解散时间"],
@@ -2967,6 +2988,10 @@ function fillSchedule() {
   // 先定来源再渲染，列表才知道该显示推算结果还是独立时刻。
   applyClaimTimeSource(source);
   renderClaimTimes();
+  if ($("supercore-reward-default-time")) {
+    $("supercore-reward-default-time").value = settings.supercore_reward_default_time ?? "20:50";
+    $("supercore-reward-default-time")._syncPicker?.();
+  }
   $("fallback-claim-time").value = settings.fallback_claim_time ?? "23:30";
   $("fallback-claim-time")._syncPicker?.();
   $("monthly-summary-time").value = settings.monthly_summary_time ?? "12:00";
@@ -3117,6 +3142,7 @@ async function patchSchedule(key, value) {
 }
 
 const SCHEDULE_TIME_FIELDS = {
+  "supercore-reward-default-time": "supercore_reward_default_time",
   "fallback-claim-time": "fallback_claim_time",
   "monthly-summary-time": "monthly_summary_time",
   "month-end-reset-time": "month_end_reset_time",

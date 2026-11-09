@@ -161,4 +161,4 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     text = plugin._link_missing_text({"month_end_reset_time": "23:59"})
     assert "「!超核 设置链接 <活动链接>」" in text
     assert "删除小队登记" in text and "不影响游戏内队伍" in text
-    assert len(module.SUPERCORE_COMMAND_SPECS) == 25
+    assert len(module.SUPERCORE_COMMAND_SPECS) == 26

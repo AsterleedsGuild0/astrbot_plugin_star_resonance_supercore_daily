@@ -440,9 +440,9 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
     assert plugin.store.effective_supercore_reward_times(
         "aiocqhttp", SUPERCORE_OWNER
     ) == {
-        "daily_login_reward": "21:00",
-        "daily_task": "21:00",
-        "login_streak_reward": "21:00",
+        "daily_login_reward": "20:50",
+        "daily_task": "20:50",
+        "login_streak_reward": "20:50",
         "daily_spend_reward": "",
         "spend_streak_reward": "",
     }

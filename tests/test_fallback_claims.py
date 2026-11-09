@@ -139,6 +139,7 @@ def test_fallback_respects_identity_disabled_tasks_and_claimed_quota(tmp_path, m
 def test_fallback_paid_and_team_rewards_share_prechecks_and_readback(tmp_path, monkeypatch):
     _, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.store.update_settings({"auto_team_rewards": True})
+    plugin.store.set_paid_checkin("aiocqhttp", PERSONAL_OWNER, True)
     def quota_state(*, paid=1, gift=1, tier=1):
         data = json.loads(full_quota()["data"])
         for key, remain in (("paid_checkin", paid), ("team_gift", gift)):
@@ -358,6 +359,7 @@ def test_unknown_identity_explicitly_enabled_task_still_skipped_by_fallback(tmp_
 
 def test_fallback_runs_paid_checkin_even_with_team_reward_switch_off(tmp_path, monkeypatch):
     _, plugin, context = prepare(tmp_path, monkeypatch)
+    plugin.store.set_paid_checkin("aiocqhttp", PERSONAL_OWNER, True)
     plugin.client.responses.extend([
         team_info(), full_quota(paid_remain=1), envelope({"ret": 0}), full_quota(),
     ])
@@ -401,3 +403,291 @@ def test_fallback_dedup_survives_reload_time_change_and_concurrent_runs(tmp_path
     asyncio.run(plugin._run_fallback_claims())
     assert plugin.client.calls == []
     assert context.sent == []
+
+
+def test_issue49_ac1_day_conclusion_deduplicates_across_all_auto_entries_and_resets_next_day(
+    tmp_path, monkeypatch
+):
+    """#49 验收 1：累登礼返回「签到天数不足」后，同一天的后续领取时刻、超核奖励时刻、兜底都不再请求该档；第二天会再请求一次；面板代领不受影响并更新当天结论。"""
+    module, plugin, context = prepare(tmp_path, monkeypatch, hour=9, minute=50, day=8)
+    owner = PERSONAL_OWNER
+    plugin.store.update_settings({"auto_team_rewards": False})
+    plugin.store.record_supercore_identity("aiocqhttp", owner, "supercore")
+    plugin.store.set_supercore_reward_times(
+        "aiocqhttp",
+        owner,
+        {
+            "daily_login_reward": "",
+            "daily_task": "",
+            "login_streak_reward": "20:50",
+        },
+    )
+
+    # 09:50：每日签到成功 -> 紧接着顺带领取累登礼（7 天 remain=0 已领，15/28 天返回 40006 签到天数不足）
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=1, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+    ])
+    asyncio.run(plugin._run_claims())
+    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_15"]) == 1
+    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_28"]) == 1
+
+    # 同一天 16:50（后续领取时刻）、20:50（超核奖励时刻）、23:30（晚间兜底）：均不再请求 15/28 天档
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 16, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+    ])
+    asyncio.run(plugin._run_claims())
+    assert TEST_FLOW_MAP["login_streak_15"] not in plugin.client.calls
+    assert TEST_FLOW_MAP["login_streak_28"] not in plugin.client.calls
+
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 20, 50, tzinfo=module.timeutil.TZ))
+    asyncio.run(plugin._run_supercore_rewards())
+    assert plugin.client.calls == []
+
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 23, 30, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+    ])
+    asyncio.run(plugin._run_fallback_claims())
+    assert TEST_FLOW_MAP["login_streak_15"] not in plugin.client.calls
+    assert TEST_FLOW_MAP["login_streak_28"] not in plugin.client.calls
+
+    # 面板手动代领不受当天结论限制，照常执行
+    plugin.client.calls.clear()
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+    ])
+    kind, res = panel_call(
+        module,
+        plugin,
+        "panel_claim_personal",
+        args=(owner,),
+        body={"tasks": ["login_streak_reward"]},
+    )
+    assert kind == "json"
+    assert TEST_FLOW_MAP["login_streak_15"] in plugin.client.calls
+    assert TEST_FLOW_MAP["login_streak_28"] in plugin.client.calls
+
+    # 第二天（2026-11-09）：跨天结论失效（且旧桶随日期清理），会再次请求一次
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+        envelope({"ret": 0}),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=0, streak_28_remain=1),
+    ])
+    asyncio.run(plugin._run_claims())
+    assert TEST_FLOW_MAP["login_streak_15"] in plugin.client.calls
+    assert TEST_FLOW_MAP["login_streak_28"] in plugin.client.calls
+    assert "2026-11-08" not in plugin.store.state.get("ineligible_flows", {})
+
+
+def test_issue49_ac2_paid_checkin_default_off_fallback_only_and_last_slot_when_fallback_cleared(
+    tmp_path, monkeypatch
+):
+    """#49 验收 2：消费签到默认关闭时任何自动入口都不请求；开启后只在兜底时刻请求一次；兜底被清空时在当天最后一个领取时刻请求一次；面板代领不受开关影响。"""
+    from test_plugin_smoke import consume
+    from test_silent_mode import GROUP, group_event
+
+    module, plugin, _ = prepare(tmp_path, monkeypatch, hour=9, minute=50, day=8)
+    owner = PERSONAL_OWNER
+    plugin.store.update_settings({"auto_team_rewards": False})
+
+    # 1) 默认关闭：白天领取时刻与晚间兜底均不请求 522115，状态显示「未开启」
+    assert plugin.store.paid_checkin_enabled("aiocqhttp", owner) is False
+    plugin.client.responses.extend([team_info(owner), full_quota(daily_remain=0, paid_remain=1)])
+    asyncio.run(plugin._run_claims())
+    assert TEST_FLOW_MAP["paid_checkin"] not in plugin.client.calls
+
+    status_off = consume(plugin.cmd_status(group_event(sender=owner)))[0].payload[1]
+    assert "消费签到：未开启" in status_off
+
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 23, 30, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([team_info(owner), full_quota(daily_remain=0, paid_remain=1)])
+    asyncio.run(plugin._run_fallback_claims())
+    assert TEST_FLOW_MAP["paid_checkin"] not in plugin.client.calls
+
+    # 面板代领不受开关影响
+    plugin.client.calls.clear()
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, paid_remain=1),
+        envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+    ])
+    kind, _ = panel_call(
+        module, plugin, "panel_claim_personal", args=(owner,), body={"tasks": ["paid_checkin"]}
+    )
+    assert kind == "json"
+    assert TEST_FLOW_MAP["paid_checkin"] in plugin.client.calls
+
+    # 2) 群命令开启消费签到：次日白天领取时刻不请求，状态显示「兜底时领取」，23:30 兜底时刻请求一次
+    reply_on = consume(plugin.cmd_paid_checkin(group_event(sender=owner), "开"))[0].payload[1]
+    assert "已开启自动领取消费签到" in reply_on
+    assert plugin.store.paid_checkin_enabled("aiocqhttp", owner) is True
+
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([team_info(owner), full_quota(daily_remain=0, paid_remain=1)])
+    asyncio.run(plugin._run_claims())
+    assert TEST_FLOW_MAP["paid_checkin"] not in plugin.client.calls
+    status_on = consume(plugin.cmd_status(group_event(sender=owner)))[0].payload[1]
+    assert "消费签到：兜底时领取" in status_on
+
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 23, 30, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, paid_remain=1),
+        envelope({"ret": 40006, "msg": "抱歉，你当前尚未满足条件，无法领取奖励"}),
+    ])
+    asyncio.run(plugin._run_fallback_claims())
+    assert plugin.client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 1
+
+    # 3) 兜底时刻被清空时：早间/午间领取时刻不请求，当天最后一个领取时刻（20:50）请求一次
+    plugin.store.update_settings({"fallback_claim_time": ""})
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 10, 9, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([team_info(owner), full_quota(daily_remain=0, paid_remain=1)])
+    asyncio.run(plugin._run_claims())
+    assert TEST_FLOW_MAP["paid_checkin"] not in plugin.client.calls
+
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 10, 20, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, paid_remain=1),
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, paid_remain=0),
+    ])
+    asyncio.run(plugin._run_claims())
+    assert plugin.client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 1
+
+
+def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrations(
+    tmp_path, monkeypatch
+):
+    """#49 验收 3 & 4：超核签到后立即顺带领取专属奖励并在卡片显示 ✓，到点不重发；21:00 与失败提醒一次性升级迁移生效且不覆盖后续手动修改。"""
+    from jinja2.sandbox import SandboxedEnvironment
+    from core.store import Store
+    from test_plugin_smoke import consume
+    from test_silent_mode import group_event, team_points_payload
+
+    # 1) 验证旧 users.json 升级迁移：failure_notify=False 改为 True，21:00 显式值清除以跟随 20:50 默认时刻，自定义 21:30 保留；迁移只执行一次
+    users_file = tmp_path / "users.json"
+    users_file.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "users": {
+                "aiocqhttp": {
+                    PERSONAL_OWNER: {
+                        "failure_notify": False,
+                        "supercore_status": "supercore",
+                        "supercore_reward_times": {
+                            "daily_login_reward": "21:00",
+                            "daily_task": "21:00",
+                            "login_streak_reward": "21:30",
+                        },
+                    }
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    migrated_store = Store(tmp_path)
+    assert migrated_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is True
+    assert migrated_store.effective_supercore_reward_times("aiocqhttp", PERSONAL_OWNER) == {
+        "daily_login_reward": "20:50",
+        "daily_task": "20:50",
+        "login_streak_reward": "21:30",
+        "daily_spend_reward": "",
+        "spend_streak_reward": "",
+    }
+    # 本人随后关闭失败提醒并把登录礼改回 21:00，重载后不会被二次迁移改回
+    migrated_store.set_failure_notify("aiocqhttp", PERSONAL_OWNER, False)
+    migrated_store.set_supercore_reward_times("aiocqhttp", PERSONAL_OWNER, {"daily_login_reward": "21:00"})
+    reloaded_store = Store(tmp_path)
+    assert reloaded_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is False
+    assert reloaded_store.effective_supercore_reward_times("aiocqhttp", PERSONAL_OWNER)["daily_login_reward"] == "21:00"
+
+    # 2) 验证小队超核成员签到成功后立即顺带领取每日登录礼与每日分享礼，状态卡片显示「每日登录礼✓ 每日分享礼✓」
+    sub_dir = tmp_path / "live"
+    sub_dir.mkdir()
+    module, plugin, _ = prepare(sub_dir, monkeypatch, hour=9, minute=50, day=9)
+    plugin.store.update_settings({"auto_team_rewards": False})
+    plugin.store.record_supercore_identity("aiocqhttp", PERSONAL_OWNER, "supercore")
+    plugin.store.set_supercore_reward_times("aiocqhttp", PERSONAL_OWNER, {"login_streak_reward": ""})
+
+    plugin.client.responses.extend([team_info(PERSONAL_OWNER), team_points_payload(25)])
+    consume(plugin.cmd_create_team(group_event(sender=PERSONAL_OWNER)))
+    team = plugin.store.teams()[0]
+
+    plugin.client.calls.clear()
+    plugin.client.responses.extend([
+        team_info(PERSONAL_OWNER),
+        full_quota(daily_remain=1, login_reward_remain=1, share_remain=1, claim_task_remain=0),
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, login_reward_remain=1, share_remain=1, claim_task_remain=0),
+        # 顺带领取 daily_login_reward
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, login_reward_remain=0, share_remain=1, claim_task_remain=0),
+        # 顺带领取 daily_task (share -> claim)
+        envelope({"ret": 0}),
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, login_reward_remain=0, share_remain=0, claim_task_remain=0),
+        # 签到成功后刷新小队
+        team_info(PERSONAL_OWNER),
+        team_points_payload(26),
+    ])
+    asyncio.run(plugin._run_claims())
+    writes = [f for f in plugin.client.calls if f not in (522109, 521971, 522121)]
+    assert writes == [
+        TEST_FLOW_MAP["daily_checkin"],
+        TEST_FLOW_MAP["daily_login_reward"],
+        TEST_FLOW_MAP["share_daily_task"],
+        TEST_FLOW_MAP["claim_daily_task"],
+    ]
+
+    team_now = plugin.store.get_team(team["team_id"])
+    rows = module.reminder.member_rows(
+        team_now,
+        plugin.store.day_record(team["team_id"], "2026-11-09")["done"],
+        today="2026-11-09",
+        credential_owners={PERSONAL_OWNER},
+        usable_credential_owners={PERSONAL_OWNER},
+    )
+    tmpl, card_data = module.reminder.compose_status_card(
+        team=team_now,
+        now=datetime(2026, 11, 9, 10, 0, tzinfo=module.timeutil.TZ),
+        rows=rows,
+        member_labels={PERSONAL_OWNER: "超核队长"},
+        points=26,
+        settings=plugin.store.settings_snapshot(),
+        notes=[],
+        group_id=str(team_now["group_id"]),
+        user_prefs=lambda key: plugin.store.user_settings("aiocqhttp", key),
+        supercore_rewards_today=plugin._supercore_rewards_summary_today("2026-11-09"),
+    )
+    assert card_data["members"][0]["supercore_rewards_text"] == "每日登录礼✓ 每日分享礼✓"
+    rendered_html = SandboxedEnvironment(autoescape=False).from_string(tmpl).render(**card_data)
+    assert "每日登录礼✓ 每日分享礼✓" in rendered_html
+
+    # 到 20:50 默认时刻时，已领项目不再请求
+    plugin.client.calls.clear()
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 20, 50, tzinfo=module.timeutil.TZ))
+    asyncio.run(plugin._run_supercore_rewards())
+    assert plugin.client.calls == []

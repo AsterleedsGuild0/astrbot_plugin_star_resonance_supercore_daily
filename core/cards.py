@@ -221,11 +221,12 @@ body {
 .leader-label { color: var(--gold-ink); font-size: 17px; margin-left: 6px; white-space: nowrap; }
 .personal-points { grid-column: 3; grid-row: 1 / 3; align-self: start; text-align: right; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .personal-points small { display: block; margin-top: 4px; font-size: 16px; font-weight: 400; color: var(--ink-3); }
-.server-roster .member-state { grid-column: 2; font-size: 18px; }
+.server-roster .member-state { grid-column: 2; display: block; font-size: 18px; }
 .daily-status { display: inline-block; margin-left: 6px; font-size: 17px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
 .daily-status.is-done { color: var(--signed); }
 .daily-status.is-pending { color: var(--warn); }
 .skip-reason { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-3); font-size: 14px; font-weight: 500; line-height: 1.35; vertical-align: 1px; white-space: nowrap; }
+.supercore-claimed { color: var(--signed); font-weight: 500; }
 .reward-claimers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .gift-claimers { margin-top: 12px; }
 .claimer { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--avatar-bg); color: var(--avatar-ink); font-size: 14px; font-weight: 600; border: 1.5px solid var(--card); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
@@ -322,15 +323,15 @@ _STATUS_BODY = (
 """
     + _IDENTITY
     + """
-      <span class="member-state">{% if member.mapped %}活动昵称：{{ member.label|e }}{% endif %}</span>
+      <span class="member-state">{% if member.mapped %}活动昵称：{{ member.label|e }}{% endif %}{% if member.supercore_status == 'supercore' and member.supercore_rewards_text %}{% if member.mapped %} · {% endif %}<span class="supercore-claimed">{{ member.supercore_rewards_text|e }}</span>{% endif %}</span>
       {% else %}
       <span class="avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
       {% if member.done %}<span class="member-state">"""
     + _CHECK
-    + """已签</span>{% else %}<span class="member-state">"""
+    + """已签{% if member.supercore_status == 'supercore' and member.supercore_rewards_text %} · <span class="supercore-claimed">{{ member.supercore_rewards_text|e }}</span>{% endif %}</span>{% else %}<span class="member-state">"""
     + _RING
-    + """未签{% if member.skip_reason %}<span class="skip-reason">{{ member.skip_reason|e }}</span>{% endif %}</span>{% endif %}
+    + """未签{% if member.skip_reason %}<span class="skip-reason">{{ member.skip_reason|e }}</span>{% endif %}{% if member.supercore_status == 'supercore' and member.supercore_rewards_text %} · <span class="supercore-claimed">{{ member.supercore_rewards_text|e }}</span>{% endif %}</span>{% endif %}
       {% endif %}
     </li>
   {% else %}

@@ -57,7 +57,7 @@ assert(html.includes('class="group-stat"><span class="num">2</span> 人按个人
 assert(!html.includes('<玩家'));
 assert(html.includes('&lt;玩家&amp;&quot;一&gt;'));
 assert(html.includes('&lt;游戏队&gt;'));
-assert(html.includes('消费签到：不符合条件'));
+assert(html.includes('消费签到：未开启'));
 assert(html.includes('本月奖励'));
 assert(html.includes('已领取（11-08）'));
 assert(html.includes('未开放（每月 8 日起）'));

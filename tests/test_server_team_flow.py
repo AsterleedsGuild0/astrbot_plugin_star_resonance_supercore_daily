@@ -479,14 +479,16 @@ def test_unbound_team_owner_switches_to_personal_rewards_in_bound_origin(tmp_pat
         # 独立成员领取相同奖励，但不再写入已解绑小队的领取时刻。
         new_flows = [flow for flow, _ in http.calls[calls:]]
         assert 522114 in new_flows
-        assert {522115, 522113, 522116} <= set(new_flows)
+        assert {522113, 522116} <= set(new_flows)
+        assert 522115 not in new_flows
         assert not {522117, 522118, 522119, 522120} & set(new_flows)
         entry = plugin.store.owner_claim(OWNER, "09:50")
         assert {row["task"] for row in entry["tasks"]} == {
-            "daily_checkin", "paid_checkin", "team_gift", "team_point_tiers"
+            "daily_checkin", "team_gift", "team_point_tiers"
         }
         assert entry["rewards"]["gift"] == "claimed"
-        assert context.sent == []
+        assert len(context.sent) == 1
+        assert context.sent[0][0] == "aiocqhttp:GroupMessage:991"
         assert "reward_slots" not in plugin.store.day_record(team["team_id"])
 
     asyncio.run(scenario())
@@ -2658,7 +2660,8 @@ def test_panel_user_settings_auth_validation_and_sync(tmp_path, monkeypatch):
                 "qq": OWNER,
                 "reminder_windows": ["20:00-24:00"],
                 "workday_dnd": True,
-                "failure_notify": False,
+                "failure_notify": True,
+                "paid_checkin": False,
                 "notify_groups": None,
                 "notify_card": False,
             },
