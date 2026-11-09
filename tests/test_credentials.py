@@ -553,7 +553,7 @@ def test_fixed_error_messages():
     assert TOKEN not in str(CredentialError(TOKEN, reason=TOKEN))
     assert CredentialError(TOKEN, reason=TOKEN).reason is None
     assert "过期" in str(CredentialError("scan", reason="expired"))
-    assert "管理面板" in str(CredentialError("scan", reason="fallback"))
+    assert "管理页面" in str(CredentialError("scan", reason="fallback"))
     identity_reasons = (
         "no_team",
         "missing_self",

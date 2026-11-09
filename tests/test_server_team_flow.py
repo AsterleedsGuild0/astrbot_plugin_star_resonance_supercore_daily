@@ -358,8 +358,8 @@ def test_auto_claimed_receipt_is_sent_once_then_stays_quiet(tmp_path, monkeypatc
         await plugin._run_reminders()
         assert len(context.sent) == 1
         text = texts(module, context.sent[-1][1])
-        assert "成行礼已代为领取。" in text
-        assert "10 分档礼包已代为领取。" in text
+        assert "小队成行礼已代为领取。" in text
+        assert "10 分档奖励已代为领取。" in text
         # 代领回执不该再出现「请前往活动页领取」的催促。
         assert "请前往活动页领取" not in text
         assert mentions(module, context.sent[-1][1]) == [OWNER, OWNER]
@@ -517,8 +517,8 @@ def test_all_done_sent_still_delivers_late_auto_claimed_receipt_without_card(
         assert len(context.sent) == 1
         chain = context.sent[-1][1]
         text = texts(module, chain)
-        assert "成行礼已代为领取。" in text
-        assert "10 分档礼包已代为领取。" in text
+        assert "小队成行礼已代为领取。" in text
+        assert "10 分档奖励已代为领取。" in text
         assert not any(isinstance(seg, module.Comp.Image) for seg in chain.chain)
 
         # 同一天下一时刻不再重复发送回执。
@@ -916,7 +916,7 @@ def test_team_link_removed_and_reminder_uses_clean_activity_url(
     async def scenario():
         # 1) 建队无需链接参数，存储与 overview 中不含 link 字段
         replies = await collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
-        assert "已绑定活动服务器小队" in replies[0].payload[1]
+        assert "已登记活动小队" in replies[0].payload[1]
         team = plugin.store.teams()[0]
         assert "link" not in team
 
@@ -953,10 +953,10 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
 
         for idx, (p_on, g_on, expected_prompt) in enumerate(
             (
-                (True, True, "在本群或私聊 Bot 发送「/超核 登录」"),
-                (False, True, "在本群发送「/超核 登录」"),
-                (True, False, "重新私聊 Bot 发送「超核 登录」"),
-                (False, False, "在管理页面重新录入凭证"),
+                (True, True, "请在本群或私聊 Bot 发送「/超核 登录」重新登录。"),
+                (False, True, "请在本群发送「/超核 登录」重新登录。"),
+                (True, False, "请私聊 Bot 发送「/超核 登录」重新登录。"),
+                (False, False, "请由管理员在管理页面重新录入凭证。"),
             )
         ):
             plugin.store.update_settings(
@@ -981,8 +981,8 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
             lines = rendered.splitlines()
             assert lines[0] == "【超核签到】示例远帆 的小队"
             if idx == 0:
-                assert lines[1] == f"@{OWNER} 成行礼已满足条件且尚未领取，请前往活动页领取。"
-                assert lines[2] == f"@{OWNER} 10 分档礼包已满足条件且尚未领取，请前往活动页领取。"
+                assert lines[1] == f"@{OWNER} 小队成行礼已满足条件且尚未领取，请前往活动页领取。"
+                assert lines[2] == f"@{OWNER} 10 分档奖励已满足条件且尚未领取，请前往活动页领取。"
                 invalid_line = lines[3]
                 assert lines[4] == "[CARD]"
                 assert lines[5] == LINK
@@ -991,7 +991,7 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
                 assert lines[2] == "[CARD]"
                 assert lines[3] == LINK
             assert invalid_line.startswith(
-                f"活动凭证已失效，请凭证所有者{expected_prompt}："
+                f"活动凭证已失效。{expected_prompt}凭证所有者："
             )
             assert f"@{CAPTAIN}" in invalid_line and f"@{OWNER}" not in invalid_line
     asyncio.run(scenario())
@@ -1038,7 +1038,7 @@ def test_all_done_suppresses_subsequent_reminders_except_new_invalid_credential(
         await plugin._run_reminders()
         assert plugin.store.day_record(team["team_id"])["all_done_sent"]
         first_text = texts(module, context.sent[-1][1])
-        assert "今天全员已签到，今天不再提醒。" in first_text
+        assert "今日全员已签，今天不再催签。" in first_text
         assert "人次" not in first_text
         sent = len(context.sent)
         # 全员已签后，即使仍有未领取奖励，当天后续时刻也不再发送
@@ -1129,7 +1129,7 @@ def test_reward_thresholds_require_known_personal_unclaimed_quota(
             assert mentions(module, message) == [OWNER] * len(expected)
             text = texts(module, message)
             for tier in (10, 50, 100, 200, 300):
-                assert (f"{tier} 分档礼包" in text) is (tier in expected)
+                assert (f"{tier} 分档奖励" in text) is (tier in expected)
     asyncio.run(scenario())
 
 
@@ -1256,7 +1256,7 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         await plugin._run_reminders()
         # 提醒时刻刷 522109 + 522121，但 11 的 521971 复用自动领取结果，不再发 521971
         assert [f for f, _ in http.calls[calls_before_remind:]] == [522109, 522121]
-        assert "全员已签到" in texts(module, context.sent[-1][1])
+        assert "今日全员已签" in texts(module, context.sent[-1][1])
         sent_count = len(context.sent)
         await plugin._run_reminders()
         assert len(context.sent) == sent_count
@@ -1413,7 +1413,7 @@ def test_issue12_reward_goal_controls_reminders_and_unclaimed_notices(
         msg = context.sent[-1][1]
         assert mentions(module, msg) == [OWNER, OWNER]
         assert "尚未签到" not in texts(module, msg)
-        assert "50 分档礼包" in texts(module, msg)
+        assert "50 分档奖励" in texts(module, msg)
 
         # 4) 目标调高（200 分）后恢复签到提醒；管理面板也可修改目标
         module.request.body = {"goal_points": 200}
@@ -2511,10 +2511,10 @@ def test_issue22_multiline_merged_tier_mentions_and_congrats_deduplication(
             "【超核签到】示例远帆 的小队",
             f"今天尚未签到：@{CROSS}@{WX}",
             "完成后发送 /超核 已签 刷新状态。",
-            f"@{CAPTAIN} 成行礼已满足条件且尚未领取，请前往活动页领取。",
-            f"@{OWNER}@{CAPTAIN} 10 分档礼包已满足条件且尚未领取，请前往活动页领取。",
-            f"@{OWNER} 50 分档礼包已满足条件且尚未领取，请前往活动页领取。",
-            f"活动凭证已失效，请凭证所有者在本群或私聊 Bot 发送「/超核 登录」：@{CROSS}",
+            f"@{CAPTAIN} 小队成行礼已满足条件且尚未领取，请前往活动页领取。",
+            f"@{OWNER}@{CAPTAIN} 10 分档奖励已满足条件且尚未领取，请前往活动页领取。",
+            f"@{OWNER} 50 分档奖励已满足条件且尚未领取，请前往活动页领取。",
+            f"活动凭证已失效。请在本群或私聊 Bot 发送「/超核 登录」重新登录。凭证所有者：@{CROSS}",
             "[CARD]",
             LINK,
         ]
@@ -2559,7 +2559,7 @@ def test_issue22_multiline_merged_tier_mentions_and_congrats_deduplication(
         assert "恭喜 示例远帆 的小队 达成 100 分档" in congrats_text
         assert OWNER in mentions(module, context.sent[0][1])
         assert CAPTAIN in mentions(module, context.sent[0][1])
-        assert "100 分档礼包" not in regular_text
+        assert "100 分档奖励" not in regular_text
 
     asyncio.run(scenario())
 
@@ -2817,9 +2817,9 @@ def test_reminder_outside_window_sends_card_without_mentions_and_retries_rewards
         assert len(context.sent) == 1
         night_text = texts(module, context.sent[-1][1])
         assert "今天尚未签到" in night_text
-        assert "成行礼已满足条件且尚未领取" in night_text
-        assert "10 分档礼包已满足条件且尚未领取" in night_text
-        assert "100 分档礼包已满足条件且尚未领取" in night_text
+        assert "小队成行礼已满足条件且尚未领取" in night_text
+        assert "10 分档奖励已满足条件且尚未领取" in night_text
+        assert "100 分档奖励已满足条件且尚未领取" in night_text
         sent_rewards = plugin.store.day_record(team["team_id"], "2026-11-09")[
             "reward_notices_sent"
         ]

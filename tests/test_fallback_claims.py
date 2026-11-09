@@ -303,7 +303,7 @@ def test_team_fallback_persists_official_checkin_and_next_day_history(tmp_path, 
     assert overview["fallback_claims"][PERSONAL_OWNER]["day"] == "2026-11-08"
     assert overview["schedule"]["next_fallback_claim"] == "2026-11-09T23:30:00+08:00"
     note = plugin._fallback_claim_note(PERSONAL_OWNER)
-    assert "2026-11-08" in note and "已自动领取今日签到积分" in note
+    assert "2026-11-08" in note and "今日签到积分领取成功" in note
     assert plugin.store.owner_claims_today() == {}
     plugin.store.delete_team(team["team_id"])
     text = asyncio.run(plugin._personal_status(f"aiocqhttp:GroupMessage:{GROUP}", PERSONAL_OWNER))

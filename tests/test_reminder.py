@@ -370,10 +370,13 @@ def test_issue22_status_card_all_done_style_light_and_dark():
             settings={**WINDOW, "card_theme": theme},
         )
         assert data["all_done"] is True
-        assert data["roster_title"] == "今日全员已签"
+        assert data["roster_title"] == "队员"
         html = render(template, data)
         assert 'class="card is-all-done"' in html
-        assert "今日全员已签" in html
+        assert html.count("今日全员已签") == 1
+        assert "成行第" in html
+        assert "小队成行礼" in html
+        assert "小队积分档位奖励" in html
         assert 'class="today-done-mark"' in html
         assert 'class="today-num"' not in html
         assert 'class="points-value">51</span>' in html

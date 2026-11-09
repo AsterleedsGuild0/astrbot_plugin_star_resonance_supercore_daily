@@ -134,7 +134,10 @@ def test_consent_render_failure_falls_back_without_exception_details(tmp_path, c
         result = await anext(handler)
         await handler.aclose()
         assert result.payload[0] == "plain"
-        assert module.CONSENT_TEXT in result.payload[1]
+        expected = module.CONSENT_TEXT.replace("超核 奖励时刻", "/超核 奖励时刻").replace(
+            "超核 删除凭证", "/超核 删除凭证"
+        )
+        assert expected in result.payload[1]
         assert plugin._consent_pending("aiocqhttp", OWNER)
         assert plugin._login_sessions[OWNER]["task"] is None
         assert not plugin.credentials.rows()
@@ -838,7 +841,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
     create_res = asyncio.run(
         collect(plugin.cmd_create_team(FakeEvent(sender=OWNER)))
     )
-    assert "已绑定活动服务器小队" in create_res[0].payload[1]
+    assert "已登记活动小队" in create_res[0].payload[1]
     team = plugin.store.teams()[0]
     assert team["activity_members"]["33"]["uid"] == ALT_QQ
     assert team["activity_members"]["33"]["reminder_qq"] == OWNER

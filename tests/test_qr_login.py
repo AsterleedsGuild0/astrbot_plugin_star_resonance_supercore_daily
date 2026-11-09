@@ -496,7 +496,7 @@ def test_expiry_refusal_unknown_and_risk_stop_polling(status, monkeypatch, caplo
     assert (
         "重新发送" in str(caught.value)
         if status == "65"
-        else "管理面板" in str(caught.value)
+        else "管理页面" in str(caught.value)
     )
     assert len(scenario.sleeps) == 1
     assert not any(stage == "exchange" for stage, *_ in scenario.requests)
@@ -912,7 +912,7 @@ def test_missing_dynamic_configuration_and_risk_controls_stop(
     scenario.overrides[stage] = Response(body)
     with pytest.raises(CredentialError) as caught:
         run(scenario, monkeypatch)
-    assert "管理面板" in str(caught.value)
+    assert "管理页面" in str(caught.value)
     assert_safe(caught.value, caplog)
     assert_disposed(scenario)
 

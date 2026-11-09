@@ -156,7 +156,7 @@ def test_reward_notice_reaches_secondary_group_after_goal_reached(
 
         group_b = sent_to(context, GROUP_B)
         assert group_b, "副群应收到 10 分档的领奖提示"
-        assert "10 分档礼包" in texts(module, group_b[0])
+        assert "10 分档奖励" in texts(module, group_b[0])
         assert OWNER in mentions(module, group_b[0])
 
     asyncio.run(scenario())

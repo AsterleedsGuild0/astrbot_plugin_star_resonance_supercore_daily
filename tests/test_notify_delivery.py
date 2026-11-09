@@ -295,8 +295,8 @@ def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
 
         # 但若有领奖提示、代领回执或凭证失效提示，照常发送（不含签到提醒 @ 与状态卡片）。
         plugin._reward_notice_targets = lambda **kwargs: (
-            [("10", "10 分档礼包", [CAPTAIN])],
-            [("gift", "成行礼", [CAPTAIN])],
+            [("10", "10 分档奖励", [CAPTAIN])],
+            [("gift", "小队成行礼", [CAPTAIN])],
         )
         plugin.store.mark_credential_invalid(team["team_id"], CAPTAIN)
         context.sent.clear()
@@ -306,8 +306,8 @@ def test_opted_out_member_defaults_to_no_subscription(tmp_path, monkeypatch):
         text = texts(module, chains[0])
         assert "今天尚未签到" not in text
         assert "今天仍有队员尚未签到" not in text
-        assert "成行礼已代为领取" in text
-        assert "10 分档礼包已满足条件且尚未领取" in text
+        assert "小队成行礼已代为领取" in text
+        assert "10 分档奖励已满足条件且尚未领取" in text
         assert "活动凭证已失效" in text
         assert CAPTAIN in mentions(module, chains[0])
         assert OWNER not in mentions(module, chains[0])
@@ -342,7 +342,7 @@ def test_notify_all_done_off_skips_completion_message(tmp_path, monkeypatch):
         assert "活动凭证已失效" in text
         assert mentions(module, chains[0]) == [OWNER]
         # 失效后状态未知，因此不算「全员已签」，完成提示仍不出现。
-        assert "今天全员已签到" not in text
+        assert "今日全员已签" not in text
 
     asyncio.run(scenario())
 
@@ -360,7 +360,7 @@ def test_notify_all_done_on_still_sends_completion_message(tmp_path, monkeypatch
 
         assert plugin.store.day_record(team["team_id"])["all_done_sent"]
         chain = sent_to(context, GROUP_A)[0]
-        assert "今天全员已签到，今天不再提醒。" in texts(module, chain)
+        assert "今日全员已签，今天不再催签。" in texts(module, chain)
 
     asyncio.run(scenario())
 

@@ -630,7 +630,7 @@ def test_manual_claim_routes_by_team_then_personal_then_login_prompt(tmp_path):
         ]
     )
     personal_res = consume(plugin.cmd_claim(group_event(sender=PERSONAL_OWNER)))
-    assert personal_res[0].payload == ("plain", "已自动领取今日签到积分")
+    assert personal_res[0].payload == ("plain", "今日签到积分领取成功")
     _, ov = panel_call(
         __import__(plugin.__class__.__module__, fromlist=["x"]),
         plugin,

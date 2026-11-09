@@ -496,7 +496,7 @@ def test_reminder_run_mentions_pending_then_sends_all_done_once(tmp_path, monkey
     text = "".join(
         component.text for component in context.sent[1][1].chain if isinstance(component, Plain)
     )
-    assert "今天全员已签到，今天不再提醒。" in text
+    assert "今日全员已签，今天不再催签。" in text
     assert "人次" not in text
 
     run(plugin._run_reminders())
@@ -629,7 +629,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     }
     for item in (
         "每日签到积分", "消费签到积分", "每日登录礼", "累登礼", "每日消费礼",
-        "累充礼", "每日分享礼", "小队成行礼", "积分档位礼包",
+        "累充礼", "每日分享礼", "小队成行礼", "积分档位奖励",
     ):
         assert item in module.CONSENT_TEXT
     assert "建队或加入小队" in module.CONSENT_TEXT
@@ -1431,7 +1431,7 @@ def test_activity_link_missing_card_renders_and_falls_back(tmp_path):
         reset_time=settings["month_end_reset_time"],
     )
     html = SandboxedEnvironment().from_string(template).render(**data)
-    assert "本期活动地址为空" in html
+    assert "本期活动链接为空" in html
     assert "超核 设置链接" in html
     assert "23:59" in html
 

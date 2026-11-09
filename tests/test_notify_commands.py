@@ -148,6 +148,8 @@ def test_notify_card_switch_defaults_off_and_toggles(tmp_path, monkeypatch):
         await create(plugin)
         out = reply(await collect(plugin.cmd_notify_card(event())))
         assert "已关闭" in out
+        assert "不改变登记群设置" in out
+        assert "始终附卡片" not in out
         out = reply(await collect(plugin.cmd_notify_card(event(), action="开")))
         assert "已开启通知卡片" in out
         assert plugin.store.notify_card_enabled(PLATFORM, OWNER) is True
