@@ -5032,9 +5032,13 @@ class SupercoreCheckin(Star):
             )
             include_card = False
         elif goal_reached:
-            # 达标后仍要发送代领回执与催促，两者都为空的时刻群 A 才彻底静默。
-            send_group_a = bool(reward_notices or auto_claimed_notices)
-            include_card = True
+            # 达标后仍要发送代领回执、催促与凭证失效提示，三者都为空的时刻群 A 才彻底静默。
+            # 失效提示不因达标被吞掉：吞掉会让消息只剩标题，待通知记录也永远清不掉。
+            send_group_a = bool(
+                reward_notices or auto_claimed_notices or invalid_owners
+            )
+            # 只剩凭证失效时不附卡片，与「新失效只发一条提示」的口径一致。
+            include_card = bool(reward_notices or auto_claimed_notices)
         elif all_pending_opted_out:
             # 待签的人全部退出了提醒队列：这一轮不发签到提醒与状态卡片，
             # 但领奖提示、代领回执与凭证失效提示照常发。
@@ -5113,8 +5117,9 @@ class SupercoreCheckin(Star):
             chain.append(
                 Comp.Plain(f" {tier_label}已满足条件且尚未领取，请前往活动页领取。")
             )
-        if invalid_owners and not goal_reached:
-            # 凭证失效提示不受个人提醒时段限制，只按订阅关系筛选。
+        if invalid_owners:
+            # 凭证失效提示不受个人提醒时段限制，只按订阅关系筛选；
+            # 也不因小队达标而省略，否则待通知记录会一直留着、每个时刻重复。
             invalid_allow = self._group_mention_filter(
                 team,
                 queue,
@@ -5174,7 +5179,7 @@ class SupercoreCheckin(Star):
             # 关闭完成提示时不记账：重新打开后当天仍应补发一次。
             if all_done and notify_all_done and not goal_reached and not day["all_done_sent"]:
                 self.store.mark_all_done_sent(team["team_id"])
-            if invalid_owners and not goal_reached:
+            if invalid_owners:
                 self.store.acknowledge_invalid_owners(team["team_id"], invalid_owners)
         await self._send_subscription_reminders(
             team=team,
@@ -5256,17 +5261,13 @@ class SupercoreCheckin(Star):
             here_pending = [
                 qq for qq in today_pending if qq in present and allow_here(qq)
             ]
-            here_invalid = (
-                []
-                if goal_reached
-                else self._invalid_owner_targets(
-                    team,
-                    invalid_owners,
-                    present,
-                    self._group_mention_filter(
-                        team, queue, group_id, now_dt, respect_windows=False
-                    ),
-                )
+            here_invalid = self._invalid_owner_targets(
+                team,
+                invalid_owners,
+                present,
+                self._group_mention_filter(
+                    team, queue, group_id, now_dt, respect_windows=False
+                ),
             )
             if all_done_sent and not here_invalid and not here_auto_claimed:
                 continue
