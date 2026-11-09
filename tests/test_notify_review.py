@@ -197,6 +197,77 @@ def test_auto_claimed_receipt_reaches_secondary_group_after_all_done(
     asyncio.run(scenario())
 
 
+def test_goal_reached_still_sends_invalid_credential_notice_once(
+    tmp_path, monkeypatch
+):
+    """缺陷 C：小队达标后凭证失效提示被 `not goal_reached` 吞掉，
+    于是群 A 发出一条只剩标题的空消息，且待通知记录清不掉、每个提醒时刻重复。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    http.scores = "13,0,0,0"
+
+    async def scenario():
+        team = await create(plugin)
+        http.daily_done.add(OWNER)
+        # 调到不高于当前积分 → 达标，签到提醒停止。
+        plugin.store.set_goal(team["team_id"], 10)
+        context.sent.clear()
+
+        plugin.credentials.mark_invalid(OWNER)
+        plugin.store.mark_credential_invalid(team["team_id"], OWNER)
+        await plugin._run_reminders()
+
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        text = texts(module, sent[0])
+        assert "活动凭证已失效" in text
+        assert mentions(module, sent[0]) == [OWNER]
+        # 只剩失效提示时不附卡片，与「新失效只发一条提示」的口径一致。
+        assert not any(isinstance(seg, module.Comp.Image) for seg in sent[0].chain)
+        # 记账后不再重复：下一个提醒时刻彻底静默。
+        assert plugin.store.get_team(team["team_id"])["pending_invalid_owners"] == []
+        context.sent.clear()
+        await plugin._run_reminders()
+        assert sent_to(context, GROUP_A) == []
+
+    asyncio.run(scenario())
+
+
+def test_goal_reached_invalid_credential_reaches_secondary_group(
+    tmp_path, monkeypatch
+):
+    """达标后失效提示同样要覆盖副群订阅者，不能被群 A 的过滤结果挡住。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    http.scores = "13,0,0,0"
+
+    async def scenario():
+        team = await create(plugin)
+        http.daily_done.add(OWNER)
+        set_group_members(
+            plugin, {GROUP_A: members(OWNER), GROUP_B: members(OWNER)}
+        )
+        plugin.store.update_user_settings(
+            PLATFORM,
+            OWNER,
+            notify_groups=[{"platform_id": PLATFORM, "group_id": GROUP_B}],
+        )
+        plugin.store.set_goal(team["team_id"], 10)
+        context.sent.clear()
+
+        plugin.credentials.mark_invalid(OWNER)
+        plugin.store.mark_credential_invalid(team["team_id"], OWNER)
+        await plugin._run_reminders()
+
+        group_b = sent_to(context, GROUP_B)
+        assert len(group_b) == 1
+        assert "活动凭证已失效" in texts(module, group_b[0])
+        assert mentions(module, group_b[0]) == [OWNER]
+        assert plugin.store.get_team(team["team_id"])["pending_invalid_owners"] == []
+
+    asyncio.run(scenario())
+
+
 def test_secondary_group_member_stays_in_queue_after_refresh_and_card_has_labels(
     tmp_path, monkeypatch
 ):

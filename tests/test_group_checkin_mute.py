@@ -241,6 +241,31 @@ def test_muted_group_still_sends_reward_reminders(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_muted_group_still_sends_invalid_credential_notice(tmp_path, monkeypatch):
+    """关闭签到提醒只停 @ 与卡片，凭证失效提示照常。"""
+    module, plugin, context, _, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
+
+    async def scenario():
+        team = await create(plugin)
+        plugin.store.set_checkin_muted(PLATFORM, GROUP_A, True)
+        plugin.credentials.mark_invalid(OWNER)
+        plugin.store.mark_credential_invalid(team["team_id"], OWNER)
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        assert "活动凭证已失效" in texts(module, sent[0])
+        assert mentions(module, sent[0]) == [OWNER]
+        # 只承载失效提示时不附状态卡片。
+        assert not has_card(module, sent[0])
+        assert plugin.store.get_team(team["team_id"])["pending_invalid_owners"] == []
+
+    asyncio.run(scenario())
+
+
 def test_mute_does_not_touch_auto_claim(tmp_path, monkeypatch):
     """自动领取完全不受影响：提醒时刻与领取时刻的推算都不变。"""
     module, plugin, context, _, _ = setup(tmp_path, monkeypatch, day=9)
