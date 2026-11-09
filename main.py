@@ -157,7 +157,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_dissolve",
         "category": "小队",
         "usage_suffix": "解散",
-        "summary": "删除本队在群内的登记记录",
+        "summary": "删除本队在群内的登记记录，不影响游戏内队伍",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -193,7 +193,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_status",
         "category": "签到",
         "usage_suffix": "状态",
-        "summary": "小队成员查看状态卡片；独立成员查每日签到、消费签到、8 日起成行礼及已达成档位的文字结果（关闭自动领取范围后只自动领每日签到）",
+        "summary": "小队成员查看状态卡片；独立成员查每日签到、消费签到、8 日起小队成行礼及已达成档位的文字结果（关闭自动领取范围后只自动领每日签到）",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -202,7 +202,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_failure_notify",
         "category": "个人提醒",
         "usage_suffix": "失败提醒 [开|关|查看]",
-        "summary": "没有登记小队、由插件单独代领时，领取失败是否 @ 你",
+        "summary": "设置个人领取失败、超核奖励异常及未登记小队时的小队成行礼和档位奖励回执的 @ 提醒",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -283,7 +283,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_delete_team",
         "category": "设置",
         "usage_suffix": "删除小队 @某人",
-        "summary": "删除被 @ 队员所在的小队记录",
+        "summary": "删除被 @ 队员所在的小队登记，不影响游戏内队伍",
         "scopes": ("group",),
         "admin_badge": "群管 / Bot 管理员",
     },
@@ -292,7 +292,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "handler": "cmd_set_activity_url",
         "category": "设置",
         "usage_suffix": "设置链接 <URL>",
-        "summary": "设置本期超核活动页地址并立即生效（月末自动清空后需重新设置）",
+        "summary": "设置本期超核活动链接并立即生效（月末自动清空后需重新设置）",
         "scopes": ("group", "private"),
         "admin_badge": "仅 Bot 管理员",
     },
@@ -718,35 +718,42 @@ class SupercoreCheckin(Star):
         settings = self.store.settings_snapshot()
         private_on = bool(settings.get("private_login_enabled", True))
         group_on = bool(settings.get("group_login_enabled", True))
-        cmd = self._cmd(umo, "登录") if umo else "超核 登录"
-        if relogin:
-            if private_on and group_on:
-                return f"在本群或私聊 Bot 发送「{cmd}」"
-            if group_on:
-                return f"在本群发送「{cmd}」"
-            if private_on:
-                return "重新私聊 Bot 发送「超核 登录」"
-            return "在管理页面重新录入凭证"
+        cmd = self._cmd(umo, "登录")
+        group_place = "本群" if ":GroupMessage:" in umo else "已绑定的群里"
         if private_on and group_on:
-            return f"先在本群或私聊 Bot 发送 {cmd}"
-        if group_on:
-            return f"先在本群发送 {cmd}"
-        if private_on:
-            return "先私聊 Bot 发送 超核 登录"
-        return "请先由管理员在管理页面录入凭证"
+            place = f"在{group_place}或私聊 Bot"
+        elif group_on:
+            place = f"在{group_place}"
+        elif private_on:
+            place = "私聊 Bot"
+        else:
+            action = "重新录入" if relogin else "录入"
+            return f"请由管理员在管理页面{action}凭证。"
+        separator = " " if private_on else ""
+        if relogin:
+            return f"请{place}{separator}发送「{cmd}」重新登录。"
+        return f"请先{place}{separator}发送「{cmd}」。"
 
     def _mode_disabled_reply(self, is_group: bool, umo: str = "") -> str:
         settings = self.store.settings_snapshot()
         private_on = bool(settings.get("private_login_enabled", True))
         group_on = bool(settings.get("group_login_enabled", True))
+        cmd = self._cmd(umo, "登录")
         if is_group:
             if private_on:
-                return "群聊扫码登录未开启，请私聊 Bot 发送「超核 登录」或在管理页面录入凭证。"
+                return f"群聊扫码登录未开启，请私聊 Bot 发送「{cmd}」或在管理页面录入凭证。"
             return "群聊和私聊扫码登录均未开启，请由管理员在管理页面录入凭证。"
         if group_on:
-            cmd = self._cmd(umo, "登录") if umo else "超核 登录"
             return f"私聊扫码登录未开启，请在已绑定的群里发送「{cmd}」或在管理页面录入凭证。"
         return "私聊和群聊扫码登录均未开启，请由管理员在管理页面录入凭证。"
+    def _activity_error_reply(self, error: Exception, umo: str) -> str:
+        if isinstance(error, ActivityError):
+            if error.code == "no_credential":
+                return self._login_prompt(umo) + "登录后再刷新或建队。"
+            if error.code == "invalid_credential":
+                return "活动凭证已失效。" + self._login_prompt(umo, relogin=True)
+        return str(error)
+
     def _event_ids(self, event: AstrMessageEvent) -> tuple[str, str, str, str]:
         # AstrBot 开启 unique_session 时群消息的 UMO 会按发送者拆分，小队数据统一用群级 UMO。
         platform_id = str(event.get_platform_id() or "")
@@ -859,11 +866,7 @@ class SupercoreCheckin(Star):
         except (ActivityError, TeamError) as exc:
             code = exc.code if isinstance(exc, ActivityError) else "team_conflict"
             logger.info("[超核签到] stage=team_refresh code=%s success=false", code)
-            message = str(exc)
-            if isinstance(exc, ActivityError) and exc.code == "no_credential":
-                message = f"{self._login_prompt(team.get('umo', ''))}，再刷新或建队。"
-            elif isinstance(exc, ActivityError) and exc.code == "invalid_credential":
-                message = f"活动凭证已失效，请{self._login_prompt(team.get('umo', ''), relogin=True)}。"
+            message = self._activity_error_reply(exc, team.get("umo", ""))
             return self.store.get_team(team["team_id"]) or team, message
     async def _refresh_gifts(self, team, *, reuse_today_claim: bool = False):
         try:
@@ -1340,7 +1343,7 @@ class SupercoreCheckin(Star):
             scope = self._activity_scope()
         except ActivityNotConfigured as exc:
             await self._send_login_chain(
-                event, session, [Comp.Plain(f"{exc}。设置好活动地址后再来登录。")]
+                event, session, [Comp.Plain(f"{exc}。设置好活动链接后再来登录。")]
             )
             return
         is_wx = session.get("login_channel") == "wx"
@@ -1442,13 +1445,13 @@ class SupercoreCheckin(Star):
                                 if mapped_name
                                 else ""
                             )
-                            + "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
+                            + f"后续过期时插件会自动尝试续期；可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除。"
                         )
                     else:
                         reply_text = (
                             "微信凭证已加密保存（尚未加入活动小队，活动身份待确认；"
                             "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
-                            "后续过期时插件会自动尝试续期；可私聊发送 超核 删除凭证 删除。"
+                            f"后续过期时插件会自动尝试续期；可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除。"
                         )
                 else:
                     if has_team:
@@ -1460,14 +1463,14 @@ class SupercoreCheckin(Star):
                                 else ""
                             )
                             + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                            + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
+                            + f"可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除；取消授权请到 QQ 授权管理。"
                         )
                     else:
                         reply_text = (
                             "凭证已加密保存（尚未加入活动小队；"
                             "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
                             + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                            + "可私聊发送 超核 删除凭证 删除；取消授权请到 QQ 授权管理。"
+                            + f"可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除；取消授权请到 QQ 授权管理。"
                         )
                 await self._send_login_chain(
                     session.get("event", current_event),
@@ -1488,7 +1491,9 @@ class SupercoreCheckin(Star):
                 exc.status,
             )
             await self._login_reply(
-                session.get("event", event), str(exc), session=session
+                session.get("event", event),
+                str(exc).replace("超核 登录", self._cmd(session.get("umo", ""), "登录")),
+                session=session,
             )
             if (
                 exc.reason == "expired"
@@ -1505,7 +1510,7 @@ class SupercoreCheckin(Star):
         except asyncio.TimeoutError:
             await self._login_reply(
                 session.get("event", event),
-                f"登录会话已超时，请重新发送 {self._cmd(session.get('umo', ''), '登录') if session.get('group_id') else '超核 登录'}；也可改用管理面板录入。",
+                f"登录会话已超时，请重新发送「{self._cmd(session.get('umo', ''), '登录')}」；也可改用管理页面录入。",
                 session=session,
             )
         except asyncio.CancelledError:
@@ -1514,7 +1519,7 @@ class SupercoreCheckin(Star):
             logger.info("[超核签到] credential_stage=delivery success=false")
             await self._login_reply(
                 session.get("event", event),
-                "登录流程未完成，请重新发送 超核 登录，或改用管理面板录入。",
+                f"登录流程未完成，请重新发送「{self._cmd(session.get('umo', ''), '登录')}」，或改用管理页面录入。",
                 session=session,
             )
         finally:
@@ -1568,7 +1573,7 @@ class SupercoreCheckin(Star):
             )
             event.stop_event()
             if not settings.get("private_login_enabled", True):
-                yield event.plain_result(self._mode_disabled_reply(False))
+                yield event.plain_result(self._mode_disabled_reply(False, umo))
                 return
         raw_channel = (channel or "").strip()
         if not raw_channel:
@@ -1581,11 +1586,7 @@ class SupercoreCheckin(Star):
         elif norm_channel in {"微信", "wx", "wechat"}:
             login_channel = "wx"
         else:
-            usage = (
-                self._cmd(umo, "登录 [QQ|微信]")
-                if group_id
-                else "超核 登录 [QQ|微信]"
-            )
+            usage = self._cmd(umo, "登录 [QQ|微信]")
             yield event.plain_result(
                 f"登录方式只能是 QQ 或 微信（不填默认 QQ）。用法：{usage}"
             )
@@ -1594,7 +1595,7 @@ class SupercoreCheckin(Star):
             existing = self._login_sessions[owner]
             where = "原群聊" if existing.get("group_id") else "原私聊"
             yield event.plain_result(
-                f"已有进行中的登录，请在{where}完成同意或扫码；也可回复「放弃登录」或私聊发送 超核 删除凭证 取消。"
+                f"已有进行中的登录，请在{where}完成同意或扫码；也可回复「放弃登录」或私聊发送「{self._cmd(umo, '删除凭证')}」取消。"
             )
             return
         session = {
@@ -1621,7 +1622,7 @@ class SupercoreCheckin(Star):
                 asyncio.create_task(
                     self._login_reply(
                         session.get("event", event),
-                        f"登录会话已超时，请重新发送 {self._cmd(umo, '登录') if group_id else '超核 登录'}；也可改用管理面板录入。",
+                        f"登录会话已超时，请重新发送「{self._cmd(umo, '登录')}」；也可改用管理页面录入。",
                         session=session,
                     )
                 )
@@ -1633,8 +1634,17 @@ class SupercoreCheckin(Star):
         template = cards.CONSENT_TEMPLATES.get(
             theme, cards.CONSENT_TEMPLATES["light"]
         )
+        sections = [
+            (
+                title,
+                text.replace("超核 奖励时刻", self._cmd(umo, "奖励时刻"))
+                .replace("超核 删除凭证", self._cmd(umo, "删除凭证")),
+            )
+            for title, text in CONSENT_SECTIONS
+        ]
+        consent_text = "\n\n".join(f"{title}\n{text}" for title, text in sections)
         render_started = time.monotonic()
-        card = await self._render_card((template, {"sections": CONSENT_SECTIONS}))
+        card = await self._render_card((template, {"sections": sections}))
         render_elapsed = time.monotonic() - render_started
         logger.info(
             "[超核签到] stage=consent_render success=%s over_2s=%s over_10s=%s",
@@ -1675,7 +1685,7 @@ class SupercoreCheckin(Star):
                 await self._send_login_chain(
                     event,
                     session,
-                    [Comp.Plain(CONSENT_TEXT + "\n\n" + instruction)],
+                    [Comp.Plain(consent_text + "\n\n" + instruction)],
                 )
             return
         if card:
@@ -1686,7 +1696,7 @@ class SupercoreCheckin(Star):
             )
             yield event.chain_result([image, Comp.Plain(instruction)])
         else:
-            yield event.plain_result(CONSENT_TEXT + "\n\n" + instruction)
+            yield event.plain_result(consent_text + "\n\n" + instruction)
 
     async def _delete_credential(self, owner: str) -> bool:
         await self._cancel_login(owner)
@@ -1744,7 +1754,7 @@ class SupercoreCheckin(Star):
                 logger.info("[超核签到] enable_bind_failed error=%s", exc)
             return
         yield event.plain_result(
-            f"已开启本群超核功能。队员{self._login_prompt(umo)}，再发送 {self._cmd(umo, '建队')} 登记小队"
+            f"已开启本群超核功能。{self._login_prompt(umo)}再发送「{self._cmd(umo, '建队')}」登记小队。"
         )
 
     @_register_supercore_subcommand(supercore, "关闭", priority=HANDLER_PRIORITY)
@@ -1778,7 +1788,7 @@ class SupercoreCheckin(Star):
         text = (url or "").strip()
         if not text:
             yield event.plain_result(
-                f"用法：{self._cmd(umo, '设置链接 <活动页 URL>')}"
+                f"用法：{self._cmd(umo, '设置链接 <活动链接>')}"
             )
             return
         try:
@@ -1795,7 +1805,7 @@ class SupercoreCheckin(Star):
             )
             return
         yield event.plain_result(
-            f"已设置本期活动地址并解析接口编号：\n{normalized}\n"
+            f"已设置本期活动链接并解析接口编号：\n{normalized}\n"
             f"actId {parsed['act_id']}   活动时间 {parsed['activity_start']} ~ "
             f"{parsed['activity_end']}\n"
             f"{len(parsed['flows'])} 项流程编号已更新"
@@ -1887,7 +1897,7 @@ class SupercoreCheckin(Star):
         logger.info(
             f"[超核签到] 管理员 {sender} 删除小队 {team['team_id']} 群={group_id}"
         )
-        yield event.plain_result(f"已删除小队 {team.get('name') or team['team_id']}")
+        yield event.plain_result(f"已删除小队登记：{team.get('name') or team['team_id']}，不影响游戏内队伍。")
 
     # ---------------------------------------------------------------- 指令：小队
 
@@ -1902,7 +1912,7 @@ class SupercoreCheckin(Star):
             return
         self._log_command(event, "建队")
         if not (self.store.settings_snapshot().get("activity_url") or "").strip():
-            yield event.plain_result("请联系管理员设置超核URL地址后再创建小队。")
+            yield event.plain_result("请联系管理员设置本期活动链接后再登记小队。")
             return
         if not self._activity_active(timeutil.now(), self._activity_settings()):
             return
@@ -1923,10 +1933,10 @@ class SupercoreCheckin(Star):
                 group_members=members,
             )
         except (TeamError, ActivityError) as exc:
-            yield event.plain_result(str(exc))
+            yield event.plain_result(self._activity_error_reply(exc, umo))
             return
         yield event.plain_result(
-            f"已绑定活动服务器小队，小队积分 {self.store.points(team)} 分。"
+            f"已登记活动小队，小队积分 {self.store.points(team)} 分。"
             f"已自动加入 {len(team['members'])} 名对应队员。"
             f"未对应的活动队员可先查看 {self._cmd(umo, '状态')}，"
             f"再发送 {self._cmd(umo, '对应 <序号> @某人')}。"
@@ -1949,7 +1959,7 @@ class SupercoreCheckin(Star):
         if points != -1:
             if team.get("server_team_id") is not None:
                 yield event.plain_result(
-                    "服务器小队不接受手动积分，请发送 超核 同步 从活动服务器刷新。"
+                    f"服务器小队不接受手动积分，请发送「{self._cmd(umo, '同步')}」从活动服务器刷新。"
                 )
                 return
             if points < 0:
@@ -2020,7 +2030,7 @@ class SupercoreCheckin(Star):
             or not team.get("activity_members")
         ):
             yield event.plain_result(
-                "先查看 超核 状态 中的序号，再发送 超核 对应 <序号> @某人"
+                f"先查看「{self._cmd(umo, '状态')}」中的序号，再发送「{self._cmd(umo, '对应 <序号> @某人')}」。"
             )
             return
         members = await self._mapping_candidates(team)
@@ -2086,7 +2096,7 @@ class SupercoreCheckin(Star):
             )
         ]
         if len(candidates) != 1:
-            yield event.plain_result("没有唯一对应的小队，请先由队员使用 超核 对应 <序号> @某人。")
+            yield event.plain_result(f"没有唯一对应的小队，请先由队员发送「{self._cmd(umo, '对应 <序号> @某人')}」。")
             return
         try:
             self.store.join_team(candidates[0]["team_id"], sender)
@@ -2132,7 +2142,7 @@ class SupercoreCheckin(Star):
             yield event.plain_result("仅超核小队成员可用")
             return
         self.store.delete_team(team["team_id"])
-        yield event.plain_result("已解散小队")
+        yield event.plain_result("已删除本群的小队登记，不影响游戏内队伍。")
     # ---------------------------------------------------------------- 指令：签到
 
     def _has_usable_member_credential(self, team: dict[str, Any], qq: str) -> bool:
@@ -2314,30 +2324,30 @@ class SupercoreCheckin(Star):
         choice = (action or "").strip()
         cmd_open = self._cmd(umo, "失败提醒 开")
         cmd_usage = self._cmd(umo, "失败提醒 [开|关|查看]")
+        details = (
+            "个人领取遇到未登录游戏、无角色、条件不满足、结果未确认或领取失败时，"
+            "同一天同一种最多 @ 你一次；超核专属奖励异常也受此开关控制。"
+            "每日签到成功或已领不主动通知；未登记小队时，小队成行礼和积分档位奖励的领取成功回执"
+            "也由此开关控制，并受领奖通知开关和个人提醒时段限制。"
+            "凭证失效和小队通知不受此开关影响。"
+        )
         if choice in {"", "查看"}:
             enabled = self.store.failure_notify_enabled(platform_id, sender)
-            if enabled:
-                yield event.plain_result(
-                    "个人自动领取失败提醒：已开启（遇到今天未登录游戏、领取结果未确认或领取失败时，"
-                    "同一天同一种最多 @ 你一次；凭证失效默认提醒一次）。"
-                )
-            else:
-                yield event.plain_result(
-                    "个人自动领取失败提醒：已关闭（除凭证失效外默认不 @ 你）。"
-                    f"发送 {cmd_open} 可开启。"
-                )
+            state = "已开启" if enabled else "已关闭"
+            yield event.plain_result(
+                f"个人自动领取失败提醒：{state}。{details}"
+                + ("" if enabled else f"发送「{cmd_open}」可开启。")
+            )
             return
         if choice == "开":
             self.store.set_failure_notify(platform_id, sender, True)
-            yield event.plain_result(
-                "已开启个人自动领取失败提醒：遇到今天未登录游戏、领取结果未确认或领取失败时，"
-                "同一天同一种最多 @ 你一次；领取成功与已领仍保持静默。"
-            )
+            yield event.plain_result("已开启个人自动领取失败提醒。" + details)
             return
         if choice == "关":
             self.store.set_failure_notify(platform_id, sender, False)
             yield event.plain_result(
-                "已关闭个人自动领取失败提醒：除凭证失效外不再 @ 你。"
+                "已关闭个人自动领取失败提醒及未登记小队时的小队成行礼、档位奖励领取回执。"
+                "凭证失效和小队通知不受此开关影响。"
             )
             return
         yield event.plain_result(f"用法：{cmd_usage}")
@@ -2396,7 +2406,7 @@ class SupercoreCheckin(Star):
             return
         win_text = "、".join(updated.get("reminder_windows") or [])
         yield event.plain_result(
-            f"已设置个人提醒时段：{win_text}（含开始、不含结束；时段外状态卡片照常发送，只是不 @ 你）。"
+            f"已设置个人提醒时段：{win_text}（含开始、不含结束；时段外不 @ 你，不影响卡片发送设置）。"
         )
 
     @_register_supercore_subcommand(
@@ -2482,7 +2492,7 @@ class SupercoreCheckin(Star):
         registered = str(team["group_id"])
         labels = []
         for item in groups:
-            mark = "（本群登记地）" if item["group_id"] == registered else ""
+            mark = "（登记群）" if item["group_id"] == registered else ""
             scope = "" if item["platform_id"] == platform_id else "（其他 Bot）"
             labels.append(f"{item['group_id']}{mark}{scope}")
         return "、".join(labels)
@@ -2586,7 +2596,7 @@ class SupercoreCheckin(Star):
             enabled = self.store.notify_card_enabled(platform_id, sender)
             yield event.plain_result(
                 ("通知卡片：已开启" if enabled else "通知卡片：已关闭")
-                + "（只影响登记群以外的通知群，登记群始终附卡片）"
+                + "（仅控制其他通知群是否附卡片，不改变登记群设置）"
             )
             return
         if choice not in {"开", "关"}:
@@ -2603,10 +2613,10 @@ class SupercoreCheckin(Star):
             return
         if choice == "开":
             yield event.plain_result(
-                "已开启通知卡片：在其他通知群也会附上小队卡片。"
+                "已开启通知卡片：其他通知群发送提醒时，按提醒设置附上小队卡片。"
             )
             return
-        yield event.plain_result("已关闭通知卡片：其他通知群只发文字提醒。")
+        yield event.plain_result("已关闭通知卡片：其他通知群的提醒不再附小队卡片。")
 
 
     def _resolve_credential_owner_for_sender(
@@ -2682,7 +2692,7 @@ class SupercoreCheckin(Star):
         owner = self._resolve_credential_owner_for_sender(platform_id, sender)
         if not owner:
             yield event.plain_result(
-                f"没有找到你的活动凭证，请{self._login_prompt(umo)}后再设置超核奖励时刻。"
+                "没有找到你的活动凭证。" + self._login_prompt(umo) + "登录后再设置超核奖励时刻。"
             )
             return
         text = " ".join((event.get_message_str() or "").strip().split())
@@ -2742,14 +2752,14 @@ class SupercoreCheckin(Star):
             return "本群不属于已绑定的 Bot，无法设置通知群。"
         if reason == "not_logged_in":
             return (
-                "没有找到你对应的活动队员。请先"
+                "没有找到你对应的活动队员。"
                 + self._login_prompt(umo)
-                + "，或请管理员在管理页把你对应到活动队员。"
+                + "也可请管理员在管理页面把你对应到活动队员。"
             )
         if reason == "not_mapped_to_self":
             return (
                 "你的凭证对应的活动队员已对应到别的群成员，提醒不会 @ 你。"
-                "请让管理员在管理页把该活动队员对应到你，再来设置通知群。"
+                "请让管理员在管理页面把该活动队员对应到你，再来设置通知群。"
             )
         return (
             "已找到你的凭证，但它不在任何已登记的小队里。"
@@ -2802,7 +2812,7 @@ class SupercoreCheckin(Star):
             or str(row.get("initiator_qq")) == sender
         ]
         if not rows:
-            return f"请先{self._login_prompt(umo)}"
+            return self._login_prompt(umo)
         routing = await self._resolve_credential_routing(rows)
         claims = self.store.owner_claims_today()
         sections = []
@@ -2850,7 +2860,7 @@ class SupercoreCheckin(Star):
                 lines.append(f"{task['label']}：{message}")
             for tier, status in entry.get("rewards", {}).items():
                 if tier.isdigit():
-                    lines.append(f"{tier} 分档：{panel_task_message('team_point_tiers', status)}")
+                    lines.append(f"{tier} 分档奖励：{panel_task_message('team_point_tiers', status)}")
             fallback_note = self._fallback_claim_note(owner)
             if fallback_note:
                 lines.append(fallback_note)
@@ -2860,9 +2870,9 @@ class SupercoreCheckin(Star):
             if route.get("workday_dnd"):
                 lines.append("工作时间免打扰：开启")
             if row.get("invalid"):
-                lines.append(f"活动凭证已失效，请{self._login_prompt(umo, relogin=True)}")
+                lines.append("活动凭证已失效。" + self._login_prompt(umo, relogin=True))
             sections.append("\n".join(lines))
-        return "\n\n".join(sections) or f"请在已登记小队所在群查询状态；如需登录，请{self._login_prompt(umo)}"
+        return "\n\n".join(sections) or "请在已登记小队所在群查询状态；如需登录，" + self._login_prompt(umo)
 
     @_register_supercore_subcommand(
         supercore, "状态", priority=HANDLER_PRIORITY
@@ -3611,7 +3621,7 @@ class SupercoreCheckin(Star):
         ]
         if not claimed:
             return
-        names = ["小队成行礼" if key == "gift" else f"{key} 分档礼包" for key in claimed]
+        names = ["小队成行礼" if key == "gift" else f"{key} 分档奖励" for key in claimed]
         sent = await self._send_chain(
             f"{platform_id}:GroupMessage:{group_id}",
             [Comp.At(qq=notify_qq), Comp.Plain(" 已代为领取：" + "、".join(names))],
@@ -3679,7 +3689,7 @@ class SupercoreCheckin(Star):
             return
         umo = f"{platform_id}:GroupMessage:{group_id}"
         if kind == "invalid_credential":
-            text = f"活动凭证已失效，请{self._login_prompt(umo, relogin=True)}"
+            text = "活动凭证已失效。" + self._login_prompt(umo, relogin=True)
         else:
             text = f"{CLAIM_MESSAGES[kind]}（自动领取未完成，成功后不再提醒）"
         sent = await self._send_chain(
@@ -3993,7 +4003,7 @@ class SupercoreCheckin(Star):
         settings = self.store.settings_snapshot()
         card = reminder.compose_link_missing_card(
             settings=settings,
-            command_hint=f"{self._cmd('', '设置链接')} <活动页 URL>",
+            command_hint=self._cmd("", "设置链接 <活动链接>"),
             reset_time=settings.get("month_end_reset_time") or "",
         )
         rendered = await self._render_card(card)
@@ -4035,16 +4045,15 @@ class SupercoreCheckin(Star):
         if not sent:
             logger.info("[超核签到] link_check_delivery success=false")
 
-    @staticmethod
-    def _link_missing_text(settings: dict[str, Any]) -> str:
-        detail = "本期超核活动地址尚未设置，提醒、自动签到与奖励领取都不会执行。"
+    def _link_missing_text(self, settings: dict[str, Any]) -> str:
+        detail = "本期超核活动链接尚未设置，提醒、自动签到与奖励领取都不会执行。"
         reset_time = settings.get("month_end_reset_time") or ""
         if reset_time:
-            detail += f"每月最后一天 {reset_time} 会自动解散小队并清空地址。"
+            detail += f"每月最后一天 {reset_time} 会自动删除小队登记并清空活动链接，不影响游戏内队伍。"
         return (
-            "【超核签到】活动地址待设置\n"
+            "【超核签到】活动链接待设置\n"
             f"{detail}\n"
-            "发送「超核 设置链接 <活动页 URL>」即可恢复，"
+            f"发送「{self._cmd('', '设置链接 <活动链接>')}」即可恢复，"
             "也可以在插件管理页面填写。"
         )
 
@@ -4236,8 +4245,8 @@ class SupercoreCheckin(Star):
             # 都不该再被催「请前往活动页领取」。
             all_claimed_by_tier[str(tier_key)] = {str(qq) for qq in qqs}
         tier_defs = [
-            ("gift", "成行礼"),
-            *((str(tier), f"{tier} 分档礼包") for tier in rewards.TIER_VALUES),
+            ("gift", "小队成行礼"),
+            *((str(tier), f"{tier} 分档奖励") for tier in rewards.TIER_VALUES),
         ]
         auto_claimed_notices: list[tuple[str, str, list[str]]] = []
         reward_notices: list[tuple[str, str, list[str]]] = []
@@ -4521,7 +4530,7 @@ class SupercoreCheckin(Star):
             )
             self._append_text(
                 chain,
-                f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}：",
+                f"\n活动凭证已失效。{self._login_prompt(team['umo'], relogin=True)}凭证所有者：",
             )
             chain.extend(Comp.At(qq=qq) for qq in targets)
         if include_card:
@@ -4698,7 +4707,7 @@ class SupercoreCheckin(Star):
             if here_invalid:
                 self._append_text(
                     chain,
-                    f"\n活动凭证已失效，请凭证所有者{self._login_prompt(team['umo'], relogin=True)}：",
+                    f"\n活动凭证已失效。{self._login_prompt(team['umo'], relogin=True)}凭证所有者：",
                 )
                 chain.extend(Comp.At(qq=qq) for qq in here_invalid)
             want_card = not muted_here and any(

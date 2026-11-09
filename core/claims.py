@@ -60,7 +60,7 @@ PANEL_TASKS = (
     },
     {
         "id": "team_point_tiers",
-        "label": "小队积分档位礼包",
+        "label": "小队积分档位奖励",
         "keys": (
             "team_points_10", "team_points_50", "team_points_100",
             "team_points_200", "team_points_300",
@@ -149,7 +149,7 @@ SUPERCORE_FLOW_LABELS = {
 }
 
 CLAIM_MESSAGES = {
-    "claimed": "已自动领取今日签到积分",
+    "claimed": "今日签到积分领取成功",
     "already": "今日签到积分已领取",
     "no_credential": "请先登录并保存本人凭证",
     "no_role": "未找到本人游戏角色，请登录游戏后刷新",

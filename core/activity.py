@@ -43,7 +43,7 @@ _MESSAGES = {
     "missing_role": "未找到本人游戏角色，请先登录游戏并刷新小队。",
     "missing_member": "活动队员不存在。",
     "invalid_task": "签到任务无效。",
-    "not_configured": "尚未设置本期活动地址，请先让管理员设置超核活动页链接。",
+    "not_configured": "尚未设置本期活动链接，请先让管理员设置超核活动链接。",
 }
 # 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出。
 REWARD_POINT_KEYS: dict[int, str] = {

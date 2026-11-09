@@ -296,12 +296,12 @@ def _clean_activity_url(url: str) -> str:
     if not raw:
         return ""
     if not raw.lower().startswith(("http://", "https://")):
-        raise SettingsError("活动页地址必须以 http:// 或 https:// 开头")
+        raise SettingsError("活动链接必须以 http:// 或 https:// 开头")
     parts = urlsplit(raw)
     if not parts.netloc:
-        raise SettingsError("活动页地址必须以 http:// 或 https:// 开头")
+        raise SettingsError("活动链接必须以 http:// 或 https:// 开头")
     if parts.query or parts.fragment:
-        raise SettingsError("活动页地址不得包含查询参数或片段")
+        raise SettingsError("活动链接不得包含查询参数或片段")
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 def _leader_team_name(members: dict[str, Any]) -> str | None:
     leader = next((item for item in members.values() if item.get("leader")), None)

@@ -375,7 +375,7 @@ def compose_status_card(
             projection += f"，可达 {reachable} 分档"
     all_done = bool(rows) and all(bool(row.get("done")) for row in rows)
     if all_done:
-        roster_title = "今日全员已签"
+        roster_title = "队员"
     elif team.get("server_team_id") or not rows:
         roster_title = "今日签到"
     elif pending:
@@ -538,7 +538,7 @@ def compose_monthly_summary_card(
 def all_done_text(
     team_name: str, total: int = 0, member_count: int = 0, *, verified: bool = False
 ) -> str:
-    return f"{REMINDER_MARKER}{team_name}\n今天全员已签到，今天不再提醒。"
+    return f"{REMINDER_MARKER}{team_name}\n今日全员已签，今天不再催签。"
 
 
 def compose_help_card(
@@ -554,7 +554,7 @@ def compose_help_card(
         else "群聊指令指南 · 星痕共鸣集结助力"
     )
     foot_note = (
-        "私聊仅支持登录与删凭证 · 小队与签到指令请在群内发送"
+        "登录、删除凭证和帮助可在私聊使用；设置链接需 Bot 管理员权限。小队与签到请在群内操作。"
         if is_private
         else "管理员指令需对应权限 · 删除本人凭证请私聊 Bot 发送"
     )
@@ -573,13 +573,13 @@ def compose_link_missing_card(
     reset_time: str = "",
 ) -> tuple[str, dict[str, Any]]:
     """Render the private reminder sent to Bot admins when the activity URL is unset."""
-    detail = "本期超核活动地址尚未设置，提醒、自动签到与奖励领取都不会执行。"
+    detail = "本期超核活动链接尚未设置，提醒、自动签到与奖励领取都不会执行。"
     if reset_time:
-        detail += f"每月最后一天 {reset_time} 会自动解散小队并清空地址。"
+        detail += f"每月最后一天 {reset_time} 会自动删除小队登记并清空活动链接，不影响游戏内队伍。"
     return cards.LINK_MISSING_TEMPLATES[card_theme(settings)], {
-        "title": "活动地址待设置",
+        "title": "活动链接待设置",
         "subtitle": "星痕共鸣 · 超核小队",
-        "headline": "本期活动地址为空",
+        "headline": "本期活动链接为空",
         "detail": detail,
         "steps": [
             {
@@ -588,7 +588,7 @@ def compose_link_missing_card(
             },
             {
                 "usage": "管理页面 · 每月活动网址",
-                "summary": "也可以打开插件管理页面填写活动 URL，效果相同。",
+                "summary": "也可以打开插件管理页面填写活动链接，效果相同。",
             },
         ],
         "foot_note": "本提醒每天按设置时刻检查一次，地址设置后不再发送。",

@@ -126,10 +126,10 @@ def normalize_url(url: str) -> str:
     """只保留 scheme/host/path，丢弃查询串与片段。"""
     raw = (url or "").strip()
     if not raw.lower().startswith(("http://", "https://")):
-        raise ActivityParseError("活动页地址必须以 http:// 或 https:// 开头")
+        raise ActivityParseError("活动链接必须以 http:// 或 https:// 开头")
     parts = urlsplit(raw)
     if not parts.netloc:
-        raise ActivityParseError("活动页地址必须以 http:// 或 https:// 开头")
+        raise ActivityParseError("活动链接必须以 http:// 或 https:// 开头")
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 

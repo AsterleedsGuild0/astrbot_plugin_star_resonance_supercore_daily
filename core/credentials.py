@@ -80,12 +80,12 @@ def activity_scope(settings: dict | None = None) -> dict:
         act_id = 0
     url = str(settings.get("activity_url") or "")
     if not allowed or act_id <= 0 or not url:
-        raise ActivityNotConfigured("尚未设置活动地址，请先设置本期超核活动页链接")
+        raise ActivityNotConfigured("尚未设置活动链接，请先设置本期超核活动链接")
 
     referer = _referer_from_url(url)
     origin = _origin_from_url(url)
     if not referer or not origin:
-        raise ActivityNotConfigured("活动地址无效，请重新设置本期超核活动页链接")
+        raise ActivityNotConfigured("活动链接无效，请重新设置本期超核活动链接")
     return {
         "act_id": act_id,
         "via_source": f"C{act_id}",
@@ -126,10 +126,10 @@ CONSENT_SECTIONS = (
         "这次会做什么",
         "核对你的游戏角色（已在活动小队时一并核对小队身份），保存用于超核活动的凭证；"
         "拿到凭证后会立即用累登礼 7 天档检测一次是否为超核玩家；"
-        "自动或由管理员在面板代领每日签到积分、消费签到积分、小队成行礼与已达成的积分档位礼包；"
+        "自动或由管理员在管理页面代领每日签到积分、消费签到积分、小队成行礼与已达成的积分档位奖励；"
         "确认是超核玩家后，每天 21:00 默认自动领取每日登录礼、每日分享礼和累登礼"
         "（每日消费礼、累充礼默认关闭，可用「超核 奖励时刻」或管理页面修改或关闭）；"
-        "管理员也可在面板手动代领上述超核专属奖励。",
+        "管理员也可在管理页面手动代领上述超核专属奖励。",
     ),
     (
         "泄露会有什么风险",
@@ -154,7 +154,7 @@ CONSENT_TEXT = "\n\n".join(f"{title}\n{text}" for title, text in CONSENT_SECTION
 
 _MESSAGES = {
     "network": "网络或 HTTP 请求失败，请稍后重试。",
-    "scan": "扫码状态异常，请重新登录或改用管理面板录入。",
+    "scan": "扫码状态异常，请重新登录或改用管理页面录入。",
     "authorization": "登录授权校验失败，请重新登录。",
     "exchange": "活动凭证兑换失败，请重新登录。",
     "activity": "活动凭证无效或业务校验失败，请重新提交。",
@@ -162,7 +162,7 @@ _MESSAGES = {
 }
 _REASONS = {
     "expired": "二维码已过期，可回复「刷新二维码」重新生成，或重新发送「超核 登录」。",
-    "fallback": "登录暂时不可用，请重试或改用管理面板录入凭证。",
+    "fallback": "登录暂时不可用，请重试或改用管理页面录入凭证。",
     "storage": "凭证存储不可用，请联系管理员检查加密文件与密钥。",
     "headers": "请提供完整且有效的四项活动请求头。",
     "no_team": "这个账号还没有加入活动小队。",
