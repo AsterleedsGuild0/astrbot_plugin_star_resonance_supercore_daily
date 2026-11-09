@@ -2414,14 +2414,14 @@ h1 {
   font-size: 12px;
 }
 
-.notify-preview-group select {
-  max-width: 100%;
-  padding: 5px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
+.notify-preview-group .custom-select {
+  width: min(260px, 100%);
+  min-width: 0;
+}
+
+.notify-preview-group .select-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .notify-risk {

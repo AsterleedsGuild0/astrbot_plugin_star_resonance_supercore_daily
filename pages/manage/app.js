@@ -2059,8 +2059,16 @@ function notifyGroupsHTML(data) {
 
 /* -------------------------------------------------------------- 按成员视图 */
 
+function notifyPersonPreviewGroups(person, data) {
+  const memberGroups = new Set((Array.isArray(person.member_group_ids) ? person.member_group_ids : []).map(String));
+  return (data.groups || []).filter((group) =>
+    String(group.platform_id) === String(person.platform_id)
+    && group.members_known !== false && memberGroups.has(String(group.group_id)),
+  );
+}
+
 function notifyPersonPreviewGroup(person, data, editor) {
-  const groups = (data.groups || []).filter((group) => String(group.platform_id) === String(person.platform_id));
+  const groups = notifyPersonPreviewGroups(person, data);
   const find = (id) => groups.find((group) => String(group.group_id) === String(id));
   const selected = editor.previewGroup && find(editor.previewGroup);
   if (selected) return selected;
@@ -2077,17 +2085,25 @@ function notifyPersonEditorHTML(person, data) {
   const editor = notifications.editing;
   if (!editor || editor.qq !== person.qq || editor.platform !== person.platform_id) return "";
   const groups = data.groups || [];
-  const previewGroups = groups.filter((group) => String(group.platform_id) === String(person.platform_id));
+  const platformGroups = groups.filter((group) => String(group.platform_id) === String(person.platform_id));
+  const previewGroups = notifyPersonPreviewGroups(person, data);
   const previewGroup = notifyPersonPreviewGroup(person, data, editor);
+  const membershipUnknown = platformGroups.some((group) => group.members_known === false)
+    || (platformGroups.length > 0 && !Array.isArray(person.member_group_ids));
   const groupLabel = (group) => group.group_name ? `${group.group_name}（${group.group_id}）` : String(group.group_id);
+  const emptyPreview = !platformGroups.length ? "暂无已绑定群，显示个人设置"
+    : membershipUnknown ? "暂无法确认成员所在的群，显示个人设置"
+    : "该成员不在任何已绑定群，显示个人设置";
   const groupContext = previewGroups.length > 1
-    ? `<label class="notify-preview-group">查看群内开关状态
-        <select data-action="notify-preview-group" ${editor.saving ? "disabled" : ""}>
+    ? `<div class="notify-preview-group"><span>查看群内开关状态</span>
+        <select id="notify-preview-group" data-action="notify-preview-group" aria-label="查看群内开关状态" aria-hidden="true" tabindex="-1" ${editor.saving ? "disabled" : ""}>
           ${previewGroups.map((group) => `<option value="${esc(group.group_id)}" ${group === previewGroup ? "selected" : ""}>${esc(groupLabel(group))}</option>`).join("")}
         </select>
         <span>切换群仅用于查看，个人设置跨群共用</span>
-      </label>`
-    : `<p class="notify-preview-group">${previewGroup ? `当前查看：${esc(groupLabel(previewGroup))}` : "暂无已绑定群，显示个人设置"}</p>`;
+      </div>`
+    : `<p class="notify-preview-group">${previewGroup ? `当前查看：${esc(groupLabel(previewGroup))}` : emptyPreview}</p>`;
+  const membershipNote = membershipUnknown
+    ? '<p class="notify-warn">部分群的成员名单读取失败或成员数据未就绪，暂不显示这些群。</p>' : "";
   const subscribed = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
   const chips = groups.length
     ? groups.map((group) => {
@@ -2157,7 +2173,7 @@ function notifyPersonEditorHTML(person, data) {
       </fieldset>
       <fieldset class="notify-fieldset">
         <legend>通知类型</legend>
-        ${groupContext}
+        ${groupContext}${membershipNote}
         <div class="notify-kind-grid notify-person-kind-grid">${(data.kinds || []).filter((kind) => kind.user_level && kind.id !== "checkin").map((kind) => {
           const blocked = (previewGroup?.disabled || []).includes(kind.id);
           const personalOn = (editor.notifyKinds || {})[kind.id] !== false;
@@ -2251,7 +2267,8 @@ function renderNotifications() {
     ? notifyPeopleHTML(data)
     : notifyGroupsHTML(data);
   container.innerHTML = [notifyViewTabsHTML(data), body].join("");
-  // 单测只取通知段时会缺定时模块的函数，这里按需调用。
+  // 单测只取通知段时会缺设置控件与定时模块的函数，这里按需调用。
+  if (typeof enhanceSelect === "function") enhanceSelect(container.querySelector?.('[data-action="notify-preview-group"]'));
   if (typeof renderCheckinMutedNote === "function") renderCheckinMutedNote();
 }
 
@@ -2583,7 +2600,7 @@ $("notify-content")?.addEventListener("change", (event) => {
   if (!editor || editor.saving) return;
   editor.previewGroup = event.target.value;
   renderNotifications();
-  $("notify-content")?.querySelector('[data-action="notify-preview-group"]')?.focus();
+  $("notify-content")?.querySelector(".notify-preview-group .select-trigger")?.focus();
 });
 
 document.addEventListener("click", (event) => {
@@ -2736,6 +2753,9 @@ function enhanceSelect(select) {
 
   const render = () => {
     const selected = select.options[select.selectedIndex];
+    const label = select.getAttribute("aria-label");
+    trigger.disabled = select.disabled;
+    if (label) trigger.setAttribute("aria-label", `${label}：${selected?.textContent || "请选择"}`);
     trigger.innerHTML = `<span>${esc(selected?.textContent || "请选择")}</span><span class="select-chevron" aria-hidden="true"></span>`;
     menu.innerHTML = [...select.options].map((option) => `<button type="button" class="select-option${option.selected ? " is-selected" : ""}" role="option" aria-selected="${option.selected}" data-value="${esc(option.value)}">${esc(option.textContent)}</button>`).join("");
   };

@@ -6126,6 +6126,7 @@ class SupercoreCheckin(Star):
         # #43：群视图只列「真的在这个群里」的人，所以必须先读一次真实成员名单。
         # 读取失败的群记为 None（未知），不能当成空群，也不能当成「谁都在」。
         member_ids = await self._group_member_ids(bound_pairs)
+        member_lists = sorted(member_ids.items())
 
         # 按「小队 + 队员」收集提醒队列语境：in_queue 与 opted_out 都要能一眼看出。
         team_context: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -6205,6 +6206,12 @@ class SupercoreCheckin(Star):
                     "qq": qq,
                     "source": source,
                     "teams": teams,
+                    # 个人通知类型预览只使用已确认在群的绑定群；未知名单不猜测。
+                    "member_group_ids": [
+                        group_id
+                        for (group_platform, group_id), present in member_lists
+                        if group_platform == platform_id and present is not None and qq in present
+                    ],
                     "notify_groups": subscribed,
                     "effective_groups": effective,
                     "notify_card": bool(entry.get("notify_card", False)),
