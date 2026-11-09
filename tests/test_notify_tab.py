@@ -62,22 +62,15 @@ def test_panel_notifications_reports_schedule_switches_and_kinds(
         assert schedule["card_theme"] == "light"
         assert schedule["activity_url_set"] is True
 
-        # 两个全局开关默认开，升级后行为不变。
-        assert payload["switches"] == {
-            "notify_all_done": True,
-            "notify_rewards": True,
-        }
-
-        # 个人开关按分类下发，供页面分组摆放而不是平铺。
+        assert payload["switches"] == {"notify_link_missing": True}
         groups = [item["id"] for item in payload["person_groups"]]
-        assert groups == ["queue", "delivery", "quiet", "failure"]
+        assert groups == ["queue", "delivery", "quiet", "failure", "kinds"]
         assert all(item["label"] and item["note"] for item in payload["person_groups"])
-        # 不再下发通知类型清单：页面只关心「谁在什么状态下会收到什么」。
-        assert "kinds" not in payload
+        assert len(payload["kinds"]) == 10
 
-        plugin.store.update_settings({"notify_rewards": False})
+        plugin.store.update_settings({"notify_link_missing": False})
         payload = (await plugin.panel_notifications())[1]
-        assert payload["switches"]["notify_rewards"] is False
+        assert payload["switches"]["notify_link_missing"] is False
 
     asyncio.run(scenario())
 

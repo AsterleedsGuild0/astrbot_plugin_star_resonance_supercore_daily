@@ -1024,6 +1024,9 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     )
     assert [item["name"] for item in personal_group["commands"]] == [
         "失败提醒",
+        "领奖提醒",
+        "代领回执",
+        "超核奖励提醒",
         "提醒时段",
         "工作时间免打扰",
         "在此通知",

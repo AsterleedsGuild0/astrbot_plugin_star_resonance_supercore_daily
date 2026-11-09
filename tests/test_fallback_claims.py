@@ -587,7 +587,7 @@ def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrati
     from test_plugin_smoke import consume
     from test_silent_mode import group_event, team_points_payload
 
-    # 1) 验证旧 users.json 升级迁移：failure_notify=False 改为 True，21:00 显式值清除以跟随 20:50 默认时刻，自定义 21:30 保留；迁移只执行一次
+    # #50 保留旧失败提醒关闭状态，#49 的 21:00 奖励时刻迁移仍只执行一次。
     users_file = tmp_path / "users.json"
     users_file.write_text(
         json.dumps({
@@ -609,7 +609,8 @@ def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrati
         encoding="utf-8",
     )
     migrated_store = Store(tmp_path)
-    assert migrated_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is True
+    assert migrated_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is False
+    assert migrated_store.user_settings("aiocqhttp", PERSONAL_OWNER)["notify_kinds"]["supercore_failure"] is False
     assert migrated_store.effective_supercore_reward_times("aiocqhttp", PERSONAL_OWNER) == {
         "daily_login_reward": "20:50",
         "daily_task": "20:50",

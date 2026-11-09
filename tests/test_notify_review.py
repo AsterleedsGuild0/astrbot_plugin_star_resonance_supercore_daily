@@ -329,7 +329,7 @@ def test_tier_congrats_respects_notify_rewards_off(tmp_path, monkeypatch):
     """M2 回归：关闭 notify_rewards 时，档位恭喜卡片不附带未领奖励 @ 催促，也不记入 reward_notices_sent。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A)
-    plugin.store.update_settings({"notify_rewards": False})
+    plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "rewards", True)
 
     async def scenario():
         team = await create(plugin)

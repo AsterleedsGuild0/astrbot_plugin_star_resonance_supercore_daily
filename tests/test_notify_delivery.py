@@ -322,15 +322,16 @@ def test_notify_all_done_off_skips_completion_message(tmp_path, monkeypatch):
     # 积分停在 3 分，避免跨档恭喜卡片混进断言。
     http.scores = "3"
     http.daily_done.add(OWNER)
-    plugin.store.update_settings({"notify_all_done": False})
+    plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "all_done", True)
 
     async def scenario():
         team = await create(plugin)
         await plugin._run_reminders()
 
         assert not plugin.store.day_record(team["team_id"])["all_done_sent"]
-        # 全员已签且没有失效与代领时，整个时刻彻底静默。
-        assert sent_to(context, GROUP_A) == []
+        # 其他种类（例如领奖提示）仍可独立投递，但不能包含完成提示。
+        assert all("今日全员已签" not in texts(module, chain) for chain in sent_to(context, GROUP_A))
+        context.sent.clear()
 
         # 凭证失效提示不受该开关影响，照常 @ 一次。
         plugin.credentials.mark_invalid(OWNER)
@@ -370,7 +371,8 @@ def test_notify_rewards_off_skips_reward_notices_but_keeps_checkin(
 ):
     """#40：关闭领奖提示后不再催促领奖，签到提醒照常。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
-    plugin.store.update_settings({"notify_rewards": False})
+    plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "rewards", True)
+    plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "auto_claimed", True)
 
     async def scenario():
         await create(plugin)

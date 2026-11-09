@@ -90,7 +90,7 @@ def test_settings_default_to_all_groups_enabled(tmp_path, monkeypatch):
     _, plugin, _, _, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A, GROUP_B)
 
-    assert plugin.store.settings["muted_checkin_groups"] == []
+    assert plugin.store.settings["group_notify"] == []
     assert plugin.store.checkin_muted(PLATFORM, GROUP_A) is False
 
 
@@ -105,7 +105,7 @@ def test_set_checkin_muted_toggles_single_group(tmp_path, monkeypatch):
 
     plugin.store.set_checkin_muted(PLATFORM, GROUP_A, False)
     assert plugin.store.checkin_muted(PLATFORM, GROUP_A) is False
-    assert plugin.store.settings["muted_checkin_groups"] == []
+    assert plugin.store.settings["group_notify"] == []
 
 
 def test_set_checkin_muted_is_idempotent(tmp_path, monkeypatch):
@@ -115,8 +115,8 @@ def test_set_checkin_muted_is_idempotent(tmp_path, monkeypatch):
     plugin.store.set_checkin_muted(PLATFORM, GROUP_A, True)
     plugin.store.set_checkin_muted(PLATFORM, GROUP_A, True)
     # 重复关闭不产生重复条目。
-    assert plugin.store.settings["muted_checkin_groups"] == [
-        {"platform_id": PLATFORM, "group_id": GROUP_A}
+    assert plugin.store.settings["group_notify"] == [
+        {"platform_id": PLATFORM, "group_id": GROUP_A, "disabled": ["checkin"]}
     ]
 
 
@@ -139,7 +139,7 @@ def test_unbinding_group_drops_its_mute_state(tmp_path, monkeypatch):
 
     plugin.store.unbind_group(PLATFORM, GROUP_B)
     # 解绑后静默丢弃，不留脏数据，也不报错。
-    assert plugin.store.settings["muted_checkin_groups"] == []
+    assert plugin.store.settings["group_notify"] == []
     assert plugin.store.checkin_muted(PLATFORM, GROUP_B) is False
 
 
@@ -279,8 +279,8 @@ def test_mute_does_not_touch_auto_claim(tmp_path, monkeypatch):
         settings_after = dict(plugin.store.settings)
 
         # 只多了一个开关字段，其余排程设置逐字段相同。
-        before = {k: v for k, v in settings_before.items() if k != "muted_checkin_groups"}
-        after = {k: v for k, v in settings_after.items() if k != "muted_checkin_groups"}
+        before = {k: v for k, v in settings_before.items() if k != "group_notify"}
+        after = {k: v for k, v in settings_after.items() if k != "group_notify"}
         assert before == after
         assert settings_after["reminder_times"] == settings_before["reminder_times"]
         assert settings_after["claim_times"] == settings_before["claim_times"]

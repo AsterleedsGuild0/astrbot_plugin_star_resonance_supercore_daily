@@ -117,13 +117,10 @@ def test_failure_notify_copy_describes_success_receipts_and_exceptions(tmp_path)
         event = FakeEvent()
         for action in ("查看", "开", "查看"):
             text = (await collect(plugin.cmd_failure_notify(event, action)))[0].payload[1]
-            assert "每日签到成功或已领不主动通知" in text
-            assert "小队成行礼和积分档位奖励的领取成功回执" in text
-            assert "超核专属奖励异常" in text
-            assert "凭证失效和小队通知不受此开关影响" in text
+            assert "个人领取" in text
+            assert "超核奖励失败、代领回执和凭证失效分别控制" in text
         text = (await collect(plugin.cmd_failure_notify(event, "关")))[0].payload[1]
-        assert "小队成行礼、档位奖励领取回执" in text
-        assert "凭证失效和小队通知不受此开关影响" in text
+        assert "超核奖励失败、代领回执和凭证失效不受影响" in text
         assert plugin.store.failure_notify_enabled("aiocqhttp", "1001") is False
 
     asyncio.run(scenario())
@@ -164,4 +161,4 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     text = plugin._link_missing_text({"month_end_reset_time": "23:59"})
     assert "「!超核 设置链接 <活动链接>」" in text
     assert "删除小队登记" in text and "不影响游戏内队伍" in text
-    assert len(module.SUPERCORE_COMMAND_SPECS) == 26
+    assert len(module.SUPERCORE_COMMAND_SPECS) == 29

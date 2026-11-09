@@ -111,6 +111,7 @@ def test_personal_receipt_requires_opt_in_window_and_deduplicates(tmp_path, monk
     moment = freeze(module, plugin, monkeypatch)
     save_credential(plugin)
     plugin.store.set_failure_notify("aiocqhttp", PERSONAL_OWNER, False)
+    plugin.store.update_user_settings("aiocqhttp", PERSONAL_OWNER, notify_kinds={"auto_claimed": False})
     plugin.store.finish_owner_claim(PERSONAL_OWNER, "09:50", "claimed",
         rewards={"gift": "claimed", "10": "claimed", "50": "unconfirmed"})
     async def notify(at):
@@ -119,7 +120,7 @@ def test_personal_receipt_requires_opt_in_window_and_deduplicates(tmp_path, monk
     asyncio.run(notify(moment))
     assert context.sent == []
     plugin.store.update_user_settings("aiocqhttp", PERSONAL_OWNER,
-        failure_notify=True, reminder_windows=["18:00-24:00"])
+        notify_kinds={"auto_claimed": True}, reminder_windows=["18:00-24:00"])
     asyncio.run(notify(moment))
     assert context.sent == []
     plugin.store.finish_owner_claim(PERSONAL_OWNER, "16:50", "already",

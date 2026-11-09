@@ -1331,7 +1331,8 @@ vm.runInContext(prefix + "\n" + notifyPart, context);
 vm.runInContext(`
 notifications.data = {
   now: "2026-11-09T10:00:00+08:00",
-  switches: {notify_all_done: false, notify_rewards: true},
+  switches: {notify_link_missing: false},
+  kinds: [{id: "checkin", label: "签到提醒"}],
   person_groups: [],
   groups: [
     {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群", full_delivery: true,
@@ -1407,8 +1408,8 @@ const globalSwitch = (key) => {
   const m = new RegExp(`<button[^>]*data-switch-id="${key}"[^>]*>`).exec(globalHTML);
   return m ? m[0] : "";
 };
-assert(globalSwitch("notify_all_done").includes('aria-checked="false"'));
-assert(globalSwitch("notify_rewards").includes('aria-checked="true"'));
+assert(globalSwitch("notify_link_missing").includes('aria-checked="false"'));
+assert.equal((groupHTML.match(/data-action="notify-toggle-group-kind"/g) || []).length, 2);
 // 切换视图不影响全局开关块。
 assert.equal(context.globalHTMLAfterSwitch, globalHTML);
 // 不再渲染通知类型表，也不再渲染群命令对照表。
@@ -1474,6 +1475,7 @@ notifications.data = {
   now: "2026-11-09T10:00:00+08:00",
   switches: {notify_all_done: true, notify_rewards: true},
   person_groups: [],
+  kinds: ["rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential"].map((id) => ({id, label: id, user_level: true, admin_only: id === "invalid_credential"})),
   groups: [
     {platform_id: "aiocqhttp", group_id: "123456", group_name: "登记群", full_delivery: true, team_count: 1, subscriber_count: 1, card_count: 0, members: []},
     {platform_id: "aiocqhttp", group_id: "654321", group_name: "副群", full_delivery: false, team_count: 0, subscriber_count: 0, card_count: 0, members: []},
@@ -1498,10 +1500,10 @@ assert(editorHTML.includes('class="notify-person-form"'), "editor not rendered")
 const html = editorHTML;
 const visible = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 // 四个分组标题按顺序出现。
-const order = ["提醒队列", "投递范围", "打扰控制", "失败提醒"].map((label) => visible.indexOf(label));
+const order = ["提醒队列", "投递范围", "打扰控制", "通知类型", "消费签到"].map((label) => visible.indexOf(label));
 assert(order.every((idx) => idx >= 0), "missing a group");
 assert.deepEqual(order, [...order].sort((a, b) => a - b), "groups out of order");
-assert.equal((html.match(/class="notify-fieldset"/g) || []).length, 4);
+assert.equal((html.match(/class="notify-fieldset"/g) || []).length, 5);
 // 队列分组里是加入/退出，投递范围里是通知群勾选。
 assert(visible.includes("在队列") && html.includes('data-action="notify-queue"'));
 assert(html.includes('data-action="notify-toggle-group"'));
@@ -1509,14 +1511,15 @@ assert(visible.includes("登记群（123456）") && visible.includes("副群（6
 // 打扰控制里的时段输入与免打扰开关；失败提醒里的开关。
 assert(html.includes('name="raw_windows"'));
 assert(html.includes('data-action="notify-toggle-dnd"'));
-assert(html.includes('data-action="notify-toggle-failure"'));
+assert.equal((html.match(/data-action="notify-toggle-person-kind"/g) || []).length, 5);
+assert(visible.includes("仅管理员可改"));
 // 开关回显真实值。
 const byAction = (action) => {
   const m = new RegExp(`<button[^>]*data-action="${action}"[^>]*>`).exec(html);
   return m ? m[0] : "";
 };
 assert(byAction("notify-toggle-dnd").includes('aria-checked="true"'));
-assert(byAction("notify-toggle-failure").includes('aria-checked="true"'));
+assert(byAction("notify-toggle-person-kind").includes('aria-checked="true"'));
 assert(byAction("notify-toggle-card").includes('aria-checked="false"'));
 // 时段输入回显。
 assert(html.includes('value="18:00-24:00"'));
@@ -1667,42 +1670,41 @@ openConfirm = (opts) => confirmCalls.push(opts);
 showToast = () => {};
 loadOverview = async () => ({});
 renderAll = () => {};
-notifications.data = {switches: {notify_all_done: true, notify_rewards: true}};
+notifications.data = {switches: {notify_link_missing: true}};
 this.btn = (key) => ({dataset: {switchId: key}});
 `, context);
 
 (async () => {
   // 开启方向：直接生效，不弹确认。
-  vm.runInContext('notifications.data.switches.notify_all_done = false;', context);
-  await context.toggleNotifyGlobal(context.btn("notify_all_done"));
+  vm.runInContext('notifications.data.switches.notify_link_missing = false;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_link_missing"));
   assert.equal(context.confirmCalls.length, 0, "turning on must not confirm");
-  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_all_done: true}]));
+  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_link_missing: true}]));
 
   // 关闭方向：先确认，不直接写。
   context.posted.length = 0;
-  vm.runInContext('notifications.data.switches.notify_rewards = true;', context);
-  await context.toggleNotifyGlobal(context.btn("notify_rewards"));
+  vm.runInContext('notifications.data.switches.notify_link_missing = true;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_link_missing"));
   assert.equal(context.posted.length, 0, "turning off must not write before confirming");
   assert.equal(context.confirmCalls.length, 1);
   const call = context.confirmCalls[0];
-  assert(call.title.includes("领奖提示与代领回执"), call.title);
+  assert(call.title.includes("活动链接缺失提醒"), call.title);
   assert(call.confirmText);
   // 说明里必须写清影响范围与「不记账、可补发」，避免管理员以为消息永久丢失。
   assert(call.text.includes("所有群"));
-  assert(call.text.includes("补发"));
-  assert(call.text.includes("签到提醒"), "must state what is unaffected");
+  assert(call.text.includes("链接缺失"));
 
   // 确认后才真正写入。
   await call.onConfirm();
-  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_rewards: false}]));
+  assert.equal(JSON.stringify(context.posted.map((p) => p[1])), JSON.stringify([{notify_link_missing: false}]));
 
   // 取消（不调用 onConfirm）则什么也不写。
   context.posted.length = 0;
-  vm.runInContext('notifications.data.switches.notify_all_done = true;', context);
-  await context.toggleNotifyGlobal(context.btn("notify_all_done"));
+  vm.runInContext('notifications.data.switches.notify_link_missing = true;', context);
+  await context.toggleNotifyGlobal(context.btn("notify_link_missing"));
   assert.equal(context.posted.length, 0);
   assert.equal(context.confirmCalls.length, 2);
-  assert(context.confirmCalls[1].title.includes("全员已签提示"));
+  assert(context.confirmCalls[1].title.includes("活动链接缺失提醒"));
 })().catch((err) => { console.error(err); process.exit(1); });
 """
     res = subprocess.run(
@@ -1755,39 +1757,39 @@ openConfirm = (opts) => confirmCalls.push(opts);
 showToast = () => {};
 loadOverview = async () => ({});
 renderAll = () => {};
-notifications.data = {groups: [{platform_id: "aiocqhttp", group_id: "123456", checkin_muted: false}]};
-this.btn = () => ({dataset: {platform: "aiocqhttp", group: "123456"}});
+notifications.data = {groups: [{platform_id: "aiocqhttp", group_id: "123456", disabled: []}], kinds: [{id: "checkin", label: "签到提醒"}]};
+loadNotifications = async () => {};
+this.btn = () => ({dataset: {platform: "aiocqhttp", group: "123456", kind: "checkin"}});
 `, context);
 
 (async () => {
   // 关闭方向：先确认，不直接写。
-  await context.toggleGroupCheckin(context.btn());
+  await context.toggleGroupNotify(context.btn());
   assert.equal(context.posted.length, 0, "turning off must not write before confirming");
   assert.equal(context.confirmCalls.length, 1);
   const call = context.confirmCalls[0];
   assert(call.title.includes("签到提醒"), call.title);
   assert(call.confirmText);
   // 说明必须写清「自动领取照常」，避免管理员以为连领取也停了。
-  assert(call.text.includes("自动领取"));
-  assert(call.text.includes("状态卡片"));
+  assert(call.text.includes("其他群不受影响"));
 
   // 确认后才真正写入。
   await call.onConfirm();
   assert.equal(context.posted.length, 1);
-  assert.equal(context.posted[0][0], "panel/group-checkin");
+  assert.equal(context.posted[0][0], "panel/group-notify");
   assert.equal(
     JSON.stringify(context.posted[0][1]),
-    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", muted: true}),
+    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", kind: "checkin", muted: true}),
   );
 
   // 开启方向：直接生效，不弹确认。
   context.posted.length = 0;
-  vm.runInContext('notifications.data.groups[0].checkin_muted = true;', context);
-  await context.toggleGroupCheckin(context.btn());
+  vm.runInContext('notifications.data.groups[0].disabled = ["checkin"];', context);
+  await context.toggleGroupNotify(context.btn());
   assert.equal(context.confirmCalls.length, 1, "turning on must not confirm");
   assert.equal(
     JSON.stringify(context.posted[0][1]),
-    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", muted: false}),
+    JSON.stringify({platform_id: "aiocqhttp", group_id: "123456", kind: "checkin", muted: false}),
   );
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -1832,21 +1834,21 @@ const base = {
   full_delivery: true, team_count: 1, subscriber_count: 1, card_count: 0,
   members: [],
 };
-this.htmlOn = notifyGroupsHTML({groups: [{...base, checkin_muted: false}]});
-this.htmlOff = notifyGroupsHTML({groups: [{...base, checkin_muted: true}]});
+const kinds = [{id: "invalid_credential", label: "凭证失效提示"}];
+this.htmlOn = notifyGroupsHTML({kinds, groups: [{...base, disabled: []}]});
+this.htmlOff = notifyGroupsHTML({kinds, groups: [{...base, disabled: ["invalid_credential"]}]});
 `, context);
 
 // 开启时：开关 aria-checked=true，不显示红字。
-assert(context.htmlOn.includes('data-action="notify-toggle-group-checkin"'));
+assert(context.htmlOn.includes('data-action="notify-toggle-group-kind"'));
 assert(context.htmlOn.includes('aria-checked="true"'));
 assert(!context.htmlOn.includes("notify-warn"));
 
 // 关闭时：aria-checked=false，红字说明「收不到 @ 与状态卡片」且「自动领取照常」。
 assert(context.htmlOff.includes('aria-checked="false"'));
 assert(context.htmlOff.includes("notify-warn"));
-assert(context.htmlOff.includes("收不到 @ 与状态卡片"));
-assert(context.htmlOff.includes("自动领取照常"));
-assert(context.htmlOff.includes("is-muted"));
+assert(context.htmlOff.includes("成员凭证失效不会被通知"));
+assert(context.htmlOff.includes("可能导致整月自动领取失败"));
 """
     res = subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],
@@ -1893,14 +1895,14 @@ const context = vm.createContext({
 vm.runInContext(prefix + "\n" + schedPart, context);
 vm.runInContext(`
 state.times = ["10:00"];
-state.checkinMutedGroups = [];
+state.groupNotify = [];
 renderTimes();
 this.emptyHidden = $("checkin-muted-note").hidden;
 this.emptyText = $("checkin-muted-note").textContent;
 
-state.checkinMutedGroups = [
-  {platform_id: "aiocqhttp", group_id: "123456", group_name: "测试群"},
-  {platform_id: "aiocqhttp", group_id: "654321", group_name: null},
+state.groupNotify = [
+  {platform_id: "aiocqhttp", group_id: "123456", group_name: "测试群", disabled: ["checkin"]},
+  {platform_id: "aiocqhttp", group_id: "654321", group_name: null, disabled: ["tier_congrats"]},
 ];
 renderTimes();
 this.noteHidden = $("checkin-muted-note").hidden;
@@ -1915,7 +1917,7 @@ assert.equal(context.emptyText, "");
 assert.equal(context.noteHidden, false);
 assert(context.noteText.includes("测试群"), context.noteText);
 assert(context.noteText.includes("654321"), context.noteText);
-assert(context.noteText.includes("自动领取照常"), context.noteText);
+assert(context.noteText.includes("档位恭喜"), context.noteText);
 """
     res = subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],
@@ -2063,7 +2065,7 @@ const context = vm.createContext({
     AstrBotPluginPage: {
       apiGet: async () => ({
         bindings: [{platform_id: "aiocqhttp", group_id: "123456", group_name: "大猫部落"}],
-        settings: {muted_checkin_groups: [{platform_id: "aiocqhttp", group_id: "123456"}]},
+        settings: {group_notify: [{platform_id: "aiocqhttp", group_id: "123456", disabled: ["checkin"]}]},
       }),
     },
     matchMedia: () => ({matches: false}),
