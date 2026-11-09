@@ -190,18 +190,18 @@
             </fieldset>
 
             <fieldset class="field-group settings-block">
-              <legend>扫码登录模式</legend>
-              <p class="section-note">关闭后，对应场景不会发起扫码；两项都关闭时只能在管理页面备用录入凭证。</p>
+              <legend>用户凭证操作范围</legend>
+              <p class="section-note">关闭后，对应场景不能扫码登录或通过命令删除凭证；两项都关闭时，请由管理员在管理页面录入或删除凭证。升级前关闭扫码的场景也会禁止删除命令。</p>
               <div class="switch-list">
                 <button class="switch" type="button" id="private-login-enabled" role="switch" aria-checked="true">
                   <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">私聊扫码</span>
-                  <span class="switch-note">需在已绑定群内的成员私聊 Bot 发起</span>
+                  <span class="switch-label">允许私聊</span>
+                  <span class="switch-note">允许私聊扫码登录及二次确认删除本人凭证</span>
                 </button>
                 <button class="switch" type="button" id="group-login-enabled" role="switch" aria-checked="true">
                   <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">群聊扫码</span>
-                  <span class="switch-note">需在已绑定群内引用回复确认</span>
+                  <span class="switch-label">允许群聊</span>
+                  <span class="switch-note">允许已绑定群扫码登录及二次确认删除关联凭证</span>
                 </button>
               </div>
             </fieldset>
@@ -236,7 +236,7 @@
             <div>
               <h2 class="section-title">账号与凭证</h2>
               <p class="section-note">扫码账号与群内 QQ 分开展示，每个账号只保留一份凭证（尚未加入活动小队的凭证标记为“无小队”，加入后自动切换）。超核专属奖励按人设置，修改即生效。</p>
-              <p class="credential-head-note">超核账号在每日签到后顺带领取已开启的专属奖励，并默认在 20:50（可在「定时」页修改默认时刻）对尚未领到的登录礼、分享礼和累登礼再试一次；消费礼、累充礼默认关闭。所有时刻均为北京时间。私聊发送“超核 删除凭证”可删除副本；撤销授权：手机 QQ → 设置 → 账号与安全 → 账号绑定与授权管理 → 移动应用与网络应用 → 解除「腾讯游戏超核玩家」；微信 → 设置 → 隐私 → 授权管理。</p>
+              <p class="credential-head-note">超核账号在每日签到后顺带领取已开启的专属奖励，并默认在 20:50（可在「定时」页修改默认时刻）对尚未领到的登录礼、分享礼和累登礼再试一次；消费礼、累充礼默认关闭。所有时刻均为北京时间。用户可在设置允许的私聊或已绑定群聊中发送“超核 删除凭证”，二次确认后删除副本；关闭的场景不能使用。删除副本不会撤销授权：手机 QQ → 设置 → 账号与安全 → 账号绑定与授权管理 → 移动应用与网络应用 → 解除「腾讯游戏超核玩家」；微信 → 设置 → 隐私 → 授权管理。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

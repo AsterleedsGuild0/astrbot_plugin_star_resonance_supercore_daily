@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 import time
 import unicodedata
 from datetime import datetime
@@ -62,7 +63,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.24.0"
+PLUGIN_VERSION = "v0.25.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -93,9 +94,9 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "name": "删除凭证",
         "handler": "cmd_delete_credential",
         "category": "登录与凭证",
-        "usage_suffix": "删除凭证",
-        "summary": "私聊删除本人插件凭证并取消进行中的扫码",
-        "scopes": ("private",),
+        "usage_suffix": "删除凭证 [@队员]",
+        "summary": "二次确认后删除本人凭证；Bot 管理员可在群内指定队员",
+        "scopes": ("group", "private"),
         "admin_badge": "",
     },
     {
@@ -346,6 +347,7 @@ class SupercoreCheckin(Star):
         self.activity = ActivityService(self.store, self.credentials)
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
+        self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
         # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
         self._claim_progress: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
@@ -358,6 +360,7 @@ class SupercoreCheckin(Star):
         self._log_buffer_attached = attach_log_buffer(logger, self._log_buffer)
         binding.consent_pending = self._consent_pending
         binding.session_active = self._session_active
+        binding.delete_pending = self._delete_pending
         self._scheduler = TaskScheduler(
             [
                 ScheduledTask(
@@ -501,6 +504,8 @@ class SupercoreCheckin(Star):
         await self._scheduler.stop()
         for owner in list(self._login_sessions):
             await self._cancel_login(owner)
+        for key in list(self._delete_sessions):
+            self._cancel_delete(key)
         self._member_cache.clear()
         registered = getattr(self.context, "registered_web_apis", None)
         if isinstance(registered, list):
@@ -511,8 +516,12 @@ class SupercoreCheckin(Star):
             detach_log_buffer(logger, self._log_buffer)
             self._log_buffer_attached = False
         self._log_buffer.close()
-        binding.consent_pending = lambda platform, sender: False
-        binding.session_active = lambda platform, sender, group_id="": False
+        if getattr(binding.consent_pending, "__self__", None) is self:
+            binding.consent_pending = lambda platform, sender: False
+        if getattr(binding.session_active, "__self__", None) is self:
+            binding.session_active = lambda platform, sender, group_id="": False
+        if getattr(binding.delete_pending, "__self__", None) is self:
+            binding.delete_pending = lambda platform, sender, group_id="": False
     # ---------------------------------------------------------------- 通用
 
     def _reminder_times(self) -> list[str]:
@@ -742,10 +751,35 @@ class SupercoreCheckin(Star):
             return f"请{place}{separator}发送「{cmd}」重新登录。"
         return f"请先{place}{separator}发送「{cmd}」。"
 
-    def _mode_disabled_reply(self, is_group: bool, umo: str = "") -> str:
+    def _credential_mode_enabled(self, group_id: str) -> bool:
+        key = "group_login_enabled" if group_id else "private_login_enabled"
+        return bool(self.store.settings_snapshot().get(key, True))
+
+    def _delete_guidance(self, umo: str = "") -> str:
         settings = self.store.settings_snapshot()
         private_on = bool(settings.get("private_login_enabled", True))
         group_on = bool(settings.get("group_login_enabled", True))
+        cmd = self._cmd(umo, "删除凭证")
+        if private_on and group_on:
+            place = "在已绑定群或私聊 Bot"
+        elif group_on:
+            place = "在已绑定群"
+        elif private_on:
+            place = "私聊 Bot"
+        else:
+            return "请联系 Bot 管理员在管理页面删除保存的凭证。"
+        separator = " " if place.endswith("Bot") else ""
+        return f"可{place}{separator}发送「{cmd}」，二次确认后删除保存的凭证。"
+
+    def _mode_disabled_reply(
+        self, is_group: bool, umo: str = "", *, action: str = "登录"
+    ) -> str:
+        settings = self.store.settings_snapshot()
+        private_on = bool(settings.get("private_login_enabled", True))
+        group_on = bool(settings.get("group_login_enabled", True))
+        if action == "删除凭证":
+            where = "群聊" if is_group else "私聊"
+            return f"{where}凭证操作未开启。{self._delete_guidance(umo)}"
         cmd = self._cmd(umo, "登录")
         if is_group:
             if private_on:
@@ -1233,6 +1267,21 @@ class SupercoreCheckin(Star):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def _cancel_disabled_credential_sessions(self, settings: dict[str, Any]) -> None:
+        logins = list(self._login_sessions.items())
+        deletions = list(self._delete_sessions.items())
+
+        def disabled(group_id: str) -> bool:
+            key = "group_login_enabled" if group_id else "private_login_enabled"
+            return not settings.get(key, True)
+
+        for key, session in deletions:
+            if disabled(key[1]) and self._delete_sessions.get(key) is session:
+                self._cancel_delete(key)
+        for owner, session in logins:
+            if disabled(session.get("group_id", "")) and self._login_sessions.get(owner) is session:
+                await self._cancel_login(owner)
+
     def _apply_scanned_team_check(
         self,
         initiator: str,
@@ -1279,10 +1328,121 @@ class SupercoreCheckin(Star):
             return None
         return metadata.get("self_name") or scanned_uid
 
+    def _delete_pending(self, platform_id: str, sender: str, group_id: str = "") -> bool:
+        session = self._delete_sessions.get((platform_id, group_id, sender))
+        return bool(session and session["expires"] > time.monotonic())
+
+    def _cancel_delete(self, key: tuple[str, str, str]) -> None:
+        session = self._delete_sessions.pop(key, None)
+        if session and session.get("expiry"):
+            session["expiry"].cancel()
+
+    def _credential_mappings(self, platform_id: str) -> dict[str, set[str]]:
+        mappings: dict[str, set[str]] = {}
+        for team in self.store.teams():
+            if team.get("platform_id") != platform_id or not self.store.is_bound(
+                platform_id, str(team.get("group_id") or "")
+            ):
+                continue
+            for mate in (team.get("activity_members") or {}).values():
+                owner = str(mate.get("uid") or "")
+                target = str(mate.get("reminder_qq") or "")
+                if owner and target:
+                    mappings.setdefault(owner, set()).add(target)
+        return mappings
+
+    def _credential_candidates(self, platform_id: str, member: str) -> list[dict[str, Any]]:
+        """当前小队对应优先于旧发起人；扫码账号本人始终保留撤回权。"""
+        mappings = self._credential_mappings(platform_id)
+        result = []
+        for row in self.credentials.rows():
+            owner = str(row["owner_qq"])
+            mapped = mappings.get(owner, set())
+            if (
+                owner == member
+                or member in mapped
+                or not mapped and row.get("initiator_qq") == member
+            ):
+                result.append({**row, "mapping_ambiguous": len(mapped) > 1 and owner != member})
+        return result
+
+    async def _finish_delete(self, event: AstrMessageEvent, text: str) -> str:
+        _, platform_id, group_id, sender = self._event_ids(event)
+        key = (platform_id, group_id, sender)
+        session = self._delete_sessions.get(key)
+        if not session or session["expires"] <= time.monotonic():
+            self._cancel_delete(key)
+            return ""
+        if text == "取消删除":
+            self._cancel_delete(key)
+            event.stop_event()
+            return "已取消删除，凭证和登录状态未改变。"
+        if text != f"确认删除 {session['code']}":
+            return ""
+        self._cancel_delete(key)
+        event.stop_event()
+
+        def valid() -> bool:
+            if not self._credential_mode_enabled(group_id):
+                return False
+            if group_id and not self._bound_event(event):
+                return False
+            if session["admin_target"] and not permissions.is_astrbot_admin(event):
+                return False
+            rows = self._credential_candidates(platform_id, session["member"])
+            if session["owner"] is None:
+                return not rows
+            if tuple(sorted(self._credential_mappings(platform_id).get(session["owner"], set()))) != session["mapping"]:
+                return False
+            if (
+                len(rows) != 1
+                or rows[0]["owner_qq"] != session["owner"]
+                or rows[0]["mapping_ambiguous"]
+            ):
+                return False
+            record = self.credentials.get(session["owner"])
+            return bool(record and record.get("revision") == session["revision"])
+
+        if not valid():
+            return "权限、设置、绑定或凭证已变化，请重新发起删除。"
+        for owner, expected in session["logins"].items():
+            if self._login_sessions.get(owner) is not expected:
+                return "关联登录状态已变化，请重新发起删除。"
+        for owner, expected in session["logins"].items():
+            if expected is not None:
+                await self._cancel_login(owner)
+        if not valid() or any(
+            self._login_sessions.get(owner) is not None for owner in session["logins"]
+        ):
+            return "权限、设置、绑定或凭证已变化，请重新发起删除。"
+        owner = session["owner"]
+        if owner is None:
+            return "已取消对应的进行中登录；没有已保存的凭证。"
+        try:
+            if not self.credentials.delete_exact(owner, expected_revision=session["revision"]):
+                return "凭证已变化或不存在，请重新发起删除。"
+        except CredentialError:
+            return "凭证删除失败，请联系管理员。"
+        cleanup_failed = False
+        try:
+            for team in self.store.teams():
+                self.store.clear_owner_observations(team["team_id"], owner)
+        except Exception as error:
+            cleanup_failed = True
+            logger.warning("[超核签到] credential_observation_clear_failed error=%s", type(error).__name__)
+        target = f"成员 {session['member']} 的" if session["admin_target"] else "本人的"
+        cancelled = any(value is not None for value in session["logins"].values())
+        login_note = "，并取消对应的进行中登录" if cancelled else ""
+        cleanup_note = "状态清理失败，请联系管理员。" if cleanup_failed else ""
+        return (
+            f"已删除{target}插件凭证{login_note}。{cleanup_note}"
+            "删除副本不会撤销授权；请在 QQ 或微信授权管理中自行解除应用授权。"
+        )
+
     @filter.custom_filter(CredentialMessageFilter, False)
     @filter.event_message_type(filter.EventMessageType.ALL, priority=HANDLER_PRIORITY)
     async def credential_message(self, event: AstrMessageEvent):
-        """拦截群内凭证，或处理进行中登录会话的同意、刷新二维码与放弃登录。"""
+        """拦截群内凭证，处理登录及凭证删除的会话回复。"""
         group_id = str(event.get_group_id() or "")
         text = (event.get_message_str() or "").strip()
         if group_id and binding.suspected_credential(text):
@@ -1293,6 +1453,11 @@ class SupercoreCheckin(Star):
             return
         owner = str(event.get_sender_id() or "")
         platform_id = str(event.get_platform_id() or "")
+        if binding.is_delete_action(text):
+            result = await self._finish_delete(event, text)
+            if result:
+                yield event.plain_result(result)
+            return
         if text not in binding.LOGIN_ACTIONS:
             return
         session = self._login_sessions.get(owner)
@@ -1310,10 +1475,18 @@ class SupercoreCheckin(Star):
             if not self._is_reply_to_session(event, session):
                 return
         event.stop_event()
+        if text != "放弃登录" and not self._credential_mode_enabled(group_id):
+            await self._cancel_login(owner)
+            yield event.plain_result(self._mode_disabled_reply(bool(group_id), session.get("umo", "")))
+            return
         if not group_id and not await self._login_allowed(event):
             await self._cancel_login(owner)
             return
         if self._login_sessions.get(owner) is not session:
+            return
+        if text != "放弃登录" and not self._credential_mode_enabled(group_id):
+            await self._cancel_login(owner)
+            yield event.plain_result(self._mode_disabled_reply(bool(group_id), session.get("umo", "")))
             return
         if text == "放弃登录":
             await self._cancel_login(owner)
@@ -1373,6 +1546,11 @@ class SupercoreCheckin(Star):
                 current_event = session.get("event", event)
                 async with login_cls() as login:
                     png = await login.start()
+                    if (
+                        self._login_sessions.get(owner) is not session
+                        or not self._credential_mode_enabled(session.get("group_id", ""))
+                    ):
+                        return
                     await self._send_login_chain(
                         current_event,
                         session,
@@ -1381,13 +1559,16 @@ class SupercoreCheckin(Star):
                     del png
                     finish_task = asyncio.create_task(login.finish(owner, scope=scope))
                     refresh_wait = asyncio.create_task(refresh_event.wait())
-                    done, pending = await asyncio.wait(
-                        {finish_task, refresh_wait},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    for task in pending:
-                        task.cancel()
-                    await asyncio.gather(*pending, return_exceptions=True)
+                    tasks = {finish_task, refresh_wait}
+                    try:
+                        done, _ = await asyncio.wait(
+                            tasks, return_when=asyncio.FIRST_COMPLETED
+                        )
+                    finally:
+                        for task in tasks:
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
                     if refresh_wait in done and refresh_event.is_set():
                         continue
                     headers, metadata = finish_task.result()
@@ -1423,6 +1604,14 @@ class SupercoreCheckin(Star):
                         group_members_list = await self._mapping_candidates(
                             registered
                         )
+                    if (
+                        self._login_sessions.get(owner) is not session
+                        or not self._credential_mode_enabled(session.get("group_id", ""))
+                        or session.get("group_id") and not self.store.is_bound(
+                            session["platform_id"], session["group_id"]
+                        )
+                    ):
+                        return
                     mapped_name = self._apply_scanned_team_check(
                         owner, metadata, group_members_list
                     )
@@ -1453,13 +1642,15 @@ class SupercoreCheckin(Star):
                                 if mapped_name
                                 else ""
                             )
-                            + f"后续过期时插件会自动尝试续期；可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除。"
+                            + "后续过期时插件会自动尝试续期。"
+                            + self._delete_guidance(session.get("umo", ""))
                         )
                     else:
                         reply_text = (
                             "微信凭证已加密保存（尚未加入活动小队，活动身份待确认；"
                             "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
-                            f"后续过期时插件会自动尝试续期；可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除。"
+                            "后续过期时插件会自动尝试续期。"
+                            + self._delete_guidance(session.get("umo", ""))
                         )
                 else:
                     if has_team:
@@ -1471,14 +1662,16 @@ class SupercoreCheckin(Star):
                                 else ""
                             )
                             + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                            + f"可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除；取消授权请到 QQ 授权管理。"
+                            + self._delete_guidance(session.get("umo", ""))
+                            + "取消授权请到 QQ 授权管理。"
                         )
                     else:
                         reply_text = (
                             "凭证已加密保存（尚未加入活动小队；"
                             "超核专属奖励照常检测与领取，加入小队后将自动切换为小队或个人领取）。"
                             + "注意：同一 QQ 在其他设备或浏览器登录活动页后，此处保存的凭证会失效，需要重新扫码。"
-                            + f"可私聊发送「{self._cmd(session.get('umo', ''), '删除凭证')}」删除；取消授权请到 QQ 授权管理。"
+                            + self._delete_guidance(session.get("umo", ""))
+                            + "取消授权请到 QQ 授权管理。"
                         )
                 await self._send_login_chain(
                     session.get("event", current_event),
@@ -1572,6 +1765,7 @@ class SupercoreCheckin(Star):
             membership_started = time.monotonic()
             if not await self._login_allowed(event):
                 return
+            settings = self.store.settings_snapshot()
             self._log_command(event, "登录")
             membership_elapsed = time.monotonic() - membership_started
             logger.info(
@@ -1603,7 +1797,8 @@ class SupercoreCheckin(Star):
             existing = self._login_sessions[owner]
             where = "原群聊" if existing.get("group_id") else "原私聊"
             yield event.plain_result(
-                f"已有进行中的登录，请在{where}完成同意或扫码；也可回复「放弃登录」或私聊发送「{self._cmd(umo, '删除凭证')}」取消。"
+                f"已有进行中的登录，请在{where}完成同意或扫码，或回复「放弃登录」取消。"
+                + self._delete_guidance(umo)
             )
             return
         session = {
@@ -1642,14 +1837,13 @@ class SupercoreCheckin(Star):
         template = cards.CONSENT_TEMPLATES.get(
             theme, cards.CONSENT_TEMPLATES["light"]
         )
-        sections = [
-            (
-                title,
-                text.replace("超核 奖励时刻", self._cmd(umo, "奖励时刻"))
-                .replace("超核 删除凭证", self._cmd(umo, "删除凭证")),
-            )
-            for title, text in CONSENT_SECTIONS
-        ]
+        sections = []
+        for title, text in CONSENT_SECTIONS:
+            if title == "怎么删除和撤销":
+                text = self._delete_guidance(umo) + text[text.index("撤销 QQ 授权："):]
+            else:
+                text = text.replace("超核 奖励时刻", self._cmd(umo, "奖励时刻"))
+            sections.append((title, text))
         consent_text = "\n\n".join(f"{title}\n{text}" for title, text in sections)
         render_started = time.monotonic()
         card = await self._render_card((template, {"sections": sections}))
@@ -1661,6 +1855,9 @@ class SupercoreCheckin(Star):
             str(render_elapsed > 10).lower(),
         )
         if self._login_sessions.get(owner) is not session:
+            return
+        if not self._credential_mode_enabled(group_id):
+            await self._cancel_login(owner)
             return
         target_app = (
             "加入活动时使用的微信扫码"
@@ -1707,35 +1904,122 @@ class SupercoreCheckin(Star):
             yield event.plain_result(consent_text + "\n\n" + instruction)
 
     async def _delete_credential(self, owner: str) -> bool:
-        await self._cancel_login(owner)
-        targets = {owner}
-        for row in self.credentials.rows():
-            if row.get("owner_qq") == owner or row.get("initiator_qq") == owner:
-                targets.add(str(row["owner_qq"]))
-        deleted = self.credentials.delete(owner)
-        for team in self.store.teams():
-            for target in targets:
-                self.store.clear_owner_observations(team["team_id"], target)
+        """管理页面按所选所有者删除一条凭证，不扩展到其他发起人记录。"""
+        record = self.credentials.get(owner)
+        if not record:
+            return False
+        platform_id = self._owner_platform(owner)
+        mapping = self._credential_mappings(platform_id).get(owner, set())
+        initiator = str(record.get("initiator_qq") or "")
+        if initiator and initiator != owner and self._login_sessions.get(initiator):
+            rows = self._credential_candidates(platform_id, initiator)
+            if len(rows) != 1 or rows[0]["owner_qq"] != owner or rows[0]["mapping_ambiguous"]:
+                raise CredentialError("identity")
+        logins = {
+            member: self._login_sessions.get(member)
+            for member in {owner, initiator} - {""}
+        }
+        for member, expected in logins.items():
+            if self._login_sessions.get(member) is not expected:
+                return False
+            if expected is not None:
+                await self._cancel_login(member)
+        if any(self._login_sessions.get(member) is not None for member in logins):
+            return False
+        if self._credential_mappings(platform_id).get(owner, set()) != mapping:
+            return False
+        deleted = self.credentials.delete_exact(owner, expected_revision=record["revision"])
+        if deleted:
+            for team in self.store.teams():
+                self.store.clear_owner_observations(team["team_id"], owner)
         return deleted
 
     @_register_supercore_subcommand(supercore, "删除凭证", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):
-        if (
-            event.get_group_id()
-            or str(event.get_platform_id()) not in self._platforms()
-        ):
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if platform_id not in self._platforms() or not sender:
+            return
+        if group_id and not self._bound_event(event):
             return
         self._log_command(event, "删除凭证")
-        # 删除是所有者的撤回权，不因离群或解绑而剥夺。
         event.stop_event()
-        owner = str(event.get_sender_id())
-        try:
-            await self._delete_credential(owner)
-        except CredentialError:
-            yield event.plain_result("凭证删除失败，请联系管理员。")
+        key = (platform_id, group_id, sender)
+        previous_code = (self._delete_sessions.get(key) or {}).get("code")
+        self._cancel_delete(key)
+        if not self._credential_mode_enabled(group_id):
+            yield event.plain_result(
+                self._mode_disabled_reply(bool(group_id), umo, action="删除凭证")
+            )
             return
+        targets = self._at_targets(event)
+        if len(targets) > 1 or targets and not group_id:
+            yield event.plain_result("请只指定一个群成员，或不指定以删除本人凭证。")
+            return
+        member = targets[0] if targets else sender
+        admin_target = member != sender
+        if admin_target and not permissions.is_astrbot_admin(event):
+            yield event.plain_result("只有 Bot 管理员可以指定其他成员删除凭证。")
+            return
+        rows = self._credential_candidates(platform_id, member)
+        if len(rows) > 1:
+            yield event.plain_result("对应多个凭证，请联系 Bot 管理员在管理页面逐个处理。")
+            return
+        if rows and rows[0]["mapping_ambiguous"]:
+            yield event.plain_result("凭证对应关系不明确，请联系 Bot 管理员在管理页面处理。")
+            return
+        row = rows[0] if rows else None
+        if row is None and member not in self._login_sessions:
+            yield event.plain_result("没有找到对应凭证或进行中的登录。")
+            return
+        record = self.credentials.get(row["owner_qq"]) if row else None
+        if row and not record:
+            yield event.plain_result("凭证已变化，请重新发起删除。")
+            return
+        login_members = {member}
+        if record:
+            initiator = str(record.get("initiator_qq") or member)
+            if initiator != member and self._login_sessions.get(initiator):
+                initiator_rows = self._credential_candidates(platform_id, initiator)
+                if (
+                    len(initiator_rows) != 1
+                    or initiator_rows[0]["owner_qq"] != row["owner_qq"]
+                    or initiator_rows[0]["mapping_ambiguous"]
+                ):
+                    yield event.plain_result("关联登录的目标不明确，请先结束该登录后重试。")
+                    return
+            login_members.add(initiator)
+        code = secrets.token_hex(4)
+        while code == previous_code:
+            code = secrets.token_hex(4)
+        session = {
+            "member": member,
+            "owner": row["owner_qq"] if row else None,
+            "revision": record.get("revision") if record else None,
+            "mapping": tuple(sorted(self._credential_mappings(platform_id).get(row["owner_qq"], set()))) if row else (),
+            "admin_target": admin_target,
+            "logins": {owner: self._login_sessions.get(owner) for owner in login_members},
+            "code": code,
+            "expires": time.monotonic() + 300,
+        }
+        self._delete_sessions[key] = session
+
+        def expire() -> None:
+            if self._delete_sessions.get(key) is session:
+                self._cancel_delete(key)
+
+        session["expiry"] = asyncio.get_running_loop().call_later(300, expire)
+        target = f"管理员代删成员 {member} 的" if admin_target else "本人关联的"
+        account = ("微信" if row and row.get("account_type") == "wx" else "QQ") if row else ""
+        nickname = "".join(
+            char for char in str(row.get("nickname") or "")
+            if not unicodedata.category(char).startswith("C")
+        )[:32].strip() if row and not row.get("pending_identity") else ""
+        name_note = f"（{nickname}）" if nickname else ""
+        description = f"{account}活动凭证{name_note}" if row else "进行中登录（暂无已保存凭证）"
         yield event.plain_result(
-            "已删除本人的插件凭证并取消进行中的登录。要撤销应用授权，请在 QQ 授权管理中取消对应用 101813972 的授权。"
+            f"即将处理{target}{description}。确认后将删除 Bot 保存的副本、停止相关自动领取，"
+            "并取消对应的进行中登录；不会撤销 QQ／微信应用授权，请在对应应用授权管理中解除。"
+            f"请在 5 分钟内发送「确认删除 {session['code']}」，或发送「取消删除」。"
         )
 
     @_register_supercore_subcommand(supercore, "开启", priority=HANDLER_PRIORITY)
@@ -1775,8 +2059,15 @@ class SupercoreCheckin(Star):
             yield event.plain_result("需要 Bot 管理员")
             return
         self._unbind_group(platform_id, group_id)
+        for key in list(self._delete_sessions):
+            if key[:2] == (platform_id, group_id):
+                self._cancel_delete(key)
         for owner, session in list(self._login_sessions.items()):
-            if session.get("platform_id") == platform_id and session.get("group_id") == group_id:
+            if (
+                session.get("platform_id") == platform_id
+                and session.get("group_id") == group_id
+                and self._login_sessions.get(owner) is session
+            ):
                 await self._cancel_login(owner)
         yield event.plain_result("已关闭本群超核功能，小队记录和凭证已保留")
 
@@ -3051,6 +3342,7 @@ class SupercoreCheckin(Star):
 
     def _help_groups(self, umo: str, *, is_private: bool) -> list[dict[str, Any]]:
         scope = "private" if is_private else "group"
+        enabled = self._credential_mode_enabled("" if is_private else "group")
         registered = self.registered_subcommands()
         groups: list[dict[str, Any]] = []
         by_category: dict[str, list[dict[str, str]]] = {}
@@ -3059,6 +3351,8 @@ class SupercoreCheckin(Star):
                 continue
             if scope not in spec["scopes"]:
                 continue
+            if not enabled and spec["name"] in {"登录", "删除凭证"}:
+                continue
             category = spec["category"]
             if category not in by_category:
                 by_category[category] = []
@@ -3066,7 +3360,11 @@ class SupercoreCheckin(Star):
             by_category[category].append(
                 {
                     "name": spec["name"],
-                    "usage": self._cmd(umo, spec["usage_suffix"]),
+                    "usage": self._cmd(
+                        umo,
+                        "删除凭证" if is_private and spec["name"] == "删除凭证"
+                        else spec["usage_suffix"],
+                    ),
                     "summary": spec["summary"],
                     "admin_badge": spec["admin_badge"],
                 }
@@ -5580,18 +5878,21 @@ class SupercoreCheckin(Star):
         ]
         before_set = set(before)
         after_set = set(after)
+        removed = before_set - after_set
+        logins = list(self._login_sessions.items())
+        for key in list(self._delete_sessions):
+            if key[:2] in removed:
+                self._cancel_delete(key)
         for platform_id, group_id in after:
             if (platform_id, group_id) not in before_set:
                 self._bind_group(platform_id, group_id)
         for platform_id, group_id in before:
-            if (platform_id, group_id) not in after_set:
+            if (platform_id, group_id) in removed:
                 self._unbind_group(platform_id, group_id)
-                for owner, session in list(self._login_sessions.items()):
-                    if (
-                        session.get("platform_id") == platform_id
-                        and session.get("group_id") == group_id
-                    ):
-                        await self._cancel_login(owner)
+        for owner, session in logins:
+            pair = (session.get("platform_id"), session.get("group_id"))
+            if pair in removed and self._login_sessions.get(owner) is session:
+                await self._cancel_login(owner)
         return json_response({"bindings": self._binding_rows()})
     async def panel_save_settings(self):
         denied = self._panel_denied()
@@ -5613,6 +5914,7 @@ class SupercoreCheckin(Star):
             settings = self.store.update_settings(payload)
         except SettingsError as exc:
             return error_response(str(exc), status_code=400)
+        await self._cancel_disabled_credential_sessions(settings)
         await self._scheduler.restart()
         settings.pop("bindings", None)
         return json_response({"settings": settings})

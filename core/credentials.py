@@ -143,7 +143,7 @@ CONSENT_SECTIONS = (
     ),
     (
         "怎么删除和撤销",
-        "私聊发送「超核 删除凭证」可删除 Bot 保存的副本。"
+        "在设置允许的私聊或已绑定群聊中发送「超核 删除凭证」，二次确认后可删除 Bot 保存的副本；也可联系管理员在管理页面删除。"
         "撤销 QQ 授权：手机 QQ 头像 → 设置 → 账号与安全 → 账号绑定与授权管理 → "
         "移动应用与网络应用 → 右上角「管理」→ 勾选「腾讯游戏超核玩家」→「解除」。"
         "撤销微信授权：微信 → 设置 → 隐私 → 授权管理。",
@@ -769,6 +769,20 @@ class CredentialStore:
         records = dict(self._records)
         for key in removed:
             del records[key]
+        self._persist(records)
+        return True
+
+    def delete_exact(self, owner_qq: str, *, expected_revision: str | None = None) -> bool:
+        """Delete only the specified record, optionally checking its revision."""
+        if not _owner_id(owner_qq):
+            raise CredentialError("identity")
+        record = self._records.get(owner_qq)
+        if not record or (
+            expected_revision is not None and record.get("revision") != expected_revision
+        ):
+            return False
+        records = dict(self._records)
+        del records[owner_qq]
         self._persist(records)
         return True
 

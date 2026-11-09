@@ -3716,7 +3716,8 @@ for (const [id, key] of [
     if (!fromKeyboard && !event.target.closest(".switch-track")) return;
     const next = !switchState(id);
     setSwitch(id, next);
-    patchSettings({ [key]: next }, { toast: next ? "已开启扫码登录" : "已关闭扫码登录" });
+    const mode = key === "private_login_enabled" ? "私聊" : "群聊";
+    patchSettings({ [key]: next }, { toast: `${mode}凭证登录与删除已${next ? "开启" : "关闭"}` });
   });
 }
 

@@ -717,10 +717,13 @@ def compose_help_card(
         if is_private
         else "群聊指令指南 · 星痕共鸣集结助力"
     )
+    enabled = settings.get(
+        "private_login_enabled" if is_private else "group_login_enabled", True
+    )
     foot_note = (
-        "登录、删除凭证和帮助可在私聊使用；设置链接需 Bot 管理员权限。小队与签到请在群内操作。"
-        if is_private
-        else "管理员指令需对应权限 · 删除本人凭证请私聊 Bot 发送"
+        "删除凭证需二次确认；设置链接需 Bot 管理员权限。"
+        if enabled
+        else "本场景的扫码登录与凭证删除已关闭；设置链接需 Bot 管理员权限。"
     )
     return cards.HELP_TEMPLATES[card_theme(settings)], {
         "title": "超核指令帮助",

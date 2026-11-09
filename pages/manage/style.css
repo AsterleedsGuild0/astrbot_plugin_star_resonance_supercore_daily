@@ -4193,7 +4193,7 @@ h1 {
   font: 700 12px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
-/* 扫码登录模式：两个滑动开关分两行，比原来的选择卡更紧凑。 */
+/* 用户凭证操作范围：两个滑动开关分两行。 */
 .switch-list {
   display: grid;
   gap: 4px;
