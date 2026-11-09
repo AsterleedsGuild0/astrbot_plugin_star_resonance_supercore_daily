@@ -1865,13 +1865,63 @@ function notifySummaryChips(person) {
   return chips.join("");
 }
 
-function notifySwitch({ id, label, note, checked, busy, action, dataset = "" }) {
+function notifySwitch({ id, label, checked, busy, action, dataset = "" }) {
   return `<button class="switch notify-switch" type="button" role="switch"
     aria-checked="${checked ? "true" : "false"}" data-action="${esc(action)}" data-switch-id="${esc(id)}" ${dataset} ${busy ? "disabled" : ""}>
     <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
     <span class="switch-label">${esc(label)}</span>
-    ${note ? `<span class="switch-note">${esc(note)}</span>` : ""}
   </button>`;
+}
+
+const NOTIFY_KIND_HELP = {
+  checkin: "到提醒时间时，在本群发送签到状态卡片，并提醒仍需签到且符合队列、订阅和时段设置的成员。关闭只停止这类提醒，不影响自动领取。",
+  all_done: "所有队员都完成签到后，在本群发送一次完成提示。关闭不会影响签到、自动领取或其他提醒。",
+  rewards: "小队有已达成但尚未领取的奖励时，提醒相应成员去领取。关闭只停止提示，不会阻止自动领取或手动领取。",
+  auto_claimed: "自动代领奖励成功后，告诉相应成员已经领取了哪些奖励。关闭只停止回执，不会停止自动领取。",
+  tier_congrats: "小队积分达到新的奖励档位时，在本群发送恭喜消息。关闭不影响积分累计和奖励领取。",
+  invalid_credential: "活动凭证失效时，提醒相关成员重新登录，避免自动领取持续失败。关闭后可能整月无人发现凭证失效；个人设置仅管理员可改。",
+  failure: "个人自动领取未完成或失败时，提醒相应成员检查情况。凭证失效和超核专属奖励失败有各自的开关；关闭提示不会停止领取尝试。",
+  supercore_failure: "超核专属奖励领取失败、无法确认或账号不符合超核资格时，提醒相应成员。成功、已领取或尚未满足条件时不会发送。",
+  monthly_summary: "在设置的月末总结时间，向本群发送小队本月的签到总结。关闭不会影响其他通知、签到或领取。",
+};
+
+function notifyOption({ help, warning = "", ...options }) {
+  const tipId = `notify-help-${options.id}`;
+  return `<span class="notify-option">
+    ${notifySwitch(options)}
+    <span class="notify-help">
+      <button class="notify-help-button" type="button" data-action="notify-help"
+        aria-label="${esc(options.label)}说明" aria-expanded="false" aria-controls="${esc(tipId)}" aria-describedby="${esc(tipId)}">?</button>
+      <span class="notify-help-popover" id="${esc(tipId)}" role="tooltip" hidden>${warning ? `<span class="notify-help-warning">${esc(warning)}</span>` : ""}<span>${esc(help)}</span></span>
+    </span>
+  </span>`;
+}
+
+function closeNotifyHelp(except = null) {
+  document.querySelectorAll('.notify-help-button[aria-expanded="true"]').forEach((button) => {
+    if (button === except) return;
+    button.setAttribute("aria-expanded", "false");
+    if (button.nextElementSibling) button.nextElementSibling.hidden = true;
+  });
+}
+
+function toggleNotifyHelp(button) {
+  const popover = button.nextElementSibling;
+  if (!popover) return;
+  const opening = popover.hidden;
+  closeNotifyHelp();
+  if (!opening) return;
+  button.setAttribute("aria-expanded", "true");
+  popover.hidden = false;
+  const anchor = button.getBoundingClientRect();
+  const box = popover.getBoundingClientRect();
+  const margin = 12;
+  const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - box.width - margin));
+  const below = anchor.bottom + 8;
+  const top = below + box.height <= window.innerHeight - margin
+    ? below : Math.max(margin, anchor.top - box.height - 8);
+  popover.style.left = `${left}px`;
+  popover.style.top = `${top}px`;
 }
 
 /* ---------------------------------------------------------- 视图切换与全局 */
@@ -1892,9 +1942,10 @@ function notifyGlobalHTML(data) {
   const switches = data.switches || {};
   return `<section class="notify-global">
     <h3 class="notify-global-title">全局开关</h3>
-    <div class="notify-global-switches">${notifySwitch({
+    <div class="notify-global-switches">${notifyOption({
       id: "notify_link_missing", label: "活动链接缺失提醒",
-      note: "链接缺失时私聊 Bot 管理员", checked: switches.notify_link_missing !== false,
+      help: "活动链接缺失时，插件会在设定的检查时间私聊 Bot 管理员，提醒补充链接。关闭只停止私聊提醒，不会自动补齐链接。",
+      checked: switches.notify_link_missing !== false,
       busy: notifications.saving.has("notify_link_missing"), action: "notify-toggle-global",
     })}</div>
   </section>`;
@@ -1916,10 +1967,10 @@ function notifyGroupMemberRow(member, group, data) {
       <span class="notify-tag is-${tone}">${esc(verdict)}</span>
     </span>
     <span class="notify-group-member-meta">${notifySummaryChips(member)}</span>
-    ${notifySwitch({
+    ${notifyOption({
       id: `sub:${key}`,
       label: "在本群 @ 他",
-      note: "",
+      help: "开启后，这位成员可以在本群收到适合自己的提醒；是否实际发送还要看提醒队列、各项开关和个人时段设置。关闭不会影响其他群。",
       checked: member.subscribed,
       busy,
       action: "notify-toggle-group-sub",
@@ -1984,9 +2035,10 @@ function notifyGroupsHTML(data) {
     const disabled = group.disabled || [];
     const switches = (data.kinds || []).filter((kind) => kind.id !== "link_missing").map((kind) => {
       const key = `${kind.id}:${group.platform_id}:${group.group_id}`;
-      return notifySwitch({
-        id: key, label: kind.label, note: "", checked: !disabled.includes(kind.id),
-        busy: notifications.saving.has(key), action: "notify-toggle-group-kind",
+      return notifyOption({
+        id: key, label: kind.label, help: NOTIFY_KIND_HELP[kind.id] || kind.note || "",
+        checked: !disabled.includes(kind.id), busy: notifications.saving.has(key),
+        action: "notify-toggle-group-kind",
         dataset: `data-kind="${esc(kind.id)}" data-platform="${esc(group.platform_id)}" data-group="${esc(group.group_id)}"`,
       });
     }).join("");
@@ -2007,10 +2059,35 @@ function notifyGroupsHTML(data) {
 
 /* -------------------------------------------------------------- 按成员视图 */
 
+function notifyPersonPreviewGroup(person, data, editor) {
+  const groups = (data.groups || []).filter((group) => String(group.platform_id) === String(person.platform_id));
+  const find = (id) => groups.find((group) => String(group.group_id) === String(id));
+  const selected = editor.previewGroup && find(editor.previewGroup);
+  if (selected) return selected;
+  for (const pair of editor.notifyGroups || []) {
+    if (String(pair.platform_id) === String(person.platform_id) && find(pair.group_id)) return find(pair.group_id);
+  }
+  for (const team of person.teams || []) {
+    if (find(team.group_id)) return find(team.group_id);
+  }
+  return groups[0] || null;
+}
+
 function notifyPersonEditorHTML(person, data) {
   const editor = notifications.editing;
   if (!editor || editor.qq !== person.qq || editor.platform !== person.platform_id) return "";
   const groups = data.groups || [];
+  const previewGroups = groups.filter((group) => String(group.platform_id) === String(person.platform_id));
+  const previewGroup = notifyPersonPreviewGroup(person, data, editor);
+  const groupLabel = (group) => group.group_name ? `${group.group_name}（${group.group_id}）` : String(group.group_id);
+  const groupContext = previewGroups.length > 1
+    ? `<label class="notify-preview-group">查看群内开关状态
+        <select data-action="notify-preview-group" ${editor.saving ? "disabled" : ""}>
+          ${previewGroups.map((group) => `<option value="${esc(group.group_id)}" ${group === previewGroup ? "selected" : ""}>${esc(groupLabel(group))}</option>`).join("")}
+        </select>
+        <span>切换群仅用于查看，个人设置跨群共用</span>
+      </label>`
+    : `<p class="notify-preview-group">${previewGroup ? `当前查看：${esc(groupLabel(previewGroup))}` : "暂无已绑定群，显示个人设置"}</p>`;
   const subscribed = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
   const chips = groups.length
     ? groups.map((group) => {
@@ -2050,10 +2127,10 @@ function notifyPersonEditorHTML(person, data) {
         <p class="section-note">决定在哪些群 @ 他。一个都不选时，他在任何群都不会被 @。</p>
         <div class="notify-chip-list">${chips}</div>
         <div class="notify-fieldset-row">
-          ${notifySwitch({
+          ${notifyOption({
             id: "notify_card",
             label: "通知卡片",
-            note: "在登记群以外的通知群也附上小队卡片",
+            help: "开启后，在登记群以外的通知群提醒这位成员时，也会附上小队状态卡片。关闭只影响额外附卡，不影响提醒文字。",
             checked: editor.notifyCard,
             busy: editor.saving,
             action: "notify-toggle-card",
@@ -2068,10 +2145,10 @@ function notifyPersonEditorHTML(person, data) {
             placeholder="例如 18:00-24:00 或 12:00-13:00,19:00-24:00"
             value="${esc(editor.rawWindows)}" ${editor.saving ? "disabled" : ""} /></label>
         <div class="notify-fieldset-row">
-          ${notifySwitch({
+          ${notifyOption({
             id: "workday_dnd",
             label: "工作时间免打扰",
-            note: "法定工作日 08:00–18:00 不 @",
+            help: "开启后，法定工作日 08:00–18:00 不 @ 这位成员；状态卡片照常发送，凭证失效提示不受此限制。",
             checked: editor.workdayDnd,
             busy: editor.saving,
             action: "notify-toggle-dnd",
@@ -2080,17 +2157,26 @@ function notifyPersonEditorHTML(person, data) {
       </fieldset>
       <fieldset class="notify-fieldset">
         <legend>通知类型</legend>
-        <p class="section-note">凭证失效提示仅管理员可改；关闭后可能导致整月自动领取失败。</p>
-        <div class="notify-fieldset-row">${(data.kinds || []).filter((kind) => kind.user_level && kind.id !== "checkin").map((kind) => notifySwitch({
-          id: kind.id, label: kind.label + (kind.admin_only ? "（仅管理员可改）" : ""),
-          note: kind.note, checked: (editor.notifyKinds || {})[kind.id] !== false, busy: editor.saving,
-          action: "notify-toggle-person-kind", dataset: `data-kind="${esc(kind.id)}"`,
-        })).join("")}</div>
+        ${groupContext}
+        <div class="notify-kind-grid notify-person-kind-grid">${(data.kinds || []).filter((kind) => kind.user_level && kind.id !== "checkin").map((kind) => {
+          const blocked = (previewGroup?.disabled || []).includes(kind.id);
+          const personalOn = (editor.notifyKinds || {})[kind.id] !== false;
+          const warning = blocked
+            ? `该开关已被群设置关闭，在当前群不会发送。个人原设置为${personalOn ? "开启" : "关闭"}，群重新开启后仍按原设置生效。`
+            : "";
+          return notifyOption({
+            id: `person:${kind.id}`, label: kind.label,
+            help: `${NOTIFY_KIND_HELP[kind.id] || kind.note || ""} 个人设置适用于所有群，每个群是否发送还取决于该群的开关。`,
+            warning, checked: !blocked && personalOn, busy: editor.saving || blocked,
+            action: "notify-toggle-person-kind", dataset: `data-kind="${esc(kind.id)}"`,
+          });
+        }).join("")}</div>
       </fieldset>
       <fieldset class="notify-fieldset">
         <legend>消费签到</legend>
-        <div class="notify-fieldset-row">${notifySwitch({
-          id: "paid_checkin", label: "自动领取消费签到", note: "默认关闭，只在兜底时刻请求一次",
+        <div class="notify-fieldset-row">${notifyOption({
+          id: "paid_checkin", label: "自动领取消费签到",
+          help: "默认关闭。开启后，插件在兜底时刻尝试一次领取消费签到奖励；未设置兜底时在当天最后一个自动领取时刻尝试。关闭不影响手动代领。",
           checked: editor.paidCheckin, busy: editor.saving, action: "notify-toggle-paid",
         })}</div>
       </fieldset>
@@ -2187,6 +2273,7 @@ function notifyEditingFor(button) {
     rawWindows: Array.isArray(person.reminder_windows) ? person.reminder_windows.join(",") : "",
     workdayDnd: person.workday_dnd === true,
     notifyKinds: {...(person.notify_kinds || {})},
+    previewGroup: "",
     paidCheckin: person.paid_checkin === true,
     saving: false,
     error: "",
@@ -2381,6 +2468,10 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     // 问号只负责展开说明，不触发任何写入；展开状态交给 CSS 的 hover/focus 处理。
     return;
   }
+  if (action === "notify-help") {
+    toggleNotifyHelp(target);
+    return;
+  }
   if (action === "notify-toggle-global") {
     if (!onSwitch()) return;
     await toggleNotifyGlobal(target);
@@ -2455,6 +2546,11 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     const editor = notifications.editing;
     const kind = target.dataset.kind;
     if (!editor || editor.saving || !kind) return;
+    const person = (notifications.data?.people || []).find(
+      (row) => row.qq === editor.qq && row.platform_id === editor.platform,
+    );
+    const group = person && notifyPersonPreviewGroup(person, notifications.data, editor);
+    if ((group?.disabled || []).includes(kind)) return;
     const apply = () => { editor.notifyKinds[kind] = editor.notifyKinds[kind] === false; renderNotifications(); };
     if (kind === "invalid_credential" && editor.notifyKinds[kind] !== false) {
       openConfirm({title: "关闭成员凭证失效提示？", text: NOTIFY_SWITCH_META.invalid_credential.off,
@@ -2480,6 +2576,30 @@ $("notify-content")?.addEventListener("input", (event) => {
     notifications.editing.rawWindows = event.target.value;
   }
 });
+
+$("notify-content")?.addEventListener("change", (event) => {
+  if (!event.target.matches('[data-action="notify-preview-group"]')) return;
+  const editor = notifications.editing;
+  if (!editor || editor.saving) return;
+  editor.previewGroup = event.target.value;
+  renderNotifications();
+  $("notify-content")?.querySelector('[data-action="notify-preview-group"]')?.focus();
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest?.(".notify-help")) closeNotifyHelp();
+});
+$("panel-notifications")?.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const button = document.querySelector('.notify-help-button[aria-expanded="true"]');
+  if (!button) return;
+  closeNotifyHelp();
+  button.focus();
+});
+document.addEventListener("scroll", (event) => {
+  if (!event.target.closest?.(".notify-help-popover")) closeNotifyHelp();
+}, true);
+window.addEventListener?.("resize", () => closeNotifyHelp());
 
 $("notify-content")?.addEventListener("submit", async (event) => {
   const form = event.target.closest(".notify-person-form");

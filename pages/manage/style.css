@@ -2306,10 +2306,6 @@ h1 {
   align-items: flex-start;
 }
 
-.notify-switch .switch-note {
-  max-width: 62ch;
-}
-
 /* ---------------------------------------------------------------- 按群视图 */
 
 .notify-group-card {
@@ -2325,6 +2321,107 @@ h1 {
 
 .notify-kind-grid .switch-label {
   overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.notify-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.notify-option .notify-switch {
+  min-width: 0;
+  align-items: center;
+  text-align: left;
+}
+
+.notify-option .switch-track {
+  flex: 0 0 34px;
+}
+
+.notify-option .notify-switch:disabled {
+  opacity: 0.55;
+}
+
+.notify-option .notify-switch:disabled .switch-track {
+  cursor: not-allowed;
+}
+
+.notify-help {
+  display: inline-flex;
+  flex: none;
+}
+
+.notify-help-button {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.notify-help-button:hover,
+.notify-help-button:focus-visible,
+.notify-help-button[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.notify-help-popover {
+  position: fixed;
+  z-index: 100;
+  display: block;
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.25);
+}
+
+.notify-help-popover[hidden] {
+  display: none;
+}
+
+.notify-help-warning {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.notify-preview-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.notify-preview-group select {
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
 }
 
 .notify-risk {
