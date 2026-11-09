@@ -411,3 +411,115 @@ def test_issue30_delta_inference_accepts_two_as_pending_and_rejects_out_of_bound
             cap["source"],
             cap["source_label"],
         ) == expected
+
+
+def test_issue48_status_card_skip_reason_tags_and_priority():
+    """#48 验收 1：四种未 @ 原因、多原因优先级、已签与被 @ 成员不显示标签，并按各自群独立判断。"""
+    # 2026-11-09 是周一（法定工作日），10:00 处于 08:00-18:00 工作时间内
+    workday_morning = datetime(2026, 11, 9, 10, 0, tzinfo=timeutil.TZ)
+    roster = team(
+        platform_id="aiocqhttp",
+        group_id="10001",
+        server_team_id="srv-48",
+        synced_at="2026-11-09T09:50:00+08:00",
+        members=["1001", "1002", "1003", "1004", "1005"],
+        opted_out=["1006"],
+        activity_order=["m1", "m2", "m3", "m4", "m5", "m6"],
+        activity_members={
+            "m1": {"member_id": "m1", "uid": "1001", "name": "已签队员", "leader": True, "points": 20, "reminder_qq": "1001", "mapping_source": "auto"},
+            "m2": {"member_id": "m2", "uid": "1002", "name": "被艾特队员", "leader": False, "points": 18, "reminder_qq": "1002", "mapping_source": "auto"},
+            "m3": {"member_id": "m3", "uid": "1003", "name": "免打扰队员", "leader": False, "points": 15, "reminder_qq": "1003", "mapping_source": "auto"},
+            "m4": {"member_id": "m4", "uid": "1004", "name": "时段外队员", "leader": False, "points": 12, "reminder_qq": "1004", "mapping_source": "auto"},
+            "m5": {"member_id": "m5", "uid": "1005", "name": "副群队员", "leader": False, "points": 10, "reminder_qq": "1005", "mapping_source": "auto"},
+            "m6": {"member_id": "m6", "uid": "1006", "name": "退队队员", "leader": False, "points": 8, "reminder_qq": "1006", "mapping_source": "auto"},
+        },
+        gift_states={
+            "m1": {"checkin": "done", "checked_at": "2026-11-09T09:50:00+08:00"},
+            "m2": {"checkin": "pending", "checked_at": "2026-11-09T09:50:00+08:00"},
+            "m3": {"checkin": "pending", "checked_at": "2026-11-09T09:50:00+08:00"},
+            "m4": {"checkin": "pending", "checked_at": "2026-11-09T09:50:00+08:00"},
+            "m5": {"checkin": "pending", "checked_at": "2026-11-09T09:50:00+08:00"},
+            "m6": {"checkin": "pending", "checked_at": "2026-11-09T09:50:00+08:00"},
+        },
+    )
+    prefs = {
+        "1001": {"workday_dnd": True, "reminder_windows": ["18:00-24:00"]},
+        "1002": {},
+        "1003": {"workday_dnd": True},
+        # 1004 同时开启了免打扰 + 不在时段，按优先级显示「不在提醒时段」
+        "1004": {"workday_dnd": True, "reminder_windows": ["18:00-24:00"]},
+        # 1005 只订阅副群 20002，且在登记群同时不满足时段与免打扰，在登记群按优先级显示「不在本群提醒」
+        "1005": {
+            "notify_groups": [{"platform_id": "aiocqhttp", "group_id": "20002"}],
+            "workday_dnd": True,
+            "reminder_windows": ["18:00-24:00"],
+        },
+        # 1006 同时退出提醒队列、不订阅本群、不在时段、免打扰，按最高优先级显示「已退出提醒」
+        "1006": {
+            "notify_groups": [],
+            "workday_dnd": True,
+            "reminder_windows": ["18:00-24:00"],
+        },
+    }
+    rows = reminder.member_rows(roster, {}, today="2026-11-09")
+    tmpl_a, data_a = status_card(
+        team=roster,
+        now=workday_morning,
+        rows=rows,
+        group_id="10001",
+        user_prefs=prefs,
+    )
+    reasons_a = {m["member_id"]: m["skip_reason"] for m in data_a["members"]}
+    assert reasons_a == {
+        "m1": "",
+        "m2": "",
+        "m3": "工作时间免打扰",
+        "m4": "不在提醒时段",
+        "m5": "不在本群提醒",
+        "m6": "已退出提醒",
+    }
+    html_a = render(tmpl_a, data_a)
+    for label in ("工作时间免打扰", "不在提醒时段", "不在本群提醒", "已退出提醒"):
+        assert f'<span class="skip-reason">{label}</span>' in html_a
+
+    # 在副群 20002 中，若 1005 当前处于可提醒时段且无免打扰，他在副群被 @（无标签），而只订阅登记群的 1002 在副群显示「不在本群提醒」
+    prefs["1005"] = {"notify_groups": [{"platform_id": "aiocqhttp", "group_id": "20002"}]}
+    _, data_b = status_card(
+        team=roster,
+        now=workday_morning,
+        rows=rows,
+        group_id="20002",
+        user_prefs=prefs,
+    )
+    reasons_b = {m["member_id"]: m["skip_reason"] for m in data_b["members"]}
+    assert reasons_b["m5"] == ""
+    assert reasons_b["m2"] == "不在本群提醒"
+
+
+def test_issue48_status_card_supercore_gold_border():
+    """#48 验收 2：已确认超核成员的群卡片头像带金边，非超核与未知身份不带。"""
+    roster = server_team()
+    rows = reminder.member_rows(roster, {}, today="2026-11-08")
+    prefs = {
+        "1002": {"supercore_status": "supercore"},
+        "wx-sample": {"supercore_status": "non_supercore"},
+        "1003": {"supercore_status": "unknown"},
+    }
+    for theme in ("light", "dark"):
+        tmpl, data = status_card(
+            team=roster,
+            rows=rows,
+            user_prefs=prefs,
+            settings={**WINDOW, "card_theme": theme},
+        )
+        by_id = {m["member_id"]: m["supercore_status"] for m in data["members"]}
+        assert by_id == {
+            "captain": "supercore",
+            "guest": "non_supercore",
+            "opted": "unknown",
+        }
+        html = render(tmpl, data)
+        assert 'class="identity-avatar is-supercore"' in html
+        assert 'class="avatar group-avatar is-supercore"' in html
+        assert 'class="avatar activity-avatar is-supercore"' in html
+        assert html.count('class="identity-avatar is-supercore"') == 1

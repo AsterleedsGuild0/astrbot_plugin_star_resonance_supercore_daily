@@ -402,3 +402,59 @@ def test_notify_rewards_on_still_sends_reward_notices(tmp_path, monkeypatch):
         assert "请前往活动页领取" in text
 
     asyncio.run(scenario())
+
+
+def test_issue48_reminder_card_and_mentions_share_skip_reason_across_groups(
+    tmp_path, monkeypatch
+):
+    """#48：登记群与副群渲染卡片时，未 @ 原因标签与实际 @ 名单严格对应。"""
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    set_bot_members(
+        module,
+        plugin,
+        {
+            GROUP_A: members(OWNER, CAPTAIN),
+            GROUP_B: members(OWNER, CAPTAIN),
+        },
+    )
+    captured_cards: list[dict] = []
+    orig_compose = module.reminder.compose_status_card
+
+    def spy_compose(**kwargs):
+        tmpl, data = orig_compose(**kwargs)
+        captured_cards.append({"group_id": kwargs.get("group_id"), "data": data})
+        return tmpl, data
+
+    monkeypatch.setattr(module.reminder, "compose_status_card", spy_compose)
+
+    async def scenario():
+        team = await create(plugin)
+        await plugin.activity.refresh_baseline(team["team_id"])
+        # OWNER 只订阅副群 GROUP_B 并开启副群卡片；CAPTAIN 留在登记群但开启工作日免打扰
+        subscribe(plugin, OWNER, GROUP_B, card=True)
+        plugin.store.set_workday_dnd("aiocqhttp", CAPTAIN, True)
+        plugin.store.record_supercore_identity("aiocqhttp", OWNER, "supercore")
+        context.sent.clear()
+        await plugin._run_reminders()
+
+        group_a_msgs = sent_to(context, GROUP_A)
+        group_b_msgs = sent_to(context, GROUP_B)
+        assert len(group_a_msgs) == 1 and len(group_b_msgs) == 1
+        # 登记群：OWNER 因不在本群提醒不 @，CAPTAIN 因工作时间免打扰（周一 10:00）不 @
+        assert mentions(module, group_a_msgs[0]) == []
+        # 副群：OWNER 在副群被 @
+        assert set(mentions(module, group_b_msgs[0])) == {OWNER}
+
+        card_a = next(c["data"] for c in captured_cards if c["group_id"] == GROUP_A)
+        card_b = next(c["data"] for c in captured_cards if c["group_id"] == GROUP_B)
+        by_qq_a = {m["qq"]: m for m in card_a["members"] if m.get("qq")}
+        by_qq_b = {m["qq"]: m for m in card_b["members"] if m.get("qq")}
+        assert by_qq_a[OWNER]["skip_reason"] == "不在本群提醒"
+        assert by_qq_a[CAPTAIN]["skip_reason"] == "工作时间免打扰"
+        assert by_qq_a[OWNER]["supercore_status"] == "supercore"
+        assert by_qq_a[CAPTAIN]["supercore_status"] == "unknown"
+        assert by_qq_b[OWNER]["skip_reason"] == ""
+        assert by_qq_b[CAPTAIN]["skip_reason"] == "不在本群提醒"
+
+    asyncio.run(scenario())

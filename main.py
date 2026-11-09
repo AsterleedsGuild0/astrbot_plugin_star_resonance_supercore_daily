@@ -2814,7 +2814,9 @@ class SupercoreCheckin(Star):
         if not rows:
             return self._login_prompt(umo)
         routing = await self._resolve_credential_routing(rows)
-        claims = self.store.owner_claims_today()
+        now_dt = timeutil.now()
+        today = timeutil.today(now_dt)
+        claims = self.store.owner_claims_today(today)
         sections = []
         for row in rows:
             owner = str(row["owner_qq"])
@@ -2841,26 +2843,60 @@ class SupercoreCheckin(Star):
                     owner, preferred_platform=route.get("platform_id")
                 )
                 sc_today = (
-                    self.store.supercore_rewards_today().get(owner) or {}
+                    self.store.supercore_rewards_today(today).get(owner) or {}
                 )
                 for task_id, sc_entry in sc_today.items():
                     if task_id not in task_results and isinstance(sc_entry, dict) and sc_entry.get("status"):
                         task_results[task_id] = str(sc_entry["status"])
                 lines.append(self._format_supercore_reward_settings(sc_plat, owner))
+            today_lines: list[str] = []
             for task in PANEL_TASKS:
+                if task["id"] in {"team_gift", "team_point_tiers"}:
+                    continue
                 if is_no_team:
                     if task["id"] not in task_results:
                         continue
                 elif task["id"] not in {
-                    "daily_checkin", "paid_checkin", "team_gift", "team_point_tiers"
+                    "daily_checkin", "paid_checkin"
                 } and task["id"] not in task_results:
                     continue
                 status = task_results.get(task["id"])
                 message = panel_task_message(task["id"], status) if status else "今日未尝试"
-                lines.append(f"{task['label']}：{message}")
-            for tier, status in entry.get("rewards", {}).items():
-                if tier.isdigit():
-                    lines.append(f"{tier} 分档奖励：{panel_task_message('team_point_tiers', status)}")
+                today_lines.append(f"{task['label']}：{message}")
+            if today_lines:
+                lines.append("【今日】")
+                lines.extend(today_lines)
+            rewards_map = entry.get("rewards") if isinstance(entry.get("rewards"), dict) else {}
+            if not is_no_team or rewards_map:
+                lines.append("【本月】")
+                gift_status = rewards_map.get("gift")
+                if gift_status in {"claimed", "already"}:
+                    gift_date = (
+                        entry.get("gift_claimed_date")
+                        or str(entry.get("at") or "")[5:10]
+                        or today[5:10]
+                    )
+                    gift_text = f"已领取（{gift_date}）" if gift_date else "已领取"
+                elif gift_status == "unopened" or now_dt.day < 8:
+                    gift_text = "未开放（每月 8 日起）"
+                else:
+                    gift_text = "待领取"
+                lines.append(f"成行礼：{gift_text}")
+                tier_tokens = []
+                for tier in rewards.TIER_VALUES:
+                    tier_key = str(tier)
+                    if tier_key not in rewards_map:
+                        continue
+                    tier_status = rewards_map[tier_key]
+                    if tier_status in {None, "unreached", "locked"}:
+                        continue
+                    mark = "✅" if tier_status in {"claimed", "already"} else "⚠️"
+                    tier_tokens.append(f"{tier}{mark}")
+                lines.append(
+                    f"档位：{' '.join(tier_tokens)}"
+                    if tier_tokens
+                    else "档位：未达成"
+                )
             fallback_note = self._fallback_claim_note(owner)
             if fallback_note:
                 lines.append(fallback_note)
@@ -2918,6 +2954,7 @@ class SupercoreCheckin(Star):
             for row in rows
             if (note := self._fallback_claim_note(str(row.get("uid") or "")))
         ]
+        plat = str(team["platform_id"])
         html = reminder.compose_status_card(
             team=team,
             now=now_dt,
@@ -2927,6 +2964,8 @@ class SupercoreCheckin(Star):
             notes=fallback_notes,
             baseline_early=baseline_early,
             member_labels=self._member_labels(members),
+            group_id=str(team["group_id"]),
+            user_prefs=lambda key, p=plat: self.store.user_settings(p, key),
         )
         card = await self._render_card(html)
         if card:
@@ -4113,13 +4152,8 @@ class SupercoreCheckin(Star):
 
     @staticmethod
     def _reminder_queue(team: dict[str, Any]) -> set[str]:
-        """已对应且未主动退出提醒队列的 QQ。
-
-        比 `team["members"]` 宽：后者只包含登记群内的成员，对应到其他已绑定群的
-        队员不在其中，但他们的领奖提示与凭证失效提示仍要投递到自己的订阅群。
-        """
-        opted_out = {str(qq) for qq in team.get("opted_out") or []}
-        return {qq for qq in notify.team_people(team) if qq not in opted_out}
+        """已对应且未主动退出提醒队列的 QQ。"""
+        return reminder.reminder_queue(team)
 
     @staticmethod
     def _pending_qqs(rows: list[dict[str, Any]]) -> list[str]:
@@ -4141,20 +4175,24 @@ class SupercoreCheckin(Star):
     ) -> Callable[[str], bool]:
         """某群里可以 @ 的 QQ：在提醒队列、当前可 @、且订阅了这个群。
 
+        与状态卡片的未 @ 原因标签共用 `reminder.mention_skip_reason`，
         凭证失效提示不受个人提醒时段限制（#34），调用方传 `respect_windows=False`。
         """
         platform_id = str(team["platform_id"])
 
         def allow(qq: str) -> bool:
             target = str(qq or "")
-            if not target or target not in queue:
+            if not target:
                 return False
-            if respect_windows and not self._can_mention(
-                platform_id, target, now_dt
-            ):
-                return False
-            stored = self.store.notify_groups(platform_id, target)
-            return notify.subscribes_to(team, target, stored, platform_id, group_id)
+            return not reminder.mention_skip_reason(
+                team,
+                target,
+                now_dt=now_dt,
+                group_id=group_id,
+                queue=queue,
+                user_prefs=self.store.user_settings(platform_id, target),
+                respect_windows=respect_windows,
+            )
 
         return allow
 
@@ -4544,6 +4582,9 @@ class SupercoreCheckin(Star):
                     notes=[],
                     baseline_early=baseline_early,
                     member_labels=self._member_labels(members),
+                    group_id=str(team["group_id"]),
+                    queue=queue,
+                    user_prefs=lambda key, p=platform_id: self.store.user_settings(p, key),
                 )
             )
             self._append_text(chain, "\n")
@@ -4731,6 +4772,9 @@ class SupercoreCheckin(Star):
                         notes=[],
                         baseline_early=baseline_early,
                         member_labels=sub_labels,
+                        group_id=group_id,
+                        queue=queue,
+                        user_prefs=lambda key, p=platform_id: self.store.user_settings(p, key),
                     )
                 )
                 self._append_text(chain, "\n")

@@ -1760,8 +1760,8 @@ class ActivityService:
                         finally:
                             if task in CONDITIONAL_PANEL_TASKS:
                                 result["rewards"].update({
-                                    "gift" if kind == "gift" else str(tier): details[flow]
-                                    for kind, tier, flow in targets if flow in details
+                                    "gift" if kind == "gift" else str(tier): details.get(flow, "failed")
+                                    for kind, tier, flow in targets
                                 })
                 except (CredentialError, ActivityError) as error:
                     status = failure(error)

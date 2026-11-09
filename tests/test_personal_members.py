@@ -79,16 +79,28 @@ def test_personal_status_text_and_stranger_login(tmp_path, monkeypatch, owner):
     plugin.store.finish_owner_claim(owner, "09:50", "already", tasks=[
         {"task": "daily_checkin", "status": "already"},
         {"task": "paid_checkin", "status": "ineligible"},
-        {"task": "team_gift", "status": "ineligible"},
+        {"task": "team_gift", "status": "already"},
         {"task": "team_point_tiers", "status": "claimed"},
-    ], rewards={"10": "claimed"})
+    ], rewards={"gift": "already", "10": "claimed", "50": "ineligible"})
     plugin.store.update_user_settings("aiocqhttp", MEMBER_IN_GROUP,
                                       failure_notify=True, reminder_windows=["18:00-24:00"])
     result = consume(plugin.cmd_status(group_event(sender=MEMBER_IN_GROUP)))[0].payload
     assert result[0] == "plain"
     text = result[1]
-    for expected in ("按个人领取", "消费签到", "不满足条件", "10 分档", "失败提醒：开启", "18:00-24:00"):
+    for expected in (
+        "按个人领取",
+        "【今日】",
+        "消费签到",
+        "【本月】",
+        "成行礼：已领取（11-07）",
+        "档位：10✅ 50⚠️",
+        "失败提醒：开启",
+        "18:00-24:00",
+    ):
         assert expected in text
+    assert "小队成行礼：" not in text
+    assert "小队积分档位奖励：" not in text
+    assert "100" not in text.split("档位：")[1].splitlines()[0]
     stranger = consume(plugin.cmd_status(group_event(sender=STRANGER_QQ)))[0].payload
     assert stranger[0] == "plain" and "登录" in stranger[1]
     assert plugin.client.calls == []

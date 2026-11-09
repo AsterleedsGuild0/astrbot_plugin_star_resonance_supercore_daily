@@ -1991,6 +1991,25 @@ class Store:
                 slots[str(slot)]["rewards"] = dict(rewards)
             self._save_state()
 
+    def _gift_claimed_date(self, owner: str, up_to_day: str) -> str:
+        first_already = ""
+        for d, owners in sorted(self.state["claims"].items()):
+            if d > up_to_day or not isinstance(owners, dict):
+                continue
+            slots = owners.get(str(owner))
+            if not isinstance(slots, dict):
+                continue
+            for entry in sorted(
+                (e for e in slots.values() if isinstance(e, dict)),
+                key=lambda e: str(e.get("at") or ""),
+            ):
+                gift_st = (entry.get("rewards") or {}).get("gift")
+                if gift_st == "claimed":
+                    return d[5:10]
+                if gift_st == "already" and not first_already:
+                    first_already = d[5:10]
+        return first_already or up_to_day[5:10]
+
     def owner_claims_today(self, day: str | None = None) -> dict[str, dict]:
         """当天各所有者的最后一次领取状态，供管理页与凭证列表展示。"""
         with self._locked():
@@ -2006,6 +2025,18 @@ class Store:
                 latest = copy.deepcopy(entries[-1])
                 tasks: dict[str, dict] = {}
                 rewards: dict[str, str] = {}
+                for d, owners in sorted(self.state["claims"].items()):
+                    if d >= day or not isinstance(owners, dict):
+                        continue
+                    prev_slots = owners.get(str(owner))
+                    if not isinstance(prev_slots, dict):
+                        continue
+                    for prev_entry in prev_slots.values():
+                        if not isinstance(prev_entry, dict):
+                            continue
+                        for key, status in (prev_entry.get("rewards") or {}).items():
+                            if status in {"claimed", "already"}:
+                                rewards[key] = "already"
                 for entry in entries:
                     for row in entry.get("tasks", []):
                         tasks[row["task"]] = dict(row)
@@ -2018,6 +2049,10 @@ class Store:
                     latest["tasks"] = list(tasks.values())
                 if rewards:
                     latest["rewards"] = rewards
+                    if rewards.get("gift") in {"claimed", "already"}:
+                        latest["gift_claimed_date"] = self._gift_claimed_date(
+                            str(owner), day
+                        )
                 result[owner] = latest
             return result
 

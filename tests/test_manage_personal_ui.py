@@ -40,10 +40,11 @@ state.overview = {
     owner_qq: "1234567890123456789012345678", notify_qq: "20001", label: '<玩家&"一>', avatar: '',
     team_name: '<游戏队>', team_id: 'server-team', last_used_at: '2026-11-07T08:00:00+08:00',
     failure_notify: false, has_usable_credential: true,
-    today_claim: {status: 'already', at: '2026-11-07T08:00:00+08:00', tasks: [{task: 'daily_checkin', status: 'already'}, {task: 'paid_checkin', status: 'ineligible'}], rewards: {gift: 'ineligible', '100': 'claimed'}},
-  }, {owner_qq: '30001', notify_qq: '20002', label: '失效成员', has_usable_credential: false, today_claim: null}]}],
+    today_claim: {status: 'already', at: '2026-11-08T08:00:00+08:00', gift_claimed_date: '11-08', tasks: [{task: 'daily_checkin', status: 'already'}, {task: 'paid_checkin', status: 'ineligible'}, {task: 'team_gift', status: 'already'}, {task: 'team_point_tiers', status: 'claimed'}], rewards: {gift: 'already', '10': 'claimed', '50': 'ineligible', '100': 'claimed'}},
+  }, {owner_qq: '30001', notify_qq: '20002', label: '失效成员', team_id: 'server-team', has_usable_credential: false, today_claim: null}]}],
+  now: '2026-11-07T08:00:00+08:00',
   teams: [], activity: {active: true, days_left: 20}, settings: {}, schedule: {},
-  claim_tasks: [{id: 'daily_checkin', label: '每日签到', default: true}, {id: 'paid_checkin', label: '消费签到', default: false}],
+  claim_tasks: [{id: 'daily_checkin', label: '每日签到', default: true}, {id: 'paid_checkin', label: '消费签到', default: false}, {id: 'team_gift', label: '小队成行礼', default: false}, {id: 'team_point_tiers', label: '小队积分档位奖励', default: false}],
 };
 this.owner = state.overview.bindings[0].personal_members[0].owner_qq;
 syncCollapse();
@@ -57,7 +58,15 @@ assert(!html.includes('<玩家'));
 assert(html.includes('&lt;玩家&amp;&quot;一&gt;'));
 assert(html.includes('&lt;游戏队&gt;'));
 assert(html.includes('消费签到：不符合条件'));
-assert(html.includes('100 分档位：已领取'));
+assert(html.includes('本月奖励'));
+assert(html.includes('已领取（11-08）'));
+assert(html.includes('未开放（每月 8 日起）'));
+assert(!html.includes('小队成行礼：'));
+assert(!html.includes('小队积分档位奖励：'));
+assert(html.includes('class="personal-tier is-claimed" title="10 分档：已领取"'));
+assert(html.includes('class="personal-tier is-unclaimed" title="50 分档：已达成未领取"'));
+assert(html.includes('class="personal-tier is-claimed" title="100 分档：已领取"'));
+assert(html.includes('class="personal-tier is-unreached" title="200 分档：未达成"'));
 assert(html.includes('最近成功使用') && html.includes('2026-11-07 08:00'));
 assert(html.includes('失败提醒') && html.includes('已关闭'));
 assert(html.includes('data-goto="notifications"'));

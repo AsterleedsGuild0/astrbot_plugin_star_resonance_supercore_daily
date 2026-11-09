@@ -864,6 +864,60 @@ function memberRow(member, team) {
   </li>`;
 }
 
+const MONTHLY_TASK_IDS = new Set(["team_gift", "team_point_tiers"]);
+
+function personalMonthDay(entry, member) {
+  const explicit = entry?.gift_claimed_date || member?.gift_claimed_date;
+  if (explicit) return String(explicit);
+  for (const raw of [entry?.at, state.overview?.now]) {
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (Number.isFinite(d.getTime())) return zonedParts(d).date.slice(5);
+  }
+  return "";
+}
+
+function personalCurrentDayOfMonth(entry) {
+  for (const raw of [state.overview?.now, entry?.at]) {
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (Number.isFinite(d.getTime())) return Number(zonedParts(d).date.slice(8, 10));
+  }
+  return 8;
+}
+
+function personalMonthlySection(member, entry, isNoTeam) {
+  const rewards = entry?.rewards && typeof entry.rewards === "object" ? entry.rewards : {};
+  if (isNoTeam && !Object.keys(rewards).length) return "";
+  const giftStatus = rewards.gift;
+  let giftText = "待领取";
+  let giftTone = "pending";
+  if (giftStatus === "claimed" || giftStatus === "already") {
+    const mmdd = personalMonthDay(entry, member);
+    giftText = mmdd ? `已领取（${mmdd}）` : "已领取";
+    giftTone = "claimed";
+  } else if (giftStatus === "unopened" || personalCurrentDayOfMonth(entry) < 8) {
+    giftText = "未开放（每月 8 日起）";
+    giftTone = "unopened";
+  }
+  const tierBlocks = TIERS.map((tier) => {
+    const key = String(tier);
+    const st = rewards[key];
+    const isClaimed = st === "claimed" || st === "already";
+    const isReached = isClaimed || (st !== undefined && st !== null && st !== "unreached" && st !== "locked");
+    const tierState = isClaimed ? "claimed" : isReached ? "unclaimed" : "unreached";
+    const tierLabel = isClaimed ? "已领取" : isReached ? "已达成未领取" : "未达成";
+    return `<span class="personal-tier is-${tierState}" title="${esc(`${tier} 分档：${tierLabel}`)}" aria-label="${esc(`${tier} 分档：${tierLabel}`)}"><span class="num">${tier}</span></span>`;
+  }).join("");
+  return `<div class="personal-group personal-monthly" aria-label="本月奖励">
+    <h4 class="personal-group-title">本月奖励</h4>
+    <dl class="personal-facts personal-monthly-facts">
+      <div><dt>成行礼</dt><dd><span class="personal-gift-badge is-${giftTone}">${esc(giftText)}</span></dd></div>
+      <div><dt>积分档位</dt><dd><div class="personal-tier-blocks" role="group" aria-label="积分档位">${tierBlocks}</div></dd></div>
+    </dl>
+  </div>`;
+}
+
 function personalMemberRow(member) {
   const name = member.label || "群成员";
   const target = personalClaimTarget(member);
@@ -871,10 +925,12 @@ function personalMemberRow(member) {
   const sc = supercoreAvatarMeta(member);
   const frontCls = ["identity-front", sc.cls].filter(Boolean).join(" ");
   const taskLabels = new Map(claimTasks().map((task) => [task.id, task.label]));
-  const details = (entry?.tasks || []).map((row) =>
-    `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`);
-  for (const [reward, status] of Object.entries(entry?.rewards || {})) {
-    details.push(`<li>${esc(reward === "gift" ? "成行礼" : `${reward} 分档位`)}：${esc(claimStatusText({ today_claim: { status } }))}</li>`);
+  const details = (entry?.tasks || [])
+    .filter((row) => !MONTHLY_TASK_IDS.has(row.task))
+    .map((row) =>
+      `<li>${esc(taskLabels.get(row.task) || row.task)}：${esc(claimStatusText({ today_claim: row }))}</li>`);
+  if (!details.length) {
+    details.push(`<li>每日签到：<span class="${claimStatusClass(member)}">${esc(claimStatusText(member))}</span></li>`);
   }
   const isNoTeam = member.claim_mode === "no_team" || member.team_id == null || member.team_id === "";
   const teamDesc = isNoTeam
@@ -883,10 +939,15 @@ function personalMemberRow(member) {
   return `<li class="member activity-member personal-member">
     <div class="activity-identity"><span class="identity-avatars${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${avatar(member.avatar || qqAvatar(member.notify_qq), name, frontCls, sc.title)}</span>
       <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">${esc(teamDesc)}</span></span></div>
-    <dl class="personal-facts"><div><dt>今日领取</dt><dd class="${claimStatusClass(member)}">${esc(claimStatusText(member))}${entry?.at ? `<span class="activity-nickname">${esc(credentialTime(entry.at))}（北京时间）</span>` : ""}</dd></div>
+    <dl class="personal-facts">
       <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
-      <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div></dl>
-    ${details.length ? `<ul class="personal-results" aria-label="今日领取明细">${details.join("")}</ul>` : ""}
+      <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div>
+    </dl>
+    <div class="personal-group personal-daily" aria-label="今日">
+      <h4 class="personal-group-title">今日${entry?.at ? `<span class="personal-group-time">${esc(credentialTime(entry.at))}（北京时间）</span>` : ""}</h4>
+      <ul class="personal-results" aria-label="今日领取明细">${details.join("")}</ul>
+    </div>
+    ${personalMonthlySection(member, entry, isNoTeam)}
     ${fallbackClaimDetails(member.owner_qq)}
     <div class="member-facts">${member.has_usable_credential
       ? claimTaskPicker(target.member, target.team)

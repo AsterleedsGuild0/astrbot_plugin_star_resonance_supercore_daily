@@ -4425,11 +4425,24 @@ h1 {
 .personal-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
 .personal-member .activity-identity { grid-template-columns: auto minmax(0, 1fr); }
 .personal-member .activity-identity > .member-name { grid-column: 2; grid-row: 1; }
-.personal-facts { margin: 16px 0 0; font-size: 12px; line-height: 1.6; }
-.personal-facts > div { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 8px; margin-top: 6px; }
+.personal-group { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-neutral); }
+.personal-group-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: 0.04em; }
+.personal-group-time { font-size: 11px; font-weight: 400; color: var(--ink-3); letter-spacing: normal; }
+.personal-facts { margin: 12px 0 0; font-size: 12px; line-height: 1.6; }
+.personal-monthly-facts { margin-top: 0; }
+.personal-facts > div { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 8px; margin-top: 6px; align-items: center; }
 .personal-facts dt { color: var(--ink-2); }
 .personal-facts dd { margin: 0; overflow-wrap: anywhere; }
-.personal-results { margin: 12px 0; padding-left: 18px; font-size: 12px; line-height: 1.8; color: var(--ink-2); overflow-wrap: anywhere; }
+.personal-results { margin: 6px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.8; color: var(--ink-2); overflow-wrap: anywhere; }
+.personal-gift-badge { display: inline-flex; align-items: center; font-size: 12px; font-weight: 500; }
+.personal-gift-badge.is-claimed { color: var(--signed); }
+.personal-gift-badge.is-pending { color: var(--warn); }
+.personal-gift-badge.is-unopened { color: var(--ink-3); }
+.personal-tier-blocks { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.personal-tier { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 22px; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 700; line-height: 1; border: 1.5px solid var(--line); background: var(--surface-2); color: var(--ink-3); }
+.personal-tier.is-claimed { background: var(--signed); border-color: var(--signed); color: #ffffff; }
+.personal-tier.is-unclaimed { background: transparent; border-color: var(--warn); color: var(--warn); }
+.personal-tier.is-unreached { background: var(--surface-2); border-color: var(--line); color: var(--ink-3); }
 .personal-member .member-facts { margin-top: auto; padding-top: 16px; }
 @media (max-width: 600px) {
   .personal-section { padding: 20px 16px; }

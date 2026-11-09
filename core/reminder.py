@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
-from . import cards, rewards, timeutil
+from . import cards, notify, rewards, timeutil
 
 REMINDER_MARKER = "【超核签到】"
 
@@ -195,6 +196,86 @@ def pending_members(rows: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+def reminder_queue(team: dict[str, Any]) -> set[str]:
+    """已对应且未主动退出提醒队列的 QQ。"""
+    opted_out = {str(qq) for qq in team.get("opted_out") or []}
+    return {qq for qq in notify.team_people(team) if qq not in opted_out}
+
+
+def mention_skip_reason(
+    team: dict[str, Any],
+    qq: str | None,
+    *,
+    now_dt: datetime,
+    group_id: str | None = None,
+    queue: set[str] | None = None,
+    user_prefs: dict[str, Any] | None = None,
+    respect_windows: bool = True,
+    holidays_dir: Path | None = None,
+) -> str:
+    """判断某成员在指定群、指定时刻不被 @ 的原因标签；会被 @（或无对应 QQ）时返回空字符串。
+
+    优先级（从高到低）：已退出提醒 > 不在本群提醒 > 不在提醒时段 > 工作时间免打扰。
+    与实际 @ 过滤共用同一套函数，保证卡片标签与实际 @ 行为一致。
+    """
+    target = str(qq or "").strip()
+    if not target:
+        return ""
+    active_queue = reminder_queue(team) if queue is None else queue
+    if target not in active_queue:
+        return "已退出提醒"
+    platform_id = str(team.get("platform_id") or "")
+    target_group = str(
+        group_id if group_id is not None else (team.get("group_id") or "")
+    )
+    stored_groups = (
+        user_prefs.get("notify_groups")
+        if isinstance(user_prefs, dict)
+        else None
+    )
+    if not platform_id and not target_group:
+        cleaned = notify.clean_groups(stored_groups)
+        subscribed = (
+            target in (team.get("members") or [])
+            if cleaned is None
+            else bool(cleaned)
+        )
+    else:
+        subscribed = notify.subscribes_to(
+            team, target, stored_groups, platform_id, target_group
+        )
+    if not subscribed:
+        return "不在本群提醒"
+    if respect_windows:
+        return timeutil.mention_block_reason(
+            now_dt, user_prefs, holidays_dir=holidays_dir
+        )
+    return ""
+
+
+def _lookup_member_prefs(
+    user_prefs: dict[str, dict[str, Any]] | Callable[[str], dict[str, Any]] | None,
+    key: str | None,
+    row: dict[str, Any],
+) -> dict[str, Any] | None:
+    target = str(key or "").strip()
+    prefs: dict[str, Any] | None = None
+    if target:
+        if callable(user_prefs):
+            prefs = user_prefs(target)
+        elif isinstance(user_prefs, dict):
+            prefs = user_prefs.get(target)
+    merged = dict(prefs) if isinstance(prefs, dict) else {}
+    for field in (
+        "reminder_windows",
+        "workday_dnd",
+        "notify_groups",
+        "supercore_status",
+    ):
+        if field in row:
+            merged[field] = row[field]
+    return merged if merged else None
+
 
 
 def tier_tiles(points: int) -> list[dict[str, Any]]:
@@ -309,6 +390,10 @@ def compose_status_card(
     settings: dict[str, Any],
     notes: list[str],
     baseline_early: bool = False,
+    group_id: str | None = None,
+    queue: set[str] | None = None,
+    user_prefs: dict[str, dict[str, Any]] | Callable[[str], dict[str, Any]] | None = None,
+    holidays_dir: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
     today = timeutil.today(now)
     start = settings.get("activity_start") or ""
@@ -320,9 +405,11 @@ def compose_status_card(
         if rows and not team.get("server_team_id") and timeutil.is_active(now, start, end)
         else None
     )
+    active_queue = reminder_queue(team) if queue is None else queue
     members = []
     for row in rows:
         qq = row.get("qq")
+        uid = row.get("uid")
         group_label = (
             str(member_labels.get(qq) or row.get("group_label") or "群成员")
             if qq
@@ -330,6 +417,40 @@ def compose_status_card(
         )
         label = str(row.get("label") or "队员") if team.get("server_team_id") else str(member_labels.get(qq) or row.get("label") or "队员")
         source = row.get("source")
+        checkin = row.get("checkin_status", "done" if row.get("done") else "pending")
+        qq_prefs = _lookup_member_prefs(user_prefs, str(qq) if qq else None, row)
+        uid_prefs = _lookup_member_prefs(user_prefs, str(uid) if uid else None, row)
+        sc_status = str(row.get("supercore_status") or "").strip()
+        if sc_status not in ("supercore", "non_supercore"):
+            for candidate_prefs in (uid_prefs, qq_prefs):
+                cand = str((candidate_prefs or {}).get("supercore_status") or "").strip()
+                if cand in ("supercore", "non_supercore"):
+                    sc_status = cand
+                    break
+            else:
+                sc_status = "unknown"
+        if "skip_reason" in row:
+            skip_reason = str(row.get("skip_reason") or "")
+        elif qq and checkin == "pending":
+            row_queue = active_queue
+            if (
+                row.get("reminder_enabled") is False
+                and str(qq) not in (team.get("members") or [])
+                and (qq_prefs or {}).get("notify_groups") is None
+                and not team.get("platform_id")
+            ):
+                row_queue = active_queue - {str(qq)}
+            skip_reason = mention_skip_reason(
+                team,
+                str(qq),
+                now_dt=now,
+                group_id=group_id,
+                queue=row_queue,
+                user_prefs=qq_prefs,
+                holidays_dir=holidays_dir,
+            )
+        else:
+            skip_reason = ""
         members.append(
             {
                 **row,
@@ -339,6 +460,8 @@ def compose_status_card(
                 "group_initial": group_label[:1],
                 "group_avatar": row.get("group_avatar")
                 or (f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100" if qq else ""),
+                "supercore_status": sc_status,
+                "skip_reason": skip_reason,
                 "source_note": (
                     row.get("source_label") or ""
                     if team.get("server_team_id")

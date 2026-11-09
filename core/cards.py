@@ -77,7 +77,7 @@ _PALETTES = {
   --band: linear-gradient(115deg, #1441a3 0%, #1a55c8 100%);
   --band-ink: #ffffff; --band-ink-2: #dfe9ff; --band-num: #ffd774;
   --accent: #1b5bd2; --accent-soft: #e4edfd;
-  --num: #a87204; --gold-soft: #fff3d6; --gold-line: #efd08a; --gold-ink: #8a5a00;
+  --num: #a87204; --gold: #c98a0d; --gold-soft: #fff3d6; --gold-line: #efd08a; --gold-ink: #8a5a00;
   --signed: #17734d; --signed-soft: #e3f5ec; --warn: #b0530d; --warn-soft: #fff0e1;
   --avatar-bg: #ffffff; --avatar-ink: #3a5176;
   --radius: 10px; --font-num: "Nunito"; --num-weight: 800;
@@ -96,7 +96,7 @@ _PALETTES = {
   --band: #11172a;
   --band-ink: #efe9dc; --band-ink-2: #c3bba9; --band-num: #ecca82;
   --accent: #ecca82; --accent-soft: rgba(214, 180, 106, 0.14);
-  --num: #ecca82; --gold-soft: rgba(214, 180, 106, 0.18); --gold-line: rgba(214, 180, 106, 0.5); --gold-ink: #ecca82;
+  --num: #ecca82; --gold: #e2c27b; --gold-soft: rgba(214, 180, 106, 0.18); --gold-line: rgba(214, 180, 106, 0.5); --gold-ink: #ecca82;
   --signed: #e2c27b; --signed-soft: rgba(214, 180, 106, 0.12); --warn: #f2a07a; --warn-soft: rgba(242, 160, 122, 0.12);
   --avatar-bg: #1c2541; --avatar-ink: #c3bba9;
   --radius: 4px; --font-num: "Barlow Condensed"; --num-weight: 600;
@@ -212,6 +212,7 @@ body {
 .identity-avatar .avatar { position: relative; }
 .identity-avatar .group-avatar { z-index: 2; border: 2px solid var(--card); }
 .identity-avatar .activity-avatar { position: absolute; top: 16px; left: 42px; z-index: 1; width: 36px; height: 36px; font-size: 17px; }
+.avatar.is-supercore, .identity-avatar .avatar.is-supercore { border: 2px solid var(--gold); box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--gold); }
 .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .crown { position: absolute; z-index: 3; width: 25px; height: 19px; left: 13px; top: -13px; fill: var(--num); stroke: var(--card); stroke-width: 1.3; }
 .server-roster .member-name, .server-roster .member-state { grid-area: auto; }
@@ -221,9 +222,10 @@ body {
 .personal-points { grid-column: 3; grid-row: 1 / 3; align-self: start; text-align: right; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .personal-points small { display: block; margin-top: 4px; font-size: 16px; font-weight: 400; color: var(--ink-3); }
 .server-roster .member-state { grid-column: 2; font-size: 18px; }
-.daily-status { display: inline-block; margin-left: 8px; font-size: 18px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
+.daily-status { display: inline-block; margin-left: 6px; font-size: 17px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
 .daily-status.is-done { color: var(--signed); }
 .daily-status.is-pending { color: var(--warn); }
+.skip-reason { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-3); font-size: 14px; font-weight: 500; line-height: 1.35; vertical-align: 1px; white-space: nowrap; }
 .reward-claimers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .gift-claimers { margin-top: 12px; }
 .claimer { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--avatar-bg); color: var(--avatar-ink); font-size: 14px; font-weight: 600; border: 1.5px solid var(--card); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
@@ -276,16 +278,16 @@ _TIERS = (
 )
 
 _IDENTITY = """
-      <span class="identity-avatar">
+      <span class="identity-avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}">
         {% if member.leader %}<svg class="crown" viewBox="0 0 28 22" aria-hidden="true"><path d="M3 6 9 10 14 2 19 10 25 6 22 19H6Z"/></svg>{% endif %}
         {% if member.mapped %}
-        <span class="avatar group-avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.group_initial|e }}{% endif %}</span>
-        <span class="avatar activity-avatar" title="活动昵称：{{ member.label|e }}">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
+        <span class="avatar group-avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.group_initial|e }}{% endif %}</span>
+        <span class="avatar activity-avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}" title="活动昵称：{{ member.label|e }}">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
         {% else %}
-        <span class="avatar">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
+        <span class="avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}">{% if member.activity_avatar_data %}<img src="{{ member.activity_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
         {% endif %}
       </span>
-      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}{% if show_daily|default(false) %}<span class="daily-status is-{{ member.checkin_status|default('unknown')|e }}">{% if member.checkin_status == 'done' %}已签{% elif member.checkin_status == 'pending' %}未签{% else %}未知{% endif %}{% if member.source_label %} · {{ member.source_label|e }}{% endif %}</span>{% endif %}</span>
+      <span class="member-name"><span class="member-number">{{ member.number|e }}.</span> {% if member.mapped %}{{ member.group_label|e }}{% else %}{{ member.label|e }}<span class="unmapped">未对应</span>{% endif %}{% if member.leader %}<span class="leader-label">队长</span>{% endif %}{% if show_daily|default(false) %}<span class="daily-status is-{{ member.checkin_status|default('unknown')|e }}">{% if member.checkin_status == 'done' %}已签{% elif member.checkin_status == 'pending' %}未签{% else %}未知{% endif %}{% if member.source_label %} · {{ member.source_label|e }}{% endif %}</span>{% if member.skip_reason %}<span class="skip-reason">{{ member.skip_reason|e }}</span>{% endif %}{% endif %}</span>
       <span class="personal-points">{% if member.points is not none %}{{ member.points|e }} 分{% else %}未知{% endif %}<small>累计积分</small></span>
 """
 
@@ -322,13 +324,13 @@ _STATUS_BODY = (
     + """
       <span class="member-state">{% if member.mapped %}活动昵称：{{ member.label|e }}{% endif %}</span>
       {% else %}
-      <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
+      <span class="avatar{% if member.supercore_status == 'supercore' %} is-supercore{% endif %}">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
       <span class="member-name">{{ member.label|e }}</span>
       {% if member.done %}<span class="member-state">"""
     + _CHECK
     + """已签</span>{% else %}<span class="member-state">"""
     + _RING
-    + """未签</span>{% endif %}
+    + """未签{% if member.skip_reason %}<span class="skip-reason">{{ member.skip_reason|e }}</span>{% endif %}</span>{% endif %}
       {% endif %}
     </li>
   {% else %}

@@ -216,6 +216,28 @@ def in_reminder_windows(now_dt: datetime, windows: list[str] | None) -> bool:
     return False
 
 
+def mention_block_reason(
+    now_dt: datetime,
+    user_prefs: dict[str, Any] | None,
+    *,
+    holidays_dir: Path | None = None,
+) -> str:
+    """返回当前时刻因个人时段或工作时间免打扰而不 @ 的原因标签；可 @ 时返回空字符串。
+
+    优先级：不在提醒时段 > 工作时间免打扰。
+    """
+    if not isinstance(user_prefs, dict):
+        return ""
+    windows = user_prefs.get("reminder_windows")
+    if isinstance(windows, list) and windows:
+        if not in_reminder_windows(now_dt, windows):
+            return "不在提醒时段"
+    if bool(user_prefs.get("workday_dnd", False)):
+        if is_workday(now_dt, holidays_dir=holidays_dir) and in_workday_hours(now_dt):
+            return "工作时间免打扰"
+    return ""
+
+
 def can_mention_member(
     now_dt: datetime,
     user_prefs: dict[str, Any] | None,
@@ -223,16 +245,9 @@ def can_mention_member(
     holidays_dir: Path | None = None,
 ) -> bool:
     """判断当前时刻是否可以对某队员发起非凭证失效类 @ 提醒。"""
-    if not isinstance(user_prefs, dict):
-        return True
-    windows = user_prefs.get("reminder_windows")
-    if isinstance(windows, list) and windows:
-        if not in_reminder_windows(now_dt, windows):
-            return False
-    if bool(user_prefs.get("workday_dnd", False)):
-        if is_workday(now_dt, holidays_dir=holidays_dir) and in_workday_hours(now_dt):
-            return False
-    return True
+    return not bool(
+        mention_block_reason(now_dt, user_prefs, holidays_dir=holidays_dir)
+    )
 
 def parse_datetime(value: str) -> datetime | None:
     text = (value or "").strip()
