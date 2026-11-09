@@ -206,6 +206,85 @@ def test_subscriber_count_ignores_stale_subscriptions(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_person_preview_reports_only_confirmed_memberships_for_each_platform(
+    tmp_path, monkeypatch
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    plugin.store.update_settings(
+        {
+            "bindings": [
+                {"platform_id": PLATFORM, "group_id": GROUP_A},
+                {"platform_id": PLATFORM, "group_id": GROUP_B},
+                {"platform_id": PLATFORM, "group_id": GROUP_C},
+                {"platform_id": OTHER, "group_id": GROUP_A},
+            ]
+        }
+    )
+    module.request.username = "admin"
+    settings_only = "990000999"
+    personal = "990000707"
+    set_group_members(
+        plugin,
+        {
+            GROUP_A: members(OWNER, CAPTAIN),
+            GROUP_B: members(OWNER, settings_only, personal),
+            GROUP_C: members(OWNER, CAPTAIN),
+        },
+        fail=(GROUP_C,),
+    )
+    context.platform_manager.platform_insts.append(
+        types.SimpleNamespace(
+            bot=context.get_platform_inst(PLATFORM).bot,
+            meta=lambda: types.SimpleNamespace(name="aiocqhttp", id=OTHER),
+            status=types.SimpleNamespace(value="connected"),
+        )
+    )
+
+    async def scenario():
+        await create(plugin)
+        plugin.store.update_user_settings(
+            PLATFORM,
+            CAPTAIN,
+            notify_groups=[{"platform_id": PLATFORM, "group_id": GROUP_B}],
+        )
+        plugin.store.update_user_settings(PLATFORM, settings_only, workday_dnd=True)
+        plugin.store.update_user_settings(OTHER, settings_only, workday_dnd=True)
+        plugin.credentials.save(
+            personal,
+            {
+                "T-OPENID": "fictional-openid-" + personal,
+                "T-ACCESS-TOKEN": "fictional-token-" + personal,
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=9999,
+            initiator_qq=personal,
+            origin_platform_id=PLATFORM,
+            origin_group_id=GROUP_B,
+        )
+        payload = (await plugin.panel_notifications())[1]
+        people = {(row["platform_id"], row["qq"]): row for row in payload["people"]}
+        captain = people[(PLATFORM, CAPTAIN)]
+        # 旧订阅不能作为成员资格；名单未知也不能猜测成员关系。
+        assert captain["member_group_ids"] == [GROUP_A]
+        assert captain["notify_groups"] == [{"platform_id": PLATFORM, "group_id": GROUP_B}]
+        # 只有个人设置、未列入群视图的成员也要按真实名单判断。
+        settings_person = people[(PLATFORM, settings_only)]
+        assert settings_person["source"] == "settings-only"
+        assert settings_person["member_group_ids"] == [GROUP_B]
+        assert people[(PLATFORM, personal)]["source"] == "personal"
+        assert people[(PLATFORM, personal)]["member_group_ids"] == [GROUP_B]
+        groups = {(row["platform_id"], row["group_id"]): row for row in payload["groups"]}
+        assert settings_only not in member_qqs(groups[(PLATFORM, GROUP_B)])
+        assert groups[(PLATFORM, GROUP_C)]["members_known"] is False
+        # 同一个 QQ 在另一个平台下只绑定了群 A，不能借用本平台群 B 的成员资格。
+        assert people[(OTHER, settings_only)]["member_group_ids"] == []
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------------------ 写入侧
 
 

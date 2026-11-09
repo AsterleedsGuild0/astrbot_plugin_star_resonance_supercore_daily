@@ -20,15 +20,18 @@ const part = full.split("/* ----------------------------------------------------
   .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
 const listeners = {};
 const elements = {};
+let focusedSelector = "";
 function getElement(id) {
   return elements[id] ||= {
     innerHTML: "", hidden: false, textContent: "",
-    setAttribute() {}, querySelector() { return {focus() {}}; },
+    setAttribute() {}, querySelector(selector) { return {focus() { focusedSelector = selector; }}; },
     addEventListener(type, fn) { listeners[`${id}:${type}`] = fn; },
   };
 }
 const posted = [];
+const enhanced = [];
 const context = vm.createContext({
+  enhanceSelect: (select) => { if (select) enhanced.push(select); },
   window: {
     AstrBotPluginPage: {apiPost: async (path, body) => { posted.push({path, body}); }},
     matchMedia: () => ({matches: false}), addEventListener() {},
@@ -56,14 +59,17 @@ const kinds = [
   {id: "link_missing", label: "活动链接缺失提醒"},
 ];
 const groups = [
-  {platform_id: "bot", group_id: "111", group_name: "第一群", disabled: ["rewards", "failure"], members: []},
-  {platform_id: "bot", group_id: "222", group_name: "第二群", disabled: ["auto_claimed"], members: []},
-  {platform_id: "other", group_id: "333", group_name: "其他平台群", disabled: [], members: []},
+  {platform_id: "bot", group_id: "111", group_name: "第一群", disabled: ["rewards", "failure"], members_known: true, members: []},
+  {platform_id: "bot", group_id: "222", group_name: "第二群", disabled: ["auto_claimed"], members_known: true, members: []},
+  {platform_id: "other", group_id: "333", group_name: "其他平台群", disabled: [], members_known: true, members: []},
+  {platform_id: "bot", group_id: "444", group_name: "已经退群", disabled: [], members_known: true, members: []},
+  {platform_id: "bot", group_id: "555", group_name: "名单未知", disabled: [], members_known: false, members: []},
 ];
 const person = {
   platform_id: "bot", qq: "10001", teams: [], source: "personal",
-  notify_groups: [{platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
-  effective_groups: [{platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
+  member_group_ids: ["111", "222"],
+  notify_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
+  effective_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
   reminder_windows: [], notify_kinds: {rewards: true, auto_claimed: true, failure: false},
 };
 notifications.data = {kinds, groups, people: [person]};
@@ -74,6 +80,12 @@ this.groupHtml = notifyGroupsHTML({groups: groups.slice(0, 1), kinds});
 this.globalHtml = notifyGlobalHTML({switches: {notify_link_missing: true}});
 this.personHtml = () => notifyPersonEditorHTML(person, notifications.data);
 this.noGroupHtml = () => notifyPersonEditorHTML(person, {groups: [], kinds});
+this.noMembershipHtml = (includeUnknown) => notifyPersonEditorHTML(
+  {...person, member_group_ids: []}, {groups: groups.filter((group) => includeUnknown || group.members_known), kinds},
+);
+this.missingMembershipHtml = () => notifyPersonEditorHTML(
+  {...person, member_group_ids: undefined}, notifications.data,
+);
 this.edit = () => notifications.editing;
 this.selectGroup = (group) => { notifications.editing.previewGroup = group; };
 this.setMuted = (group, disabled) => { groups.find((item) => item.group_id === group).disabled = disabled; };
@@ -105,7 +117,9 @@ let html = context.personHtml();
 assert(html.includes('class="notify-kind-grid notify-person-kind-grid"'));
 assert.equal((html.match(/data-action="notify-toggle-person-kind"/g) || []).length, 5);
 assert(html.includes('data-action="notify-preview-group"'));
-assert(!html.includes('<option value="333"'));
+assert.deepEqual([...html.matchAll(/<option value="(\d+)"/g)].map((match) => match[1]), ["111", "222"]);
+assert(html.includes('value="111" selected'));
+assert(html.includes("成员名单读取失败"));
 assert(switchTag(html, "rewards").includes('aria-checked="false"'));
 assert(/\bdisabled\b/.test(switchTag(html, "rewards")));
 assert(tooltip(html, "rewards").includes('class="notify-help-warning">该开关已被群设置关闭'));
@@ -117,10 +131,26 @@ assert(!tooltip(html, "auto_claimed").includes('notify-help-warning'));
 assert(!html.includes('class="switch-note"'));
 assert.equal(context.edit().notifyKinds.rewards, true);
 assert.equal(context.edit().notifyKinds.failure, false);
+// A stale or unknown saved preview cannot override the confirmed fallback group.
+for (const invalidGroup of ["444", "555", "333"]) {
+  context.selectGroup(invalidGroup);
+  const fallback = context.personHtml();
+  assert(fallback.includes('value="111" selected'));
+  assert(/\bdisabled\b/.test(switchTag(fallback, "rewards")));
+}
+context.selectGroup("");
 const noGroup = context.noGroupHtml();
 assert(noGroup.includes("暂无已绑定群，显示个人设置"));
 assert(switchTag(noGroup, "rewards").includes('aria-checked="true"'));
 assert(!/\bdisabled\b/.test(switchTag(noGroup, "rewards")));
+const noMembership = context.noMembershipHtml(false);
+assert(noMembership.includes("该成员不在任何已绑定群，显示个人设置"));
+assert(!noMembership.includes('data-action="notify-preview-group"'));
+const unknownMembership = context.noMembershipHtml(true);
+assert(unknownMembership.includes("暂无法确认成员所在的群，显示个人设置"));
+assert(unknownMembership.includes("成员名单读取失败"));
+assert(!unknownMembership.includes('data-action="notify-preview-group"'));
+assert(context.missingMembershipHtml().includes("暂无法确认成员所在的群"));
 
 // The help popover is clicked open, positioned inside the viewport, and closed on a second click.
 const helpButtons = [];
@@ -167,6 +197,8 @@ const clickKind = async (kind) => {
   }});
   assert.equal(context.edit().previewGroup, "222");
   assert.equal(context.edit().rawWindows, "18:00-20:00");
+  assert(enhanced.length > 0, "the dynamic group selector must use the shared select control");
+  assert.equal(focusedSelector, ".notify-preview-group .select-trigger");
   // In the other group rewards are enabled; its original personal preference reappears.
   html = context.personHtml();
   assert(switchTag(html, "rewards").includes('aria-checked="true"'));
@@ -190,6 +222,7 @@ const clickKind = async (kind) => {
   assert.equal(posted[0].body.notify_kinds.rewards, true);
   assert.equal(posted[0].body.notify_kinds.failure, false);
   assert.equal(posted[0].body.reminder_windows, "18:00-20:00");
+  assert(posted[0].body.notify_groups.some((pair) => pair.group_id === "444"), "preview must not remove a stale subscription");
 })().catch((err) => { console.error(err); process.exit(1); });
 '''
     result = subprocess.run(
@@ -207,5 +240,75 @@ def test_notification_option_styles_support_responsive_layout_and_warning():
     assert "grid-template-columns: repeat(3, minmax(0, 1fr))" in css
     assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
     assert ".notify-help-popover[hidden]" in css
+    assert ".notify-preview-group .custom-select" in css
+    assert ".notify-preview-group .select-trigger:disabled" in css
     warning = css.split(".notify-help-warning {", 1)[1].split("}", 1)[0]
     assert "color: var(--warn)" in warning
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed for the shipped UI")
+def test_shared_select_keeps_accessible_label_disabled_state_and_keyboard_close():
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r'''
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const code = full.slice(full.indexOf("function enhanceSelect("), full.indexOf("function createPickerShell("));
+const created = [];
+let focused = null;
+class Element {
+  constructor() { this.attrs = {}; this.listeners = {}; this.classList = {add() {}}; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  getAttribute(name) { return this.attrs[name] || null; }
+  addEventListener(type, listener) { this.listeners[type] = listener; }
+  prepend() {}
+  append() {}
+  focus() { focused = this; }
+  querySelector() { return {focus() { focused = "option"; }}; }
+  querySelectorAll() { return []; }
+}
+const select = new Element();
+Object.assign(select, {
+  id: "notify-preview-group", dataset: {}, disabled: true, selectedIndex: 0,
+  parentNode: {insertBefore() {}},
+  options: [{textContent: "第一群", value: "111", selected: true}, {textContent: "第二群", value: "222", selected: false}],
+});
+select.setAttribute("aria-label", "查看群内开关状态");
+const context = vm.createContext({
+  document: {createElement: () => {const element = new Element(); created.push(element); return element;}},
+  esc: String, closePickerMenus() {}, dispatchPickerChange() {},
+});
+vm.runInContext(code, context);
+context.enhanceSelect(select);
+const [wrapper, trigger, menu] = created;
+assert.equal(wrapper.className, "custom-select");
+assert.equal(trigger.disabled, true);
+assert.equal(trigger.getAttribute("aria-label"), "查看群内开关状态：第一群");
+assert.equal(trigger.getAttribute("aria-controls"), "notify-preview-group-menu");
+select.disabled = false;
+select.selectedIndex = 1;
+select._syncPicker();
+assert.equal(trigger.disabled, false);
+assert.equal(trigger.getAttribute("aria-label"), "查看群内开关状态：第二群");
+trigger.listeners.click();
+assert.equal(menu.hidden, false);
+assert.equal(trigger.getAttribute("aria-expanded"), "true");
+assert.equal(focused, "option");
+let prevented = false;
+menu.listeners.keydown({key: "Escape", preventDefault() { prevented = true; }});
+assert(prevented);
+assert.equal(menu.hidden, true);
+assert.equal(trigger.getAttribute("aria-expanded"), "false");
+assert.equal(focused, trigger);
+context.enhanceSelect(select);
+assert.equal(created.length, 3, "enhancing twice must not wrap the select twice");
+'''
+    result = subprocess.run(
+        [shutil.which("node"), "-e", script, str(app)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
