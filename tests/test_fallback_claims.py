@@ -281,8 +281,9 @@ def test_fallback_has_its_own_schedule_card_and_scope_description():
     )), 1):
         assert f'<span class="schedule-index">{number:02d}</span>{title}</legend>' in card
     automatic, supercore, fallback = cards[1:4]
-    assert 'id="supercore-reward-default-time"' not in automatic
-    assert 'id="supercore-reward-default-time"' in supercore
+    assert 'id="supercore-time-source"' not in automatic
+    assert 'id="supercore-time-source"' in supercore
+    assert 'id="supercore-time-input"' in supercore
     assert 'id="daily-claim-enabled"' in automatic
     assert 'id="supercore-rewards-enabled"' in supercore
     assert 'id="fallback-daily-enabled"' in fallback
@@ -680,8 +681,8 @@ def test_independent_supercore_schedule_card_badges_and_upgrade_migrations(
     assert migrated_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is False
     assert migrated_store.user_settings("aiocqhttp", PERSONAL_OWNER)["notify_kinds"]["supercore_failure"] is False
     assert migrated_store.effective_supercore_reward_times("aiocqhttp", PERSONAL_OWNER) == {
-        "daily_login_reward": "20:50",
-        "daily_task": "20:50",
+        "daily_login_reward": "09:51",
+        "daily_task": "09:51",
         "login_streak_reward": "21:30",
         "daily_spend_reward": "",
         "spend_streak_reward": "",

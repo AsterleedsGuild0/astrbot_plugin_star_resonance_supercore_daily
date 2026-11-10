@@ -33,7 +33,7 @@ def test_personal_daily_success_does_not_claim_supercore_early(tmp_path, monkeyp
     plugin.client.calls.clear()
     asyncio.run(plugin._run_supercore_rewards())
     assert plugin.client.calls == []
-    assert plugin._next_supercore_reward_time(module.timeutil.now()).strftime("%H:%M") == "20:50"
+    assert plugin._next_supercore_reward_time(module.timeutil.now()).strftime("%H:%M") == "09:51"
 
 
 @pytest.mark.parametrize("key", SWITCHES)

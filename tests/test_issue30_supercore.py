@@ -342,7 +342,7 @@ def test_probing_on_save_startup_and_next_day_claim_slot(tmp_path, monkeypatch):
         "daily_login_reward": "", "daily_task": "", "login_streak_reward": "",
     })
     now = datetime(2026, 11, 6, 20, 50, tzinfo=module.timeutil.TZ)
-    assert plugin._next_supercore_reward_time(module.timeutil.now()).strftime("%H:%M") == "20:50"
+    assert plugin._next_supercore_reward_time(module.timeutil.now()).strftime("%H:%M") == "09:51"
     freeze_clock(module, plugin, monkeypatch, now)
     plugin.client.responses.append(envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}))
     asyncio.run(plugin._run_supercore_rewards())
@@ -449,9 +449,9 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
     assert plugin.store.effective_supercore_reward_times(
         "aiocqhttp", SUPERCORE_OWNER
     ) == {
-        "daily_login_reward": "20:50",
-        "daily_task": "20:50",
-        "login_streak_reward": "20:50",
+        "daily_login_reward": "09:51",
+        "daily_task": "09:51",
+        "login_streak_reward": "09:51",
         "daily_spend_reward": "",
         "spend_streak_reward": "",
     }

@@ -67,6 +67,7 @@ def test_all_schedule_cards_share_description_controls_and_footer_structure():
 @pytest.mark.parametrize("card_index,input_id,list_id", [
     (0, "time-input", "time-list"),
     (1, "claim-time-input", "claim-time-list"),
+    (2, "supercore-time-input", "supercore-time-list"),
     (5, "link-check-input", "link-check-list"),
 ])
 def test_saved_times_follow_the_picker_in_the_footer(card_index, input_id, list_id):
@@ -74,8 +75,29 @@ def test_saved_times_follow_the_picker_in_the_footer(card_index, input_id, list_
     assert body[1].find(f".//*[@id='{input_id}']") is not None
     times = body[2][0]
     assert has_class(times, "schedule-times")
-    assert has_class(times[0], "schedule-caption")
+    assert any(has_class(node, "schedule-caption") for node in times)
     assert times.find(f".//*[@id='{list_id}']") is not None
+
+
+def test_claim_cards_have_one_caption_and_note_above_chips_and_personal_entry_beside_switch():
+    for card, kind in zip(schedule_cards()[1:3], ["claim", "supercore"]):
+        body = card[1]
+        times = body[2][0]
+        assert [node.get("id") for node in times] == [f"{kind}-times-note", f"{kind}-times-caption", f"{kind}-time-list"]
+        assert not list(body[2].iter("button"))
+    controls = schedule_cards()[2][1][1]
+    row = controls[0]
+    assert has_class(row, "schedule-enable-row")
+    assert row.find(".//*[@id='supercore-rewards-enabled']") is not None
+    assert row[-1].get("data-goto") == "credentials"
+    source = (ROOT / "index.html").read_text(encoding="utf-8")
+    for removed in ["daily-claim-next", "supercore-reward-next", "独立于提醒时刻运行，小队与个人自动领取共用这份列表。", "留空表示不执行常规领取，兜底单独控制；必须晚于 00:10。"]:
+        assert removed not in source
+    css = (ROOT / "style.css").read_text(encoding="utf-8")
+    chips = re.findall(r"\.time-chip\s*\{([^}]+)\}", css)
+    assert "min-height: 37px;" in chips[-1]
+    assert "justify-content: center;" in chips[-1]
+    assert "padding-inline: 11px;" in re.search(r"\.time-chip\.is-derived\s*\{([^}]+)\}", css)[1]
 
 
 def test_notice_palette_and_responsive_card_layout():

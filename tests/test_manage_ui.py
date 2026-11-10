@@ -1129,6 +1129,38 @@ assert.equal(timePopover.hidden, false);
 dispatch(doc.activeElement || timeTrigger, {type: "keydown", key: "Escape"});
 assert.equal(timePopover.hidden, true);
 
+// Reward picker: follow-global sits directly before Apply and preserves the native time input.
+const rewardInput = field("reward-input", "22:00");
+rewardInput.setAttribute("data-follow-global", "true");
+rewardInput.setAttribute("data-done-label", "应用时刻");
+rewardInput.setAttribute("data-empty-label", "已关闭");
+const rewardChanges = [];
+rewardInput.addEventListener("change", () => rewardChanges.push([rewardInput.value, rewardInput.dataset.rewardMode]));
+context.createTimePicker(rewardInput, "每日登录礼领取时刻");
+const [rewardTrigger, rewardPopover] = rewardInput.parentNode.children;
+click(rewardTrigger);
+const actions = rewardPopover.querySelectorAll("[data-picker-action]");
+assert.equal(actions.at(-2).dataset.pickerAction, "global");
+assert.equal(actions.at(-1).dataset.pickerAction, "done");
+click(actions.at(-2));
+assert.equal(rewardInput.value, "");
+assert.equal(rewardInput.dataset.rewardMode, "global");
+assert(rewardTrigger.getAttribute("aria-label").includes("跟随全局"));
+assert.equal(rewardPopover.hidden, true);
+click(rewardTrigger);
+click(rewardPopover.querySelector('[data-hour="21"]'));
+click(rewardPopover.querySelector('[data-minute="30"]'));
+click(rewardPopover.querySelector('[data-picker-action="done"]'));
+assert.equal(rewardInput.dataset.rewardMode, "custom");
+assert.equal(rewardInput.value, "21:30");
+assert(rewardTrigger.getAttribute("aria-label").includes("21:30"));
+click(rewardTrigger);
+click(rewardPopover.querySelector('[data-picker-action="clear"]'));
+assert.equal(rewardInput.dataset.rewardMode, "custom");
+assert(rewardTrigger.getAttribute("aria-label").includes("已关闭"));
+assert.equal(JSON.stringify(rewardChanges), JSON.stringify([["", "global"], ["21:30", "custom"], ["", "custom"]]));
+assert(!timePopover.querySelector('[data-picker-action="global"]'), "ordinary pickers do not have a global mode");
+
 // Date-time picker: changing month and choosing a day keep it open.
 const dateInput = field("activity-end", "2026-11-30T23:59");
 context.createDateTimePicker(dateInput, "结束时间");

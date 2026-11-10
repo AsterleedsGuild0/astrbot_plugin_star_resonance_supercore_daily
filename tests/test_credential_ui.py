@@ -156,6 +156,32 @@ def test_credential_reward_autosave_patch_lock_rollback_and_clear():
 """)
 
 
+def test_credential_reward_global_mode_display_save_and_failure_rollback():
+    run_node(r"""
+(async () => {
+  vm.runInContext(`
+    syncCredentialRewards = () => {};
+    showToast = () => {};
+    credentials.rows[0].supercore_reward_times.daily_login_reward = "global";
+    this.input = {id: "reward-1", value: "", disabled: false,
+      dataset: {owner: "990000001", platform: "preview", rewardTask: "daily_login_reward", rewardMode: "global"}, closest: () => null};
+  `, context);
+  const cell = vm.runInContext('credentialRewardTimesCell(credentials.rows[0])', context);
+  assert(cell.includes('data-follow-global="true"'));
+  assert(cell.includes('data-reward-mode="global"'));
+  assert(!cell.includes('value="global"'), "native time inputs must not contain a non-time value");
+  await vm.runInContext('saveCredentialReward(input)', context);
+  assert.equal(posted[0].body.supercore_reward_times.daily_login_reward, 'global');
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_login_reward', context), 'global');
+  await vm.runInContext('input.dataset.rewardMode = "custom"; input.value = "22:30"; saveCredentialReward(input)', context);
+  assert.equal(posted[1].body.supercore_reward_times.daily_login_reward, '22:30');
+  vm.runInContext('bridge.apiPost = async () => {throw new Error("模拟失败")}; input.value = ""; input.dataset.rewardMode = "global";', context);
+  await vm.runInContext('saveCredentialReward(input)', context);
+  assert.equal(vm.runInContext('credentials.rows[0].supercore_reward_times.daily_login_reward', context), '22:30');
+})().catch(error => {console.error(error); process.exit(1);});
+""")
+
+
 def test_credential_delete_requires_modal_confirmation():
     run_node(r"""
 const listeners = {};

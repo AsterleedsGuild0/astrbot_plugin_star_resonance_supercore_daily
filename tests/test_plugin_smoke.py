@@ -815,7 +815,7 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     assert plugin.store.settings_snapshot()["claim_time_source"] == "derive"
     assert plugin._claim_times() == ["12:20"]
     assert plugin.store.is_bound("aiocqhttp", "123456")
-    assert calls == [{"reminder", "daily_claim", "paid_checkin"}]
+    assert calls == [{"reminder", "daily_claim", "paid_checkin", "supercore_rewards"}]
 
 
 @pytest.mark.parametrize("method,args", [
