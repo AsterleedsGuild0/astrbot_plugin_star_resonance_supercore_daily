@@ -102,104 +102,151 @@
             <div class="schedule-grid">
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">01</span>签到提醒</legend>
-                <p class="section-note">按北京时间提醒已绑定群里当天尚未签到的队员。未设置时刻就不会提醒。</p>
-                <p class="notify-warn" id="checkin-muted-note" hidden></p>
-                <ul class="time-list" id="time-list"></ul>
-                <div class="time-add">
-                  <label class="visually-hidden" for="time-input">新增提醒时刻</label>
-                  <input type="time" id="time-input" step="60" />
-                  <button class="btn btn-quiet" type="button" id="time-add">添加</button>
+                <div class="schedule-card-content">
+                  <p class="section-note">按北京时间提醒已绑定群里当天尚未签到的队员。未设置时刻就不会提醒。</p>
+                  <div class="schedule-controls">
+                    <div class="time-add">
+                      <label class="field"><span>新增提醒时刻</span><input type="time" id="time-input" step="60" /></label>
+                      <button class="btn btn-quiet" type="button" id="time-add">添加</button>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <div class="schedule-times">
+                      <span class="schedule-caption">已设置时刻 · 北京时间</span>
+                      <ul class="time-list" id="time-list"></ul>
+                    </div>
+                    <p class="notify-warn" id="checkin-muted-note" hidden></p>
+                  </div>
                 </div>
               </fieldset>
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">02</span>普通自动签到</legend>
-                <p class="section-note">独立尝试每日签到积分；「自动领取范围」开启时包含成行礼与已达档位礼包。消费签到按个人设置在兜底或末次时刻执行，不触发超核专属奖励。</p>
-                <button class="switch" type="button" id="daily-claim-enabled" role="switch" aria-checked="true" data-schedule-switch="daily_claim_enabled">
-                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">启用普通自动签到</span>
-                  <span class="switch-note">关闭同时暂停普通项目的兜底领取，原时刻与个人设置保留；不影响手动代领和超核奖励。</span>
-                </button>
-                <small class="field-note" id="daily-claim-next"></small>
-                <p class="notify-warn" id="claim-notify-note" hidden></p>
-                <div class="field-row claim-source">
-                  <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
-                    <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
-                    <option value="custom">使用独立领取时刻</option>
-                  </select></label>
-                  <div class="inline-field" id="claim-before-row">
-                    <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
-                    <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
+                <div class="schedule-card-content">
+                  <p class="section-note">独立尝试每日签到积分；「自动领取范围」开启时包含成行礼与已达档位礼包。消费签到按个人设置在兜底或末次时刻执行，不触发超核专属奖励。</p>
+                  <div class="schedule-controls">
+                    <div class="switch-list">
+                      <button class="switch" type="button" id="daily-claim-enabled" role="switch" aria-checked="true" data-schedule-switch="daily_claim_enabled">
+                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">启用普通自动签到</span>
+                        <span class="switch-note">关闭同时暂停普通项目的兜底领取，原时刻与个人设置保留；不影响手动代领和超核奖励。</span>
+                      </button>
+                    </div>
+                    <div class="field-row claim-source">
+                      <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
+                        <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
+                        <option value="custom">使用独立领取时刻</option>
+                      </select></label>
+                      <div class="inline-field" id="claim-before-row">
+                        <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
+                        <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
+                      </div>
+                      <div class="inline-field" id="claim-custom-add" hidden>
+                        <label class="field"><span>新增领取时刻</span><input type="time" id="claim-time-input" step="60" /></label>
+                        <button class="btn btn-quiet" type="button" id="claim-time-add">添加</button>
+                      </div>
+                    </div>
                   </div>
-                  <div class="inline-field" id="claim-custom-add" hidden>
-                    <label class="field"><span>新增领取时刻</span><input type="time" id="claim-time-input" step="60" /></label>
-                    <button class="btn btn-quiet" type="button" id="claim-time-add">添加</button>
+                  <div class="schedule-footer">
+                    <div class="schedule-times claim-times">
+                      <span class="schedule-caption">领取时刻 · 北京时间</span>
+                      <ul class="time-list" id="claim-time-list"></ul>
+                    </div>
+                    <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
+                    <small class="field-note" id="daily-claim-next"></small>
+                    <p class="notify-warn" id="claim-notify-note" hidden></p>
                   </div>
                 </div>
-                <div class="claim-times">
-                  <ul class="time-list" id="claim-time-list"></ul>
-                </div>
-                <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">03</span>超核专属奖励</legend>
-                <p class="notify-warn" id="supercore-notify-note" hidden></p>
-                <p class="section-note">独立按生效时刻领取登录礼、分享礼和累登礼，不再随普通签到提前领取。消费礼与累充礼默认关闭，个人设置优先。</p>
-                <button class="switch" type="button" id="supercore-rewards-enabled" role="switch" aria-checked="true" data-schedule-switch="supercore_rewards_enabled">
-                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">启用超核专属奖励</span>
-                  <span class="switch-note">关闭同时暂停超核项目的兜底领取，个人时刻与通知设置保留；不影响手动代领和普通签到。</span>
-                </button>
-                <div class="field-row">
-                  <label class="field"><span>超核奖励默认时刻</span><input type="time" id="supercore-reward-default-time" step="60" /></label>
+                <div class="schedule-card-content">
+                  <p class="section-note">独立按生效时刻领取登录礼、分享礼和累登礼，不再随普通签到提前领取。消费礼与累充礼默认关闭，个人设置优先。</p>
+                  <div class="schedule-controls">
+                    <div class="switch-list">
+                      <button class="switch" type="button" id="supercore-rewards-enabled" role="switch" aria-checked="true" data-schedule-switch="supercore_rewards_enabled">
+                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">启用超核专属奖励</span>
+                        <span class="switch-note">关闭同时暂停超核项目的兜底领取，个人时刻与通知设置保留；不影响手动代领和普通签到。</span>
+                      </button>
+                    </div>
+                    <div class="field-row">
+                      <label class="field"><span>超核奖励默认时刻</span><input type="time" id="supercore-reward-default-time" step="60" /></label>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <small class="field-note">默认 20:50；留空关闭默认时刻，个人显式时刻仍可生效。各类奖励可在凭证页按人修改或关闭。</small>
+                    <small class="field-note" id="supercore-reward-next"></small>
+                    <button class="btn btn-quiet" type="button" data-goto="credentials">查看个人奖励时刻</button>
+                    <p class="notify-warn" id="supercore-notify-note" hidden></p>
+                  </div>
                 </div>
-                <small class="field-note">默认 20:50；留空关闭默认时刻，个人显式时刻仍可生效。各类奖励可在凭证页按人修改或关闭。</small>
-                <small class="field-note" id="supercore-reward-next"></small>
-                <button class="btn btn-quiet" type="button" data-goto="credentials">查看个人奖励时刻</button>
               </fieldset>
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">04</span>兜底领取</legend>
-                <p class="section-note">为小队成员和独立成员补领当天尚未领到的项目，独立于常规自动签到时刻运行，全程不发送群消息。</p>
-                <div class="switch-list">
-                  <button class="switch" type="button" id="fallback-daily-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_daily_enabled">
-                    <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                    <span class="switch-label">补领普通签到与小队奖励</span>
-                    <span class="switch-note">每日签到、本人开启的消费签到；按「自动领取范围」包含成行礼与档位礼包。受普通自动签到总开关控制。</span>
-                  </button>
-                  <button class="switch" type="button" id="fallback-supercore-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_supercore_enabled">
-                    <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                    <span class="switch-label">补领超核专属奖励</span>
-                    <span class="switch-note">仅补领已确认超核成员本人已开启、已到点的项目。受超核专属奖励总开关控制。</span>
-                  </button>
+                <div class="schedule-card-content">
+                  <p class="section-note">为小队成员和独立成员补领当天尚未领到的项目，独立于常规自动签到时刻运行，全程不发送群消息。</p>
+                  <div class="schedule-controls">
+                    <div class="switch-list">
+                      <button class="switch" type="button" id="fallback-daily-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_daily_enabled">
+                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">补领普通签到与小队奖励</span>
+                        <span class="switch-note">每日签到、本人开启的消费签到；按「自动领取范围」包含成行礼与档位礼包。受普通自动签到总开关控制。</span>
+                      </button>
+                      <button class="switch" type="button" id="fallback-supercore-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_supercore_enabled">
+                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">补领超核专属奖励</span>
+                        <span class="switch-note">仅补领已确认超核成员本人已开启、已到点的项目。受超核专属奖励总开关控制。</span>
+                      </button>
+                    </div>
+                    <div class="field-row">
+                      <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <small class="field-note">默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
+                  </div>
                 </div>
-                <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
-                <small class="field-note">默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">05</span>月末总结</legend>
-                <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
-                <p class="notify-warn" id="monthly-notify-note" hidden></p>
-                <div class="field-row">
-                  <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
-                  <label class="field"><span>失效与解散</span><input type="time" id="month-end-reset-time" step="60" /></label>
+                <div class="schedule-card-content">
+                  <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
+                  <div class="schedule-controls">
+                    <div class="field-row">
+                      <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
+                      <label class="field"><span>失效与解散</span><input type="time" id="month-end-reset-time" step="60" /></label>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <small class="field-note">默认 12:00 与 23:59；总结留空则不发送，失效留空则不重置。失效时刻必须晚于总结时刻。</small>
+                    <p class="notify-warn" id="monthly-notify-note" hidden></p>
+                  </div>
                 </div>
-                <small class="field-note">默认 12:00 与 23:59；总结留空则不发送，失效留空则不重置。失效时刻必须晚于总结时刻。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">06</span>活动地址巡检</legend>
-                <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
-                <p class="notify-warn" id="link-notify-note" hidden></p>
-                <ul class="time-list" id="link-check-list"></ul>
-                <div class="time-add">
-                  <label class="visually-hidden" for="link-check-input">新增巡检时刻</label>
-                  <input type="time" id="link-check-input" step="60" />
-                  <button class="btn btn-quiet" type="button" id="link-check-add">添加</button>
+                <div class="schedule-card-content">
+                  <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
+                  <div class="schedule-controls">
+                    <div class="time-add">
+                      <label class="field"><span>新增巡检时刻</span><input type="time" id="link-check-input" step="60" /></label>
+                      <button class="btn btn-quiet" type="button" id="link-check-add">添加</button>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <div class="schedule-times">
+                      <span class="schedule-caption">已设置时刻 · 北京时间</span>
+                      <ul class="time-list" id="link-check-list"></ul>
+                    </div>
+                    <small class="field-note">默认 12:00、18:00；留空则不巡检。</small>
+                    <p class="notify-warn" id="link-notify-note" hidden></p>
+                  </div>
                 </div>
-                <small class="field-note">默认 12:00、18:00；留空则不巡检。</small>
               </fieldset>
             </div>
             <div class="form-foot">
