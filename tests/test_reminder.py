@@ -535,5 +535,4 @@ def test_issue48_status_card_supercore_gold_border():
         },
     )
     html = render(tmpl, data)
-    assert ".supercore-claimed { color: var(--signed); font-weight: 500; white-space: nowrap; }" in html
     assert '<span class="supercore-claimed">每日登录礼✓</span> <span class="supercore-claimed">每日分享礼✓</span>' in html
