@@ -137,7 +137,7 @@ def test_fallback_respects_identity_disabled_tasks_and_claimed_quota(tmp_path, m
 
 
 def test_fallback_paid_and_team_rewards_share_prechecks_and_readback(tmp_path, monkeypatch):
-    _, plugin, context = prepare(tmp_path, monkeypatch)
+    module, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.store.update_settings({"auto_team_rewards": True})
     plugin.store.set_paid_checkin("aiocqhttp", PERSONAL_OWNER, True)
     def quota_state(*, paid=1, gift=1, tier=1):
@@ -161,6 +161,22 @@ def test_fallback_paid_and_team_rewards_share_prechecks_and_readback(tmp_path, m
         TEST_FLOW_MAP["paid_checkin"], TEST_FLOW_MAP["team_gift"], TEST_FLOW_MAP["team_points_10"],
     ]
     assert context.sent == []
+    note_claimed = plugin._fallback_claim_note(PERSONAL_OWNER)
+    assert "消费签到：已领取" in note_claimed
+    assert "小队成行礼：已领取" in note_claimed
+    assert "小队积分档位奖励：已领取" in note_claimed
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 23, 30, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(), quota_state(paid=0, gift=0, tier=0), team_points_payload(12),
+    ])
+    asyncio.run(plugin._run_fallback_claims())
+    note_already = plugin._fallback_claim_note(PERSONAL_OWNER)
+    assert "每日签到：今日签到积分已领取" in note_already
+    assert "消费签到：今日已领取" in note_already
+    assert "小队成行礼：此前已领" in note_already
+    assert "小队积分档位奖励：此前已领" in note_already
+    assert "小队成行礼：今日" not in note_already
+    assert "小队积分档位奖励：今日" not in note_already
 
 
 def test_fallback_invalid_credential_is_silent_until_regular_slot(tmp_path, monkeypatch):
@@ -284,13 +300,14 @@ def test_team_fallback_persists_official_checkin_and_next_day_history(tmp_path, 
     from test_silent_mode import GROUP, group_event, team_points_payload
 
     module, plugin, context = prepare(tmp_path, monkeypatch)
+    plugin.store.update_settings({"auto_team_rewards": True})
     plugin.client.responses.extend([team_info(), team_points_payload(5)])
     consume(plugin.cmd_create_team(group_event(sender=PERSONAL_OWNER)))
     team = plugin.store.teams()[0]
     context.sent.clear()
     plugin.client.calls.clear()
     plugin.client.responses.extend([
-        team_info(), full_quota(daily_remain=1), envelope({"ret": 0}), full_quota(),
+        team_info(), full_quota(daily_remain=1), envelope({"ret": 0}), full_quota(), team_points_payload(5),
     ])
     asyncio.run(plugin._run_fallback_claims())
     team = plugin.store.get_team(team["team_id"])
@@ -305,11 +322,14 @@ def test_team_fallback_persists_official_checkin_and_next_day_history(tmp_path, 
     assert overview["schedule"]["next_fallback_claim"] == "2026-11-09T23:30:00+08:00"
     note = plugin._fallback_claim_note(PERSONAL_OWNER)
     assert "2026-11-08" in note and "今日签到积分领取成功" in note
+    assert "小队成行礼：此前已领" in note
+    assert "小队成行礼：今日" not in note
     assert plugin.store.owner_claims_today() == {}
     plugin.store.delete_team(team["team_id"])
     text = asyncio.run(plugin._personal_status(f"aiocqhttp:GroupMessage:{GROUP}", PERSONAL_OWNER))
     assert "最近兜底（2026-11-08）" in text
-
+    assert "小队成行礼：此前已领" in text
+    assert "小队成行礼：今日" not in text
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed for the shipped UI")
 def test_fallback_ui_default_clear_and_dated_result_rendering():
@@ -334,14 +354,48 @@ this.defaultTime = $("fallback-claim-time").value;
 state.overview.settings.fallback_claim_time = "";
 fillSchedule();
 this.disabledTime = $("fallback-claim-time").value;
-state.overview.fallback_claims = {synthetic: {day: "2026-11-08", tasks: [{task: "daily_checkin", status: "claimed"}]}};
+state.overview.claim_tasks = [
+  {id: "daily_checkin", label: "每日签到"},
+  {id: "paid_checkin", label: "消费签到"},
+  {id: "team_gift", label: "小队成行礼"},
+  {id: "team_point_tiers", label: "小队积分档位奖励"},
+];
+state.overview.fallback_claims = {
+  synthetic: {
+    day: "2026-11-08",
+    tasks: [
+      {task: "daily_checkin", status: "already"},
+      {task: "paid_checkin", status: "already"},
+      {task: "team_gift", status: "already"},
+      {task: "team_point_tiers", status: "claimed"},
+    ],
+  },
+  priorTier: {
+    day: "2026-11-09",
+    tasks: [
+      {task: "daily_checkin", status: "claimed"},
+      {task: "team_gift", status: "claimed"},
+      {task: "team_point_tiers", status: "already"},
+    ],
+  },
+};
 this.historyHTML = fallbackClaimDetails("synthetic");
+this.priorTierHTML = fallbackClaimDetails("priorTier");
 this.patchKey = SCHEDULE_TIME_FIELDS["fallback-claim-time"];
 `, context);
 assert.equal(context.defaultTime, "23:30");
 assert.equal(context.disabledTime, "");
 assert.equal(context.patchKey, "fallback_claim_time");
-assert(context.historyHTML.includes("2026-11-08") && context.historyHTML.includes("每日签到：已领取"));
+assert(context.historyHTML.includes("2026-11-08"));
+assert(context.historyHTML.includes("每日签到：今日已领"));
+assert(context.historyHTML.includes("消费签到：今日已领"));
+assert(context.historyHTML.includes("小队成行礼：此前已领"));
+assert(!context.historyHTML.includes("小队成行礼：今日"));
+assert(context.historyHTML.includes("小队积分档位奖励：已领取"));
+assert(context.priorTierHTML.includes("每日签到：已领取"));
+assert(context.priorTierHTML.includes("小队成行礼：已领取"));
+assert(context.priorTierHTML.includes("小队积分档位奖励：此前已领"));
+assert(!context.priorTierHTML.includes("小队积分档位奖励：今日"));
 '''
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     result = subprocess.run([shutil.which("node"), "-e", script, str(app)], capture_output=True, text=True, encoding="utf-8")
@@ -685,7 +739,7 @@ def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrati
     )
     assert card_data["members"][0]["supercore_rewards_text"] == "每日登录礼✓ 每日分享礼✓"
     rendered_html = SandboxedEnvironment(autoescape=False).from_string(tmpl).render(**card_data)
-    assert "每日登录礼✓ 每日分享礼✓" in rendered_html
+    assert '<span class="supercore-claimed">每日登录礼✓</span> <span class="supercore-claimed">每日分享礼✓</span>' in rendered_html
 
     # 到 20:50 默认时刻时，已领项目不再请求
     plugin.client.calls.clear()

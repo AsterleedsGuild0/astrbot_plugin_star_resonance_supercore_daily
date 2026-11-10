@@ -832,6 +832,8 @@ function mappingEditor(team) {
 }
 
 
+const MONTHLY_TASK_IDS = new Set(["team_gift", "team_point_tiers"]);
+
 function fallbackClaimDetails(owner) {
   const entry = state.overview?.fallback_claims?.[owner];
   if (!entry) return "";
@@ -865,8 +867,6 @@ function memberRow(member, team) {
     ${fallbackClaimDetails(member.uid)}
   </li>`;
 }
-
-const MONTHLY_TASK_IDS = new Set(["team_gift", "team_point_tiers"]);
 
 function personalMonthDay(entry, member) {
   const explicit = entry?.gift_claimed_date || member?.gift_claimed_date;
@@ -1423,7 +1423,7 @@ function claimStatusText(rowOrOwner) {
   const map = {
     pending: "领取中",
     claimed: "已领取",
-    already: "今日已领",
+    already: MONTHLY_TASK_IDS.has(entry.task) ? "此前已领" : "今日已领",
     not_logged_in: "尚未登录游戏",
     invalid_credential: "凭证失效",
     unconfirmed: "未确认",

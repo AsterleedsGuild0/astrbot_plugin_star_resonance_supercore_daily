@@ -523,3 +523,17 @@ def test_issue48_status_card_supercore_gold_border():
         assert 'class="avatar group-avatar is-supercore"' in html
         assert 'class="avatar activity-avatar is-supercore"' in html
         assert html.count('class="identity-avatar is-supercore"') == 1
+    tmpl, data = status_card(
+        team=roster,
+        rows=rows,
+        user_prefs=prefs,
+        supercore_rewards_today={
+            "1002": {
+                "daily_login_reward": {"status": "claimed"},
+                "daily_task": {"status": "already"},
+            }
+        },
+    )
+    html = render(tmpl, data)
+    assert ".supercore-claimed { color: var(--signed); font-weight: 500; white-space: nowrap; }" in html
+    assert '<span class="supercore-claimed">每日登录礼✓</span> <span class="supercore-claimed">每日分享礼✓</span>' in html

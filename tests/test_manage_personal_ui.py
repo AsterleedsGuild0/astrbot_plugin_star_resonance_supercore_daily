@@ -62,7 +62,17 @@ assert(html.includes('本月奖励'));
 assert(html.includes('已领取（11-08）'));
 assert(html.includes('未开放（每月 8 日起）'));
 assert(!html.includes('小队成行礼：'));
-assert(!html.includes('小队积分档位奖励：'));
+vm.runInContext(`
+state.overview.fallback_claims = {[this.owner]: {day: '2026-11-09', tasks: [{task: 'daily_checkin', status: 'already'}, {task: 'team_gift', status: 'already'}, {task: 'team_point_tiers', status: 'already'}]}};
+renderTeams();
+`, context);
+html = elements['teams-content'].innerHTML;
+assert(html.includes('最近兜底 · 2026-11-09（北京时间）'));
+assert(html.includes('<li>每日签到：今日已领</li>'));
+assert(html.includes('<li>小队成行礼：此前已领</li>'));
+assert(html.includes('<li>小队积分档位奖励：此前已领</li>'));
+assert(!html.includes('小队成行礼：今日'));
+assert(!html.includes('小队积分档位奖励：今日'));
 assert(html.includes('class="personal-tier is-claimed" title="10 分档：已领取"'));
 assert(html.includes('class="personal-tier is-unclaimed" title="50 分档：已达成未领取"'));
 assert(html.includes('class="personal-tier is-claimed" title="100 分档：已领取"'));

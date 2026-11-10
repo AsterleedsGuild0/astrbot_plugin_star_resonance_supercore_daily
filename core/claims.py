@@ -206,6 +206,8 @@ def panel_task_message(task: str, status: str) -> str:
     """Return daily sign-in copy for `daily_checkin` and general copy for other tasks."""
     if task == "daily_checkin":
         return CLAIM_MESSAGES.get(status, CLAIM_MESSAGES["failed"])
+    if status == "already" and task in CONDITIONAL_PANEL_TASKS:
+        return "此前已领"
     if status == "ineligible" and task in CONDITIONAL_PANEL_TASKS:
         # 这两个任务的「不可领」有两种含义，分开说清才不会被误当成失败。
         return "未开放或未达成，当前无可领项"
