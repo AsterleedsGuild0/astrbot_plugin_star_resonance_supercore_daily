@@ -15,7 +15,7 @@ const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
 const full = fs.readFileSync(process.argv[1], "utf8");
 const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
 const schedule = full.split("/* ------------------------------------------------------------------ 定时与设置 */")[1].split("/* ------------------------------------------------------------------ 居中确认弹窗 */")[0];
-const handler = full.slice(full.indexOf('$("schedule-form").addEventListener("click"'), full.indexOf('$("schedule-form").addEventListener("submit"'));
+const handler = full.slice(full.indexOf('$("schedule-form").addEventListener("change"'), full.indexOf('$("schedule-form").addEventListener("submit"'));
 const elements = {}, listeners = {}, posted = [];
 let fail = false;
 const saved = {daily_claim_enabled: true, supercore_rewards_enabled: true, fallback_daily_enabled: true, fallback_supercore_enabled: false,
@@ -47,9 +47,55 @@ assert(el("supercore-times-caption").textContent.includes("20:50"));
 assert.equal(el("fallback-supercore-enabled").getAttribute("aria-checked"), "false");
 const click = async (id, keyboard = false, track = true) => {
   const button = el(id);
-  await listeners["schedule-form:click"]({detail: keyboard ? 0 : 1, target: {closest: selector => selector === "[data-schedule-switch]" ? button : track ? {} : null}});
+  await listeners["schedule-form:click"]({detail: keyboard ? 0 : 1, target: {closest: selector => selector === "[data-schedule-switch]" ? button : selector === ".switch-track" && track ? {} : null}});
 };
 (async () => {
+  for (const daily of [false, true]) for (const supercore of [false, true]) {
+    for (const dailyFallback of [true, false]) for (const supercoreFallback of [true, false]) {
+      Object.assign(saved, {daily_claim_enabled: daily, supercore_rewards_enabled: supercore,
+        fallback_daily_enabled: dailyFallback, fallback_supercore_enabled: supercoreFallback});
+      await context.loadOverview();
+      for (const [id, parent, preference] of [["fallback-daily-enabled", daily, dailyFallback], ["fallback-supercore-enabled", supercore, supercoreFallback]]) {
+        assert.equal(el(id).getAttribute("aria-checked"), String(parent && preference), `${id}: parent=${parent}, saved=${preference}`);
+        assert.equal(el(id).disabled, !parent);
+        const warning = el(id === "fallback-daily-enabled" ? "fallback-daily-help-warning" : "fallback-supercore-help-warning");
+        assert.equal(warning.hidden, parent);
+        if (!parent) {
+          assert(warning.textContent.includes(id === "fallback-daily-enabled" ? "普通自动签到功能已关闭" : "超核专属奖励功能已关闭"));
+          const count = posted.length;
+          await click(id, true);
+          assert.equal(posted.length, count, "disabled fallback must not save");
+        }
+      }
+      assert.equal(saved.fallback_daily_enabled, dailyFallback);
+      assert.equal(saved.fallback_supercore_enabled, supercoreFallback);
+      assert.equal(el("fallback-claim-time").disabled, !daily && !supercore);
+      assert.equal(el("fallback-claim-time").value, "23:30");
+      if (!daily && !supercore) {
+        const count = posted.length;
+        await listeners["schedule-form:change"]({target: el("fallback-claim-time")});
+        assert.equal(posted.length, count, "disabled time picker must not save");
+      }
+      assert.equal(el("fallback-disabled-note").hidden, daily && supercore);
+      if (!daily) assert(el("fallback-disabled-note").textContent.includes("普通自动签到功能已关闭"));
+      if (!supercore) assert(el("fallback-disabled-note").textContent.includes("超核专属奖励功能已关闭"));
+    }
+  }
+  Object.assign(saved, {daily_claim_enabled: true, supercore_rewards_enabled: true,
+    fallback_daily_enabled: true, fallback_supercore_enabled: false});
+  await context.loadOverview();
+  assert.equal(posted.length, 0, "rendering must preserve stored preferences without writes");
+  const helpOpened = [];
+  context.toggleNotifyHelp = button => { helpOpened.push(button.id); };
+  Object.assign(saved, {daily_claim_enabled: false, supercore_rewards_enabled: false});
+  await context.loadOverview();
+  for (const id of ["fallback-daily-help-button", "fallback-supercore-help-button"]) {
+    await listeners["schedule-form:click"]({target: {closest: selector => selector === "[data-schedule-help]" ? el(id) : null}});
+  }
+  assert.deepEqual(helpOpened, ["fallback-daily-help-button", "fallback-supercore-help-button"]);
+  assert.equal(posted.length, 0, "help remains available for paused controls without changing settings");
+  Object.assign(saved, {daily_claim_enabled: true, supercore_rewards_enabled: true});
+  await context.loadOverview();
   assert.equal(el("claim-times-caption").textContent, "推算的领取时刻 · 北京时间 (下次执行：今天 16:50)");
   assert(el("supercore-time-list").innerHTML.includes("09:51"));
   for (const kind of ["claim", "supercore"]) {
@@ -89,7 +135,7 @@ const click = async (id, keyboard = false, track = true) => {
   posted.length = 0;
   await click("daily-claim-enabled", false, false);
   assert.equal(posted.length, 0, "clicking text must not toggle the control");
-  for (const [id, key] of [["daily-claim-enabled", "daily_claim_enabled"], ["supercore-rewards-enabled", "supercore_rewards_enabled"], ["fallback-daily-enabled", "fallback_daily_enabled"], ["fallback-supercore-enabled", "fallback_supercore_enabled"]]) {
+  for (const [id, key] of [["fallback-daily-enabled", "fallback_daily_enabled"], ["fallback-supercore-enabled", "fallback_supercore_enabled"], ["daily-claim-enabled", "daily_claim_enabled"], ["supercore-rewards-enabled", "supercore_rewards_enabled"]]) {
     const old = saved[key];
     await click(id, true);
     assert.equal(JSON.stringify(posted.at(-1)), JSON.stringify({path: "panel/settings", body: {[key]: !old}}));
@@ -104,6 +150,18 @@ const click = async (id, keyboard = false, track = true) => {
   assert.equal(el("supercore-rewards-enabled").getAttribute("aria-checked"), "false");
   assert.equal(el("supercore-rewards-enabled").disabled, false);
   assert(el("schedule-error").textContent.includes("synthetic save failure"));
+  fail = false;
+  Object.assign(saved, {daily_claim_enabled: true, fallback_daily_enabled: false});
+  await context.loadOverview();
+  context.loadOverview = async () => {
+    saved.daily_claim_enabled = false;
+    context.data.settings = {...saved};
+    context.restore();
+  };
+  await click("fallback-daily-enabled", true);
+  assert.equal(saved.fallback_daily_enabled, true);
+  assert.equal(el("fallback-daily-enabled").getAttribute("aria-checked"), "false");
+  assert.equal(el("fallback-daily-enabled").disabled, true, "save completion must respect a concurrently paused parent");
 })().catch(error => {console.error(error); process.exit(1);});
 '''
     result = subprocess.run([shutil.which("node"), "-e", script, str(app)], capture_output=True, text=True, encoding="utf-8", errors="replace")

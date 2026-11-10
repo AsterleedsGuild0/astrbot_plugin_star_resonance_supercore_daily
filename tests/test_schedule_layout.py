@@ -100,6 +100,38 @@ def test_claim_cards_have_one_caption_and_note_above_chips_and_personal_entry_be
     assert "padding-inline: 11px;" in re.search(r"\.time-chip\.is-derived\s*\{([^}]+)\}", css)[1]
 
 
+def test_fallback_help_follows_each_switch_and_explains_only_its_parent():
+    card = schedule_cards()[3]
+    assert card[0].find(".//*[@data-schedule-help]") is None
+    controls = card[1][1]
+    assert not any(has_class(node, "switch-note") for node in controls.iter())
+    rows = list(controls[0])
+    assert len(rows) == 2
+    source = (ROOT / "index.html").read_text(encoding="utf-8")
+    for row, kind, parent, other in zip(rows, ["daily", "supercore"], ["启用普通自动签到", "启用超核专属奖励"], ["启用超核专属奖励", "启用普通自动签到"]):
+        assert has_class(row, "schedule-switch-help")
+        assert row[0].get("id") == f"fallback-{kind}-enabled"
+        help_button = row[1][0]
+        help_text = row[1][1]
+        assert "data-schedule-help" in help_button.attrib
+        assert "disabled" not in help_button.attrib
+        assert help_button.get("aria-controls") == f"fallback-{kind}-help"
+        assert help_button.get("aria-describedby") == help_text.get("id")
+        assert help_button.get("aria-expanded") == "false"
+        assert help_text.get("role") == "tooltip"
+        assert "hidden" in help_text.attrib
+        warning = help_text.find(f".//*[@id='fallback-{kind}-help-warning']")
+        assert warning is not None and has_class(warning, "notify-help-warning")
+        assert "hidden" in warning.attrib
+        help_source = source.split(f'id="fallback-{kind}-help"', 1)[1].split("</div>", 1)[0]
+        for text in [parent, "原设置保留", "重新启用后恢复", "全程不发送群消息", "不得晚于 23:45"]:
+            assert text in help_source
+        assert other not in help_source
+    note = card[1][2].find(".//*[@id='fallback-disabled-note']")
+    assert note is not None and has_class(note, "notify-warn")
+    assert "hidden" in note.attrib
+
+
 def test_notice_palette_and_responsive_card_layout():
     css = (ROOT / "style.css").read_text(encoding="utf-8")
     notice = re.search(r"\.notify-warn\s*\{([^}]+)\}", css)[1]

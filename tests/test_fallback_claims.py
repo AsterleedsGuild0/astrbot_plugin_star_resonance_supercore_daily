@@ -279,7 +279,8 @@ def test_fallback_has_its_own_schedule_card_and_scope_description():
     for number, (card, title) in enumerate(zip(cards, (
         "签到提醒", "普通自动签到", "超核专属奖励", "兜底领取", "月末总结", "活动地址巡检",
     )), 1):
-        assert f'<span class="schedule-index">{number:02d}</span>{title}</legend>' in card
+        legend = card.split("</legend>", 1)[0]
+        assert f'<span class="schedule-index">{number:02d}</span>{title}' in legend
     automatic, supercore, fallback = cards[1:4]
     assert 'id="supercore-time-source"' not in automatic
     assert 'id="supercore-time-source"' in supercore
