@@ -5141,7 +5141,7 @@ class SupercoreCheckin(Star):
             self._append_text(chain, "\n")
             chain.append(Comp.Image.fromURL(card_url) if card_url.startswith("http") else Comp.Image.fromFileSystem(card_url))
         activity_url = (settings.get("activity_url") or "").strip()
-        if activity_url and (card_url or not registered):
+        if activity_url and (card_url or not registered or reward_rows or claimed_rows):
             chain.append(Comp.Plain("\n" + activity_url))
         umo = team["umo"] if registered else f"{platform_id}:GroupMessage:{group_id}"
         if not await self._send_chain(umo, chain):

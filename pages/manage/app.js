@@ -1929,12 +1929,26 @@ function toggleNotifyHelp(button) {
 function notifyViewTabsHTML(data) {
   const groups = (data.groups || []).length;
   const people = (data.people || []).length;
-  const tab = (id, label, count) => `<button class="notify-view-tab" type="button"
-    role="tab" aria-selected="${notifications.view === id ? "true" : "false"}"
-    data-action="notify-view" data-view="${id}">${esc(label)}<span class="num">${count}</span></button>`;
-  return `<div class="notify-view-tabs" role="tablist" aria-label="通知视图">
-    ${tab("groups", "按群", groups)}
-    ${tab("people", "按成员", people)}
+  const tab = (id, label, count, unit, hint, icon) => {
+    const selected = notifications.view === id;
+    return `<button class="notify-view-tab" type="button"
+      role="tab" aria-selected="${selected ? "true" : "false"}"
+      data-action="notify-view" data-view="${id}">
+      <span class="notify-view-icon">${icon}</span>
+      <span class="notify-view-copy">
+        <span class="notify-view-title">${esc(label)} <span class="num">${count} ${unit}</span></span>
+        <span class="notify-view-hint">${esc(hint)}</span>
+      </span>
+      ${selected ? '<span class="notify-view-current" aria-hidden="true">当前</span>' : ""}
+    </button>`;
+  };
+  return `<div class="notify-view-switcher">
+    <div class="notify-view-heading"><strong>通知设置方式</strong><span>点击切换维度</span></div>
+    <div class="notify-view-tabs" role="tablist" aria-label="通知视图">
+      ${tab("groups", "按群", groups, "个群", "管理群通知", ICONS.people)}
+      ${tab("people", "按成员", people, "人", "管理个人通知", ICONS.person)}
+    </div>
+    <p class="notify-view-priority"><strong>群设置优先：</strong>群关闭某项通知后，该群内对应的个人通知也会关闭。个人原设置不变，群重新开启后按原设置生效。</p>
   </div>`;
 }
 
@@ -2105,8 +2119,16 @@ function notifyPersonEditorHTML(person, data) {
   const membershipNote = membershipUnknown
     ? '<p class="notify-warn">部分群的成员名单读取失败或成员数据未就绪，暂不显示这些群。</p>' : "";
   const subscribed = Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [];
-  const chips = groups.length
-    ? groups.map((group) => {
+  const hiddenSubscription = subscribed.some((pair) => !previewGroups.some((group) =>
+    String(group.platform_id) === String(pair.platform_id) && String(group.group_id) === String(pair.group_id),
+  ));
+  const hiddenSubscriptionNote = hiddenSubscription
+    ? '<p class="notify-warn">未显示的历史订阅会保留，只有确认成员在群时才会实际投递。</p>' : "";
+  const emptyDelivery = !platformGroups.length ? "没有已绑定的群可订阅。"
+    : membershipUnknown ? "暂无法确认成员所在的群，无法选择投递范围。"
+    : "该成员不在任何已绑定群，无法选择投递范围。";
+  const chips = previewGroups.length
+    ? previewGroups.map((group) => {
       const key = `${group.platform_id}:${group.group_id}`;
       const active = subscribed.some((pair) => `${pair.platform_id}:${pair.group_id}` === key);
       const label = group.group_name ? `${group.group_name}（${group.group_id}）` : String(group.group_id);
@@ -2116,7 +2138,7 @@ function notifyPersonEditorHTML(person, data) {
         ${esc(label)}${active ? ICONS.check : ""}
       </button>`;
     }).join("")
-    : '<p class="list-empty">没有已绑定的群可订阅。</p>';
+    : `<p class="list-empty">${emptyDelivery}</p>`;
   const teams = Array.isArray(person.teams) ? person.teams : [];
   const queue = teams.length
     ? teams.map((team) => {
@@ -2140,8 +2162,9 @@ function notifyPersonEditorHTML(person, data) {
       </fieldset>
       <fieldset class="notify-fieldset">
         <legend>投递范围</legend>
-        <p class="section-note">决定在哪些群 @ 他。一个都不选时，他在任何群都不会被 @。</p>
+        <p class="section-note">决定在哪些群 @ 该成员。未订阅任何群时，不会在任何群 @ 该成员。</p>
         <div class="notify-chip-list">${chips}</div>
+        ${membershipNote}${hiddenSubscriptionNote}
         <div class="notify-fieldset-row">
           ${notifyOption({
             id: "notify_card",
@@ -2502,6 +2525,7 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
   if (action === "notify-view") {
     notifications.view = target.dataset.view === "people" ? "people" : "groups";
     renderNotifications();
+    $("notify-content")?.querySelector(`[data-action="notify-view"][data-view="${notifications.view}"]`)?.focus();
     return;
   }
   if (action === "notify-toggle-group-sub") {
@@ -2546,6 +2570,12 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     const pair = String(target.dataset.pair || "");
     if (!pair.includes(":")) return;
     const [platformId, groupId] = pair.split(":");
+    const person = (notifications.data?.people || []).find(
+      (row) => row.qq === editor.qq && row.platform_id === editor.platform,
+    );
+    if (!person || !notifyPersonPreviewGroups(person, notifications.data).some(
+      (group) => String(group.platform_id) === platformId && String(group.group_id) === groupId,
+    )) return;
     const exists = editor.notifyGroups.some(
       (item) => String(item.platform_id) === platformId && String(item.group_id) === groupId,
     );
