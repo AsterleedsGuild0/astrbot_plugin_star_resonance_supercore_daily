@@ -19,7 +19,6 @@ from .claims import (
     PANEL_TASK_IDS,
     SUPERCORE_EXCLUSIVE_FLOW_KEYS,
     SUPERCORE_REWARD_TASK_IDS,
-    SUPERCORE_REWARD_TASKS,
     claim_outcome,
     supercore_identity_from_payload,
 )
@@ -1513,17 +1512,6 @@ class ActivityService:
                                         claim_day,
                                         "already",
                                     )
-                                    if slot is not None:
-                                        quota, sc_rows = (
-                                            await self._claim_post_checkin_supercore_with_quota(
-                                                record,
-                                                quota,
-                                                team_id=team_id,
-                                                claim_day=claim_day,
-                                            )
-                                        )
-                                        if sc_rows:
-                                            result["supercore_rewards"] = sc_rows
                                 elif not qualified:
                                     result["status"] = "not_logged_in"
                                 else:
@@ -1568,18 +1556,6 @@ class ActivityService:
                                                 claim_day,
                                                 result["status"],
                                             )
-                                            if slot is not None:
-                                                confirmed, sc_rows = (
-                                                    await self._claim_post_checkin_supercore_with_quota(
-                                                        record,
-                                                        confirmed,
-                                                        team_id=team_id,
-                                                        claim_day=claim_day,
-                                                        wrote=True,
-                                                    )
-                                                )
-                                                if sc_rows:
-                                                    result["supercore_rewards"] = sc_rows
                                 self._used(record)
                         except CredentialError as error:
                             if error.category == "network":
@@ -1629,7 +1605,6 @@ class ActivityService:
         team_id: str | None = None,
         fallback: bool = False,
         manual: bool = False,
-        follow_up_supercore: bool = False,
     ) -> dict:
         """Run selected panel tasks with the owner's own credential and owner lock.
 
@@ -1792,21 +1767,6 @@ class ActivityService:
                         status, quota = await self._panel_daily(
                             record, quota, team_id, send_write
                         )
-                        if follow_up_supercore and status in {"claimed", "already"}:
-                            quota, sc_rows = (
-                                await self._claim_post_checkin_supercore_with_quota(
-                                    record,
-                                    quota,
-                                    team_id=team_id,
-                                    claim_day=timeutil.today(at),
-                                    interval=interval,
-                                    sleep=wait,
-                                    wrote=wrote,
-                                )
-                            )
-                            if sc_rows:
-                                wrote = True
-                                result["supercore_rewards"] = sc_rows
                     elif task == "daily_task":
                         status, quota = await self._panel_share(
                             record, quota, team_id, flows, send_write
@@ -2220,108 +2180,6 @@ class ActivityService:
         if final_status in {"claimed", "already"}:
             self.store.record_flow_ineligible(owner, int(flow), claim_day, final_status)
         return final_status, confirmed
-
-    async def _claim_post_checkin_supercore_with_quota(
-        self,
-        record: dict,
-        quota: dict,
-        *,
-        team_id: str | None,
-        claim_day: str,
-        interval: float = 1.0,
-        sleep=None,
-        wrote: bool = False,
-    ) -> tuple[dict, list[tuple[str, str]]]:
-        """每日签到成功或首次确认已签后，复用当前凭证与 quota 顺带领取本人已开启的超核专属奖励。"""
-        owner = str(record["owner_qq"])
-        platforms = self._owner_platforms(record, team_id)
-        supercore_plat = next(
-            (
-                plat
-                for plat in platforms
-                if self.store.supercore_identity(plat, owner)["status"] == "supercore"
-            ),
-            None,
-        )
-        if supercore_plat is None:
-            return quota, []
-        effective = self.store.effective_supercore_reward_times(supercore_plat, owner)
-        allowed = self.scope()["allowed"]
-        candidates: list[tuple[str, list[int]]] = []
-        for task in SUPERCORE_REWARD_TASKS:
-            task_id = task["id"]
-            if not effective.get(task_id):
-                continue
-            flow_ids = [int(allowed[k]) for k in task["keys"] if allowed.get(k)]
-            if len(flow_ids) != len(task["keys"]):
-                continue
-            if any(_hold_remain(quota, fid) is None for fid in flow_ids):
-                continue
-            candidates.append((task_id, flow_ids))
-        if not candidates:
-            return quota, []
-        if not self.store.begin_post_checkin_supercore(owner, claim_day):
-            return quota, []
-        wait = self._sleep if sleep is None else sleep
-
-        async def send_write(active_record, flow, *, daily_flow_id=None):
-            nonlocal wrote
-            conclusion = self.store.flow_conclusion(owner, int(flow), claim_day)
-            if conclusion is not None:
-                return "already" if conclusion in {"claimed", "already"} else conclusion
-            if wrote:
-                await wait(interval)
-            wrote = True
-            return await self._write_outcome(
-                active_record, flow, daily_flow_id=daily_flow_id, team_id=team_id
-            )
-
-        sc_results: list[tuple[str, str]] = []
-        for task_id, flow_ids in candidates:
-            if (
-                self.store.supercore_identity(supercore_plat, owner)["status"]
-                == "non_supercore"
-            ):
-                break
-            if all(
-                self.store.flow_conclusion(owner, fid, claim_day) is not None
-                for fid in flow_ids
-            ):
-                continue
-            if not self.store.begin_supercore_reward(owner, task_id, day=claim_day):
-                continue
-            try:
-                if task_id == "daily_task":
-                    status, quota = await self._panel_share(
-                        record, quota, team_id, flow_ids, send_write
-                    )
-                else:
-                    status, quota = await self._panel_rewards(
-                        record,
-                        quota,
-                        team_id,
-                        flow_ids,
-                        send_write,
-                        respect_day_conclusion=True,
-                    )
-            except (CredentialError, ActivityError) as error:
-                if isinstance(error, ActivityError) and error.code == "invalid_credential":
-                    status = "invalid_credential"
-                elif isinstance(error, ActivityError) and error.code == "missing_role":
-                    status = "no_role"
-                else:
-                    status = "failed"
-            self.store.finish_supercore_reward(owner, task_id, status, day=claim_day)
-            logger.info(
-                "[超核签到] 超核奖励领取 owner=%s task=%s status=%s",
-                owner,
-                task_id,
-                status,
-            )
-            sc_results.append((task_id, status))
-            if status in {"not_supercore", "invalid_credential"}:
-                break
-        return quota, sc_results
 
     async def _panel_share(
         self, record: dict, quota: dict, team_id: str | None, flow_ids: list[int], send_write

@@ -3096,7 +3096,8 @@ function renderScheduleNotifyNotes() {
   const groups = state.groupNotify || [];
   const definitions = [
     ["checkin-muted-note", ["checkin", "all_done", "tier_congrats"]],
-    ["claim-notify-note", ["rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential"]],
+    ["claim-notify-note", ["rewards", "auto_claimed", "failure", "invalid_credential"]],
+    ["supercore-notify-note", ["supercore_failure", "invalid_credential"]],
     ["monthly-notify-note", ["monthly_summary"]],
   ];
   const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示", monthly_summary: "月度总结"};
@@ -3127,8 +3128,28 @@ function renderLinkChecks() {
     : '<li class="list-empty">没有巡检时刻，链接缺失时不会提醒管理员。</li>';
 }
 
+const SCHEDULE_SWITCH_FIELDS = {
+  "daily-claim-enabled": "daily_claim_enabled",
+  "supercore-rewards-enabled": "supercore_rewards_enabled",
+  "fallback-daily-enabled": "fallback_daily_enabled",
+  "fallback-supercore-enabled": "fallback_supercore_enabled",
+};
+
 function fillSchedule() {
   const settings = state.overview.settings;
+  for (const [id, key] of Object.entries(SCHEDULE_SWITCH_FIELDS)) setSwitch(id, settings[key] !== false);
+  const schedule = state.overview.schedule || {};
+  for (const [id, key, enabled] of [
+    ["daily-claim-next", "next_claim", settings.daily_claim_enabled],
+    ["supercore-reward-next", "next_supercore_reward", settings.supercore_rewards_enabled],
+  ]) {
+    const note = $(id);
+    if (!note) continue;
+    const target = schedule[key];
+    note.textContent = enabled === false ? "已暂停自动领取（含此类兜底）" : target
+      ? `下次执行：${relativeDay(target, state.overview.now || new Date().toISOString()).day} ${relativeDay(target, state.overview.now || new Date().toISOString()).time}（北京时间）`
+      : "暂无待执行任务，个人关闭或当天已有结论的项目不会重复领取。";
+  }
   state.times = [...(settings.reminder_times || [])].sort();
   renderTimes();
   state.linkChecks = [...(settings.activity_link_check_times || [])].sort();
@@ -3804,6 +3825,21 @@ $("schedule-form").addEventListener("change", (event) => {
   const key = SCHEDULE_TIME_FIELDS[event.target.id];
   if (!key) return;
   patchSchedule(key, event.target.value);
+});
+$("schedule-form").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-schedule-switch]");
+  if (!button || button.disabled) return;
+  if (event.detail !== 0 && !event.target.closest(".switch-track")) return;
+  const key = SCHEDULE_SWITCH_FIELDS[button.id];
+  if (!key) return;
+  button.disabled = true;
+  try {
+    const next = !switchState(button.id);
+    setSwitch(button.id, next);
+    await patchSchedule(key, next);
+  } finally {
+    button.disabled = false;
+  }
 });
 $("schedule-form").addEventListener("submit", (event) => event.preventDefault());
 $("settings-form").addEventListener("submit", (event) => event.preventDefault());

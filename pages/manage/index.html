@@ -113,8 +113,14 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">02</span>自动签到</legend>
-                <p class="section-note">每个领取时刻为小队成员和独立成员尝试每日签到、消费签到、8 日起的成行礼及本人小队已达成档位。关闭「自动领取范围」时，个人路径只领每日签到。</p>
+                <legend><span class="schedule-index">02</span>普通自动签到</legend>
+                <p class="section-note">独立尝试每日签到积分；「自动领取范围」开启时包含成行礼与已达档位礼包。消费签到按个人设置在兜底或末次时刻执行，不触发超核专属奖励。</p>
+                <button class="switch" type="button" id="daily-claim-enabled" role="switch" aria-checked="true" data-schedule-switch="daily_claim_enabled">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">启用普通自动签到</span>
+                  <span class="switch-note">关闭同时暂停普通项目的兜底领取，原时刻与个人设置保留；不影响手动代领和超核奖励。</span>
+                </button>
+                <small class="field-note" id="daily-claim-next"></small>
                 <p class="notify-warn" id="claim-notify-note" hidden></p>
                 <div class="field-row claim-source">
                   <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
@@ -134,22 +140,46 @@
                   <ul class="time-list" id="claim-time-list"></ul>
                 </div>
                 <small class="field-note" id="claim-times-note">跟随提醒时刻推算；改上面的分钟数后点「保存」生效。</small>
-                <div class="field-row">
-                  <label class="field"><span>超核奖励默认时刻</span><input type="time" id="supercore-reward-default-time" step="60" /></label>
-                </div>
-                <small class="field-note">默认 20:50；超核成员签到成功或首次确认已签后顺带领取已开启的专属奖励，到此时刻还没领到会再试一次（个人设置优先）。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">03</span>兜底领取</legend>
+                <legend><span class="schedule-index">03</span>超核专属奖励</legend>
+                <p class="notify-warn" id="supercore-notify-note" hidden></p>
+                <p class="section-note">独立按生效时刻领取登录礼、分享礼和累登礼，不再随普通签到提前领取。消费礼与累充礼默认关闭，个人设置优先。</p>
+                <button class="switch" type="button" id="supercore-rewards-enabled" role="switch" aria-checked="true" data-schedule-switch="supercore_rewards_enabled">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">启用超核专属奖励</span>
+                  <span class="switch-note">关闭同时暂停超核项目的兜底领取，个人时刻与通知设置保留；不影响手动代领和普通签到。</span>
+                </button>
+                <div class="field-row">
+                  <label class="field"><span>超核奖励默认时刻</span><input type="time" id="supercore-reward-default-time" step="60" /></label>
+                </div>
+                <small class="field-note">默认 20:50；留空关闭默认时刻，个人显式时刻仍可生效。各类奖励可在凭证页按人修改或关闭。</small>
+                <small class="field-note" id="supercore-reward-next"></small>
+                <button class="btn btn-quiet" type="button" data-goto="credentials">查看个人奖励时刻</button>
+              </fieldset>
+
+              <fieldset class="schedule-card">
+                <legend><span class="schedule-index">04</span>兜底领取</legend>
                 <p class="section-note">为小队成员和独立成员补领当天尚未领到的项目，独立于常规自动签到时刻运行，全程不发送群消息。</p>
-                <p class="section-note">领取范围：每日签到、消费签到；「自动领取范围」开启时包含成行礼与已达档位礼包。已确认超核成员还会补领本人已开启且到点的专属奖励。</p>
+                <div class="switch-list">
+                  <button class="switch" type="button" id="fallback-daily-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_daily_enabled">
+                    <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                    <span class="switch-label">补领普通签到与小队奖励</span>
+                    <span class="switch-note">每日签到、本人开启的消费签到；按「自动领取范围」包含成行礼与档位礼包。受普通自动签到总开关控制。</span>
+                  </button>
+                  <button class="switch" type="button" id="fallback-supercore-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_supercore_enabled">
+                    <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                    <span class="switch-label">补领超核专属奖励</span>
+                    <span class="switch-note">仅补领已确认超核成员本人已开启、已到点的项目。受超核专属奖励总开关控制。</span>
+                  </button>
+                </div>
                 <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
                 <small class="field-note">默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">04</span>月末总结</legend>
+                <legend><span class="schedule-index">05</span>月末总结</legend>
                 <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
                 <p class="notify-warn" id="monthly-notify-note" hidden></p>
                 <div class="field-row">
@@ -160,7 +190,7 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">05</span>活动地址巡检</legend>
+                <legend><span class="schedule-index">06</span>活动地址巡检</legend>
                 <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
                 <p class="notify-warn" id="link-notify-note" hidden></p>
                 <ul class="time-list" id="link-check-list"></ul>
@@ -239,7 +269,7 @@
             <div>
               <h2 class="section-title">账号与凭证</h2>
               <p class="section-note">扫码账号与群内 QQ 分开展示，每个账号只保留一份凭证（尚未加入活动小队的凭证标记为“无小队”，加入后自动切换）。超核专属奖励按人设置，修改即生效。</p>
-              <p class="credential-head-note">超核账号在每日签到后顺带领取已开启的专属奖励，并默认在 20:50（可在「定时」页修改默认时刻）对尚未领到的登录礼、分享礼和累登礼再试一次；消费礼、累充礼默认关闭。所有时刻均为北京时间。用户可在设置允许的私聊或已绑定群聊中发送“超核 删除凭证”，二次确认后删除副本；关闭的场景不能使用。删除副本不会撤销授权：手机 QQ → 设置 → 账号与安全 → 账号绑定与授权管理 → 移动应用与网络应用 → 解除「腾讯游戏超核玩家」；微信 → 设置 → 隐私 → 授权管理。</p>
+              <p class="credential-head-note">超核账号独立按个人生效时刻领取专属奖励，默认 20:50（可在「定时 → 超核专属奖励」修改默认时刻），不再随普通签到提前执行；消费礼、累充礼默认关闭。所有时刻均为北京时间。用户可在设置允许的私聊或已绑定群聊中发送“超核 删除凭证”，二次确认后删除副本；关闭的场景不能使用。删除副本不会撤销授权：手机 QQ → 设置 → 账号与安全 → 账号绑定与授权管理 → 移动应用与网络应用 → 解除「腾讯游戏超核玩家」；微信 → 设置 → 隐私 → 授权管理。</p>
             </div>
             <button class="btn btn-quiet" type="button" id="credentials-refresh">刷新列表</button>
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>

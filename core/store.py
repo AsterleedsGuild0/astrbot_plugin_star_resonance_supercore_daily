@@ -32,7 +32,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # 领取时刻来源：derive 沿用「提醒时刻前 N 分钟」，custom 用下面的独立列表。
     "claim_time_source": "derive",
     "claim_times": [],
+    "daily_claim_enabled": True,
+    "supercore_rewards_enabled": True,
     "fallback_claim_time": "23:30",
+    "fallback_daily_enabled": True,
+    "fallback_supercore_enabled": True,
     "supercore_reward_default_time": "20:50",
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
@@ -546,6 +550,10 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "private_login_enabled",
         "group_login_enabled",
         "auto_team_rewards",
+        "daily_claim_enabled",
+        "supercore_rewards_enabled",
+        "fallback_daily_enabled",
+        "fallback_supercore_enabled",
         "notify_link_missing",
     ):
         if type(merged.get(key)) is not bool:
@@ -1229,13 +1237,13 @@ class Store:
     ) -> dict[str, str]:
         """返回当前实际调度的五类超核专属奖励时刻：
 
-        - 身份为 non_supercore：全部暂停，不执行任何超核专属任务（原设置保留在 users.json）；
+        - 全局关闭或身份为 non_supercore：全部暂停，不执行任何超核专属任务（原设置保留在 users.json）；
         - 身份为 supercore：显式设置优先，未显式设置的项采用定时页设置的默认时刻（默认 20:50，消费礼/累充礼关闭）；
         - 身份为 unknown：只执行本人显式设置的时刻，默认值不生效。
         """
         prefs = self.user_settings(platform_id, owner_qq)
         status = prefs.get("supercore_status") or "unknown"
-        if status == "non_supercore":
+        if not self.settings_snapshot()["supercore_rewards_enabled"] or status == "non_supercore":
             return {task_id: "" for task_id in SUPERCORE_REWARD_TASK_IDS}
         stored = prefs.get("supercore_reward_times") or {}
         result: dict[str, str] = {}
@@ -2388,23 +2396,6 @@ class Store:
             if state_changed:
                 self._save_state()
 
-    def begin_post_checkin_supercore(
-        self, owner_qq: str, day: str | None = None
-    ) -> bool:
-        """记录当天首次确认每日已签后顺带触发超核专属奖励（每人每天最多触发一次顺带领取）。"""
-        with self._locked():
-            day = day or timeutil.today(self._clock())
-            bucket = self.state.setdefault("post_checkin_supercore", {})
-            for stale_day in [d for d in list(bucket) if d < day]:
-                bucket.pop(stale_day, None)
-            owners = bucket.setdefault(day, {})
-            key = str(owner_qq)
-            if key in owners:
-                return False
-            owners[key] = self._clock().isoformat(timespec="seconds")
-            self._save_state()
-            return True
-
     def begin_supercore_reward(
         self,
         owner_qq: str,
@@ -2416,7 +2407,7 @@ class Store:
         """占位执行超核专属奖励。
 
         默认同一天同一类只占位一次；当 `retry_unsettled=True`（个人奖励时刻兜底重试）时，
-        若此前顺带领取的结果为未完成（如 failed / unconfirmed / not_logged_in），允许再试一次。
+        若此前领取的结果为未完成（如 failed / unconfirmed / not_logged_in），允许再试一次。
         """
         with self._locked():
             day = day or timeutil.today(self._clock())
