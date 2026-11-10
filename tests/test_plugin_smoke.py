@@ -639,7 +639,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert f"version: {data['version']}" in metadata.splitlines()
     assert set(data["activity"]) == {"start", "end", "active", "days_left"}
     assert set(data["schedule"]) == {
-        "reminder_times", "next_reminder", "claim_times", "next_claim", "next_fallback_claim"
+        "reminder_times", "next_reminder", "claim_times", "next_claim", "next_supercore_reward", "next_fallback_claim"
     }
     assert "bindings" not in data["settings"]
     assert data["bindings"] == [{
@@ -801,20 +801,10 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     calls = []
 
     class Scheduler:
-        def __init__(self, name):
-            self.name = name
+        def reschedule(self, names):
+            calls.append(names)
 
-        async def stop(self):
-            calls.append((self.name, "stop"))
-
-        def start(self):
-            calls.append((self.name, "start"))
-
-        async def restart(self):
-            await self.stop()
-            self.start()
-
-    plugin._scheduler = Scheduler("reminder, daily_claim, congrats")
+    plugin._scheduler = Scheduler()
     result = panel_call(module, plugin, "panel_save_settings", body={
         "reminder_times": ["12:30"], "claim_times": ["12:35"], "bindings": [],
     })
@@ -825,8 +815,7 @@ def test_panel_settings_cannot_replace_bindings(tmp_path):
     assert plugin.store.settings_snapshot()["claim_time_source"] == "derive"
     assert plugin._claim_times() == ["12:20"]
     assert plugin.store.is_bound("aiocqhttp", "123456")
-    assert calls == [("reminder, daily_claim, congrats", "stop"),
-                     ("reminder, daily_claim, congrats", "start")]
+    assert calls == [{"reminder", "daily_claim", "paid_checkin"}]
 
 
 @pytest.mark.parametrize("method,args", [

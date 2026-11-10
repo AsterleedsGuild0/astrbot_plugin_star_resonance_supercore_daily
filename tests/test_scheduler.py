@@ -269,3 +269,65 @@ def test_two_instances_start_idempotently_and_stop_independently():
             await second.stop()
 
     asyncio.run(main())
+
+
+def test_reschedule_wakes_only_selected_waiting_runner():
+    async def main():
+        seen = {"daily": 0, "supercore": 0}
+
+        def next_time(name):
+            def get(now):
+                seen[name] += 1
+                return None
+            return get
+
+        async def sleep(delay):
+            await asyncio.Event().wait()
+
+        async def callback():
+            raise AssertionError("没有时刻不应执行")
+
+        scheduler = TaskScheduler([
+            ScheduledTask(name, next_time(name), callback)
+            for name in seen
+        ], sleep=sleep)
+        scheduler.start()
+        try:
+            for _ in range(10):
+                await asyncio.sleep(0)
+            scheduler.reschedule({"supercore"})
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert seen == {"daily": 1, "supercore": 2}
+        finally:
+            await scheduler.stop()
+    asyncio.run(main())
+
+
+def test_reschedule_does_not_cancel_running_callback():
+    async def main():
+        started, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def callback():
+            calls.append("start")
+            started.set()
+            await release.wait()
+            calls.append("finish")
+            completed.set()
+
+        scheduler = TaskScheduler([
+            ScheduledTask("daily", lambda now: now if not calls else None, callback),
+        ])
+        scheduler.start()
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            task = scheduler._runners["daily"]._task
+            scheduler.reschedule({"daily"})
+            assert scheduler._runners["daily"]._task is task
+            release.set()
+            await asyncio.wait_for(completed.wait(), 5)
+            assert calls == ["start", "finish"]
+        finally:
+            await scheduler.stop()
+    asyncio.run(main())

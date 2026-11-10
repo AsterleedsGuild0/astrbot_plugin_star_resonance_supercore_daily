@@ -319,7 +319,7 @@ def test_probing_on_save_startup_and_next_day_claim_slot(tmp_path, monkeypatch):
     asyncio.run(plugin._run_claims())
     assert 521976 not in plugin.client.calls
 
-    # 次日（11-06）09:50 第一个领取时刻：只对仍为 unknown 的 UNKNOWN_OWNER 补探测一次 521976
+    # 次日普通签到不探测超核身份；超核任务到默认时刻独立补探测。
     plugin.client.calls.clear()
     freeze_clock(
         module,
@@ -333,10 +333,19 @@ def test_probing_on_save_startup_and_next_day_claim_slot(tmp_path, monkeypatch):
             quota(0),
             team_info(UNKNOWN_OWNER, team_id=71001),
             quota(0),
-            envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}),
         ]
     )
     asyncio.run(plugin._run_claims())
+    assert 521976 not in plugin.client.calls
+    plugin.store.update_settings({"daily_claim_enabled": False})
+    plugin.store.set_supercore_reward_times("aiocqhttp", SUPERCORE_OWNER, {
+        "daily_login_reward": "", "daily_task": "", "login_streak_reward": "",
+    })
+    now = datetime(2026, 11, 6, 20, 50, tzinfo=module.timeutil.TZ)
+    assert plugin._next_supercore_reward_time(module.timeutil.now()).strftime("%H:%M") == "20:50"
+    freeze_clock(module, plugin, monkeypatch, now)
+    plugin.client.responses.append(envelope({"ret": 40006, "msg": "抱歉，仅限超核玩家才可参与"}))
+    asyncio.run(plugin._run_supercore_rewards())
     assert plugin.client.calls.count(521976) == 1
     assert (
         plugin.store.supercore_identity("aiocqhttp", UNKNOWN_OWNER)["status"]

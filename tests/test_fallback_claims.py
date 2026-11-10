@@ -275,20 +275,26 @@ def test_fallback_has_its_own_schedule_card_and_scope_description():
     root = Path(__file__).resolve().parents[1]
     html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
     cards = [part.split("</fieldset>", 1)[0] for part in html.split('<fieldset class="schedule-card">')[1:]]
-    assert len(cards) == 5
+    assert len(cards) == 6
     for number, (card, title) in enumerate(zip(cards, (
-        "签到提醒", "自动签到", "兜底领取", "月末总结", "活动地址巡检",
+        "签到提醒", "普通自动签到", "超核专属奖励", "兜底领取", "月末总结", "活动地址巡检",
     )), 1):
         assert f'<span class="schedule-index">{number:02d}</span>{title}</legend>' in card
-    automatic, fallback = cards[1:3]
+    automatic, supercore, fallback = cards[1:4]
+    assert 'id="supercore-reward-default-time"' not in automatic
+    assert 'id="supercore-reward-default-time"' in supercore
+    assert 'id="daily-claim-enabled"' in automatic
+    assert 'id="supercore-rewards-enabled"' in supercore
+    assert 'id="fallback-daily-enabled"' in fallback
+    assert 'id="fallback-supercore-enabled"' in fallback
     assert 'id="fallback-claim-time"' not in automatic
     assert 'id="claim-time-source"' in automatic
     assert 'id="fallback-claim-time"' in fallback
     assert 'id="claim-time-source"' not in fallback
     for text in (
-        "独立于常规自动签到时刻运行", "全程不发送群消息", "每日签到、消费签到",
-        "「自动领取范围」开启时包含成行礼与已达档位礼包",
-        "已确认超核成员", "本人已开启且到点的专属奖励",
+        "独立于常规自动签到时刻运行", "全程不发送群消息", "每日签到、本人开启的消费签到",
+        "按「自动领取范围」包含成行礼与档位礼包",
+        "已确认超核成员", "本人已开启、已到点的项目",
         "默认 23:30，留空关闭", "不得晚于 23:45", "必须早于月末失效解散时刻",
     ):
         assert text in fallback
@@ -477,18 +483,16 @@ def test_issue49_ac1_day_conclusion_deduplicates_across_all_auto_entries_and_res
         },
     )
 
-    # 09:50：每日签到成功 -> 紧接着顺带领取累登礼（7 天 remain=0 已领，15/28 天返回 40006 签到天数不足）
+    # 09:50 普通签到不领累登礼；20:50 超核任务再独立尝试 15/28 天档。
     plugin.client.responses.extend([
         team_info(owner),
         full_quota(daily_remain=1, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
         envelope({"ret": 0}),
         full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
-        envelope({"ret": 40006, "msg": "签到天数不足"}),
-        envelope({"ret": 40006, "msg": "签到天数不足"}),
     ])
     asyncio.run(plugin._run_claims())
-    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_15"]) == 1
-    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_28"]) == 1
+    assert TEST_FLOW_MAP["login_streak_15"] not in plugin.client.calls
+    assert TEST_FLOW_MAP["login_streak_28"] not in plugin.client.calls
 
     # 同一天 16:50（后续领取时刻）、20:50（超核奖励时刻）、23:30（晚间兜底）：均不再请求 15/28 天档
     plugin.client.calls.clear()
@@ -503,6 +507,16 @@ def test_issue49_ac1_day_conclusion_deduplicates_across_all_auto_entries_and_res
 
     plugin.client.calls.clear()
     freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 20, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(owner),
+        full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+        envelope({"ret": 40006, "msg": "签到天数不足"}),
+    ])
+    asyncio.run(plugin._run_supercore_rewards())
+    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_15"]) == 1
+    assert plugin.client.calls.count(TEST_FLOW_MAP["login_streak_28"]) == 1
+    plugin.client.calls.clear()
     asyncio.run(plugin._run_supercore_rewards())
     assert plugin.client.calls == []
 
@@ -537,7 +551,7 @@ def test_issue49_ac1_day_conclusion_deduplicates_across_all_auto_entries_and_res
 
     # 第二天（2026-11-09）：跨天结论失效（且旧桶随日期清理），会再次请求一次
     plugin.client.calls.clear()
-    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ))
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 20, 50, tzinfo=module.timeutil.TZ))
     plugin.client.responses.extend([
         team_info(owner),
         full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=1, streak_28_remain=1),
@@ -545,7 +559,7 @@ def test_issue49_ac1_day_conclusion_deduplicates_across_all_auto_entries_and_res
         envelope({"ret": 40006, "msg": "签到天数不足"}),
         full_quota(daily_remain=0, streak_7_remain=0, streak_15_remain=0, streak_28_remain=1),
     ])
-    asyncio.run(plugin._run_claims())
+    asyncio.run(plugin._run_supercore_rewards())
     assert TEST_FLOW_MAP["login_streak_15"] in plugin.client.calls
     assert TEST_FLOW_MAP["login_streak_28"] in plugin.client.calls
     assert "2026-11-08" not in plugin.store.state.get("ineligible_flows", {})
@@ -632,10 +646,10 @@ def test_issue49_ac2_paid_checkin_default_off_fallback_only_and_last_slot_when_f
     assert plugin.client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 1
 
 
-def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrations(
+def test_independent_supercore_schedule_card_badges_and_upgrade_migrations(
     tmp_path, monkeypatch
 ):
-    """#49 验收 3 & 4：超核签到后立即顺带领取专属奖励并在卡片显示 ✓，到点不重发；21:00 与失败提醒一次性升级迁移生效且不覆盖后续手动修改。"""
+    """普通签到不触发专属奖励，独立到点领取后显示 ✓；旧迁移仅一次且保留通知设置。"""
     from jinja2.sandbox import SandboxedEnvironment
     from core.store import Store
     from test_plugin_smoke import consume
@@ -679,7 +693,7 @@ def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrati
     assert reloaded_store.failure_notify_enabled("aiocqhttp", PERSONAL_OWNER) is False
     assert reloaded_store.effective_supercore_reward_times("aiocqhttp", PERSONAL_OWNER)["daily_login_reward"] == "21:00"
 
-    # 2) 验证小队超核成员签到成功后立即顺带领取每日登录礼与每日分享礼，状态卡片显示「每日登录礼✓ 每日分享礼✓」
+    # 2) 普通签到完成后不领取专属奖励；超核任务独立到点才领取。
     sub_dir = tmp_path / "live"
     sub_dir.mkdir()
     module, plugin, _ = prepare(sub_dir, monkeypatch, hour=9, minute=50, day=9)
@@ -697,25 +711,31 @@ def test_issue49_ac3_and_ac4_supercore_follow_up_card_badges_and_upgrade_migrati
         full_quota(daily_remain=1, login_reward_remain=1, share_remain=1, claim_task_remain=0),
         envelope({"ret": 0}),
         full_quota(daily_remain=0, login_reward_remain=1, share_remain=1, claim_task_remain=0),
-        # 顺带领取 daily_login_reward
-        envelope({"ret": 0}),
-        full_quota(daily_remain=0, login_reward_remain=0, share_remain=1, claim_task_remain=0),
-        # 顺带领取 daily_task (share -> claim)
-        envelope({"ret": 0}),
-        envelope({"ret": 0}),
-        full_quota(daily_remain=0, login_reward_remain=0, share_remain=0, claim_task_remain=0),
         # 签到成功后刷新小队
         team_info(PERSONAL_OWNER),
         team_points_payload(26),
     ])
     asyncio.run(plugin._run_claims())
     writes = [f for f in plugin.client.calls if f not in (522109, 521971, 522121)]
-    assert writes == [
-        TEST_FLOW_MAP["daily_checkin"],
-        TEST_FLOW_MAP["daily_login_reward"],
-        TEST_FLOW_MAP["share_daily_task"],
-        TEST_FLOW_MAP["claim_daily_task"],
-    ]
+    assert writes == [TEST_FLOW_MAP["daily_checkin"]]
+    assert plugin.store.supercore_rewards_today() == {}
+    assert plugin.client.responses == []
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 20, 50, tzinfo=module.timeutil.TZ))
+    plugin.client.responses.extend([
+        team_info(PERSONAL_OWNER),
+        full_quota(daily_remain=0, login_reward_remain=1, share_remain=1),
+        envelope({"ret": 0}),
+        full_quota(daily_remain=0, login_reward_remain=0, share_remain=1),
+        team_info(PERSONAL_OWNER),
+        full_quota(daily_remain=0, login_reward_remain=0, share_remain=1),
+        envelope({"ret": 0}), envelope({"ret": 0}),
+        full_quota(daily_remain=0, login_reward_remain=0, share_remain=0),
+    ])
+    plugin.client.calls.clear()
+    asyncio.run(plugin._run_supercore_rewards())
+    writes = [f for f in plugin.client.calls if f not in (522109, 521971, 522121)]
+    assert writes == [TEST_FLOW_MAP["daily_login_reward"], TEST_FLOW_MAP["share_daily_task"], TEST_FLOW_MAP["claim_daily_task"]]
+    assert plugin.client.responses == []
 
     team_now = plugin.store.get_team(team["team_id"])
     rows = module.reminder.member_rows(
