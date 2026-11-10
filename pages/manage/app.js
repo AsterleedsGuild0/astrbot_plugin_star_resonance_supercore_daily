@@ -2639,13 +2639,15 @@ $("notify-content")?.addEventListener("change", (event) => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest?.(".notify-help")) closeNotifyHelp();
 });
-$("panel-notifications")?.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  const button = document.querySelector('.notify-help-button[aria-expanded="true"]');
-  if (!button) return;
-  closeNotifyHelp();
-  button.focus();
-});
+for (const id of ["panel-notifications", "panel-schedule"]) {
+  $(id)?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const button = document.querySelector('.notify-help-button[aria-expanded="true"]');
+    if (!button) return;
+    closeNotifyHelp();
+    button.focus();
+  });
+}
 document.addEventListener("scroll", (event) => {
   if (!event.target.closest?.(".notify-help-popover")) closeNotifyHelp();
 }, true);
@@ -3142,6 +3144,32 @@ const SCHEDULE_SWITCH_FIELDS = {
   "fallback-supercore-enabled": "fallback_supercore_enabled",
 };
 
+const FALLBACK_SWITCH_PARENTS = {
+  "fallback-daily-enabled": ["daily_claim_enabled", "普通自动签到", "fallback-daily-help-warning"],
+  "fallback-supercore-enabled": ["supercore_rewards_enabled", "超核专属奖励", "fallback-supercore-help-warning"],
+};
+
+function renderFallbackControls() {
+  const settings = state.overview.settings;
+  const paused = [];
+  for (const [id, [parent, label, warningId]] of Object.entries(FALLBACK_SWITCH_PARENTS)) {
+    const enabled = settings[parent] !== false;
+    $(id).disabled = !enabled;
+    setSwitch(id, enabled && settings[SCHEDULE_SWITCH_FIELDS[id]] !== false);
+    const warning = $(warningId);
+    warning.hidden = enabled;
+    warning.textContent = enabled ? "" : `${label}功能已关闭，此项兜底已暂停。原设置保留，重新启用后恢复。`;
+    if (!enabled) paused.push(label);
+  }
+  $("fallback-claim-time").disabled = paused.length === 2;
+  $("fallback-claim-time")._syncPicker?.();
+  const note = $("fallback-disabled-note");
+  note.hidden = !paused.length;
+  note.textContent = paused.length
+    ? `${paused.map((label) => `${label}功能已关闭，对应兜底已暂停`).join("；")}。原设置保留，启用对应功能后恢复。`
+    : "";
+}
+
 function fillSchedule() {
   const settings = state.overview.settings;
   for (const [id, key] of Object.entries(SCHEDULE_SWITCH_FIELDS)) setSwitch(id, settings[key] !== false);
@@ -3163,7 +3191,7 @@ function fillSchedule() {
     $(`${kind}-time-input`)._syncPicker?.();
   }
   $("fallback-claim-time").value = settings.fallback_claim_time ?? "23:30";
-  $("fallback-claim-time")._syncPicker?.();
+  renderFallbackControls();
   $("monthly-summary-time").value = settings.monthly_summary_time ?? "12:00";
   $("month-end-reset-time").value = settings.month_end_reset_time ?? "23:59";
   $("monthly-summary-time")._syncPicker?.();
@@ -3838,10 +3866,15 @@ $("link-check-add").addEventListener("click", () => {
 // 定时页改为实时保存：时间选择器改完即提交，提交事件只做阻止默认，避免回车刷新页面。
 $("schedule-form").addEventListener("change", (event) => {
   const key = SCHEDULE_TIME_FIELDS[event.target.id];
-  if (!key) return;
+  if (!key || event.target.disabled) return;
   patchSchedule(key, event.target.value);
 });
 $("schedule-form").addEventListener("click", async (event) => {
+  const help = event.target.closest("[data-schedule-help]");
+  if (help) {
+    toggleNotifyHelp(help);
+    return;
+  }
   const button = event.target.closest("[data-schedule-switch]");
   if (!button || button.disabled) return;
   if (event.detail !== 0 && !event.target.closest(".switch-track")) return;
@@ -3854,6 +3887,7 @@ $("schedule-form").addEventListener("click", async (event) => {
     await patchSchedule(key, next);
   } finally {
     button.disabled = false;
+    renderFallbackControls();
   }
 });
 $("schedule-form").addEventListener("submit", (event) => event.preventDefault());

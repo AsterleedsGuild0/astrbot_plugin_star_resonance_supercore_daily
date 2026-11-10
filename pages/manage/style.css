@@ -4341,6 +4341,35 @@ h1 {
   line-height: 1.65;
 }
 
+.schedule-switch-help {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.schedule-switch-help .switch {
+  min-width: 0;
+}
+
+.schedule-switch-help .notify-help-warning {
+  color: var(--notify-note);
+}
+
+.schedule-controls .switch:disabled,
+.schedule-card .picker-trigger:disabled {
+  opacity: 0.55;
+}
+
+.schedule-controls .switch:disabled .switch-track,
+.schedule-card .picker-trigger:disabled {
+  cursor: not-allowed;
+}
+
+.schedule-card .notify-help-popover {
+  font-weight: 400;
+}
+
 .schedule-footer {
   display: grid;
   gap: 10px;

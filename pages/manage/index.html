@@ -200,26 +200,49 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">04</span>兜底领取</legend>
                 <div class="schedule-card-content">
-                  <p class="section-note">为小队成员和独立成员补领当天尚未领到的项目，独立于常规自动签到时刻运行，全程不发送群消息。</p>
+                  <p class="section-note">在兜底时刻静默补领当天未完成的项目。</p>
                   <div class="schedule-controls">
                     <div class="switch-list">
-                      <button class="switch" type="button" id="fallback-daily-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_daily_enabled">
-                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                        <span class="switch-label">补领普通签到与小队奖励</span>
-                        <span class="switch-note">每日签到、本人开启的消费签到；按「自动领取范围」包含成行礼与档位礼包。受普通自动签到总开关控制。</span>
-                      </button>
-                      <button class="switch" type="button" id="fallback-supercore-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_supercore_enabled">
-                        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                        <span class="switch-label">补领超核专属奖励</span>
-                        <span class="switch-note">仅补领已确认超核成员本人已开启、已到点的项目。受超核专属奖励总开关控制。</span>
-                      </button>
+                      <div class="schedule-switch-help">
+                        <button class="switch" type="button" id="fallback-daily-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_daily_enabled">
+                          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          <span class="switch-label">补领普通签到与小队奖励</span>
+                        </button>
+                        <span class="notify-help">
+                          <button class="notify-help-button" type="button" id="fallback-daily-help-button" data-schedule-help aria-label="普通兜底领取说明" aria-expanded="false" aria-controls="fallback-daily-help" aria-describedby="fallback-daily-help">?</button>
+                          <span class="notify-help-popover" id="fallback-daily-help" role="tooltip" hidden>
+                            <span class="notify-help-warning" id="fallback-daily-help-warning" hidden></span>
+                            <span>普通兜底：为小队成员和独立成员补领每日签到、本人开启的消费签到；按「自动领取范围」包含成行礼与档位礼包。独立于常规自动签到时刻运行，全程不发送群消息。<br /><br />
+                              关闭此开关只停止普通兜底，不影响常规自动签到或超核兜底。<br /><br />
+                              关闭「启用普通自动签到」会暂停此项，开关显示关闭且不可修改；原设置保留，重新启用后恢复。<br /><br />
+                              默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。两类自动领取都关闭时，兜底时刻也不可修改。</span>
+                          </span>
+                        </span>
+                      </div>
+                      <div class="schedule-switch-help">
+                        <button class="switch" type="button" id="fallback-supercore-enabled" role="switch" aria-checked="true" data-schedule-switch="fallback_supercore_enabled">
+                          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          <span class="switch-label">补领超核专属奖励</span>
+                        </button>
+                        <span class="notify-help">
+                          <button class="notify-help-button" type="button" id="fallback-supercore-help-button" data-schedule-help aria-label="超核兜底领取说明" aria-expanded="false" aria-controls="fallback-supercore-help" aria-describedby="fallback-supercore-help">?</button>
+                          <span class="notify-help-popover" id="fallback-supercore-help" role="tooltip" hidden>
+                            <span class="notify-help-warning" id="fallback-supercore-help-warning" hidden></span>
+                            <span>超核兜底：仅补领已确认超核成员本人已开启、已到点的项目，全程不发送群消息。<br /><br />
+                              关闭此开关只停止超核兜底，不影响常规超核领取或普通兜底。<br /><br />
+                              关闭「启用超核专属奖励」会暂停此项，开关显示关闭且不可修改；原设置保留，重新启用后恢复。<br /><br />
+                              默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。两类自动领取都关闭时，兜底时刻也不可修改。</span>
+                          </span>
+                        </span>
+                      </div>
                     </div>
                     <div class="field-row">
                       <label class="field"><span>兜底领取时刻</span><input type="time" id="fallback-claim-time" step="60" max="23:45" /></label>
                     </div>
                   </div>
                   <div class="schedule-footer">
-                    <small class="field-note">默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。</small>
+                    <small class="field-note">默认 23:30，留空关闭。</small>
+                    <p class="notify-warn" id="fallback-disabled-note" hidden></p>
                   </div>
                 </div>
               </fieldset>
