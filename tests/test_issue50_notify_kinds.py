@@ -141,11 +141,134 @@ def test_rewards_reach_other_group_and_are_booked_only_after_delivery(tmp_path, 
         context.sent.clear()
         await plugin._run_reminders()
         assert not sent_to(context, GROUP_A)
-        assert any("尚未领取" in texts(module, msg) for msg in sent_to(context, GROUP_B))
+        group_b = sent_to(context, GROUP_B)
+        assert len(group_b) == 1
+        assert "尚未领取" in texts(module, group_b[0])
+        assert texts(module, group_b[0]).endswith("\n" + plugin.store.settings_snapshot()["activity_url"])
         assert OWNER in plugin.store.day_record(team["team_id"])["reward_notices_sent"]["gift"]
         context.sent.clear()
         await plugin._run_reminders()
         assert not any("尚未领取" in texts(module, msg) for _, msg in context.sent)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["goal_reached", "checkin_muted", "all_done_sent"])
+@pytest.mark.parametrize("kind", ["rewards", "auto_claimed"])
+def test_registered_reward_reminders_include_activity_link_without_card(
+    tmp_path, monkeypatch, reason, kind
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
+    http.scores = "13,0,0,0"
+
+    async def scenario():
+        team = await create(plugin)
+        if reason == "goal_reached":
+            plugin.store.set_goal(team["team_id"], 10)
+        elif reason == "checkin_muted":
+            plugin.store.set_notify_muted(PLATFORM, GROUP_A, "checkin", True)
+        else:
+            plugin.store.mark_all_done_sent(team["team_id"])
+
+        reward = [("gift", "成行礼", [OWNER])]
+        monkeypatch.setattr(
+            plugin, "_reward_notice_targets",
+            lambda **kwargs: (reward, []) if kind == "rewards" else ([], reward),
+        )
+        context.sent.clear()
+        await plugin._run_reminders()
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        assert OWNER in mentions(module, sent[0])
+        text = texts(module, sent[0])
+        assert ("尚未领取" if kind == "rewards" else "已代为领取") in text
+        assert not any(isinstance(item, module.Comp.Image) for item in sent[0].chain)
+        activity_url = plugin.store.settings_snapshot()["activity_url"]
+        assert activity_url and text.endswith("\n" + activity_url)
+        assert text.count(activity_url) == 1
+        sent_key = "reward_notices_sent" if kind == "rewards" else "auto_claimed_sent"
+        assert OWNER in plugin.store.day_record(team["team_id"])[sent_key]["gift"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["rewards", "auto_claimed"])
+def test_goal_reached_reward_flow_includes_link_and_deduplicates(tmp_path, monkeypatch, kind):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
+    http.only_owner = True
+    http.scores = "13"
+
+    async def scenario():
+        team = await create(plugin)
+        if kind == "auto_claimed":
+            await plugin._run_claims()
+        plugin.store.set_goal(team["team_id"], 10)
+        context.sent.clear()
+        await plugin._run_reminders()
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        text = texts(module, sent[0])
+        assert ("尚未领取" if kind == "rewards" else "已代为领取") in text
+        assert not any(isinstance(item, module.Comp.Image) for item in sent[0].chain)
+        assert text.endswith("\n" + plugin.store.settings_snapshot()["activity_url"])
+        assert OWNER in mentions(module, sent[0])
+        sent_key = "reward_notices_sent" if kind == "rewards" else "auto_claimed_sent"
+        assert OWNER in plugin.store.day_record(team["team_id"])[sent_key]["gift"]
+        await plugin._run_reminders()
+        assert len(sent_to(context, GROUP_A)) == 1
+
+    asyncio.run(scenario())
+
+
+def test_reward_and_receipt_share_one_activity_link(tmp_path, monkeypatch):
+    module, plugin, context, _, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
+
+    async def scenario():
+        await create(plugin)
+        plugin.store.set_notify_muted(PLATFORM, GROUP_A, "checkin", True)
+        monkeypatch.setattr(plugin, "_reward_notice_targets", lambda **kwargs: (
+            [("gift", "成行礼", [OWNER])], [("10", "10 分档奖励", [OWNER])]
+        ))
+        context.sent.clear()
+        await plugin._run_reminders()
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        text = texts(module, sent[0])
+        assert "尚未领取" in text and "已代为领取" in text
+        activity_url = plugin.store.settings_snapshot()["activity_url"]
+        assert activity_url and text.count(activity_url) == 1
+        assert text.endswith("\n" + activity_url)
+
+    asyncio.run(scenario())
+
+
+def test_reward_reminder_does_not_append_empty_activity_link(tmp_path, monkeypatch):
+    module, plugin, context, _, now = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A)
+    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
+
+    async def scenario():
+        team = await create(plugin)
+        plugin.store.set_notify_muted(PLATFORM, GROUP_A, "checkin", True)
+        monkeypatch.setattr(plugin, "_reward_notice_targets", lambda **kwargs: (
+            [("gift", "成行礼", [OWNER])], []
+        ))
+        settings = plugin.store.settings_snapshot()
+        settings["activity_url"] = "  "
+        context.sent.clear()
+        await plugin._deliver_team_reminder_group(
+            team, GROUP_A, members(OWNER), [], [OWNER], 0, "2026-11-09", now,
+            settings, False, registered=True,
+        )
+        sent = sent_to(context, GROUP_A)
+        assert len(sent) == 1
+        assert texts(module, sent[0]).endswith("请前往活动页领取。")
 
     asyncio.run(scenario())
 
@@ -225,10 +348,16 @@ def test_all_sections_filtered_is_silent_and_retains_pending(tmp_path, monkeypat
             plugin.store.set_notify_muted(PLATFORM, GROUP_A, kind, True)
         plugin.credentials.mark_invalid(OWNER)
         plugin.store.mark_credential_invalid(team["team_id"], OWNER)
+        monkeypatch.setattr(plugin, "_reward_notice_targets", lambda **kwargs: (
+            [("gift", "成行礼", [OWNER])], [("10", "10 分档奖励", [OWNER])]
+        ))
         context.sent.clear()
         await plugin._run_reminders()
         assert context.sent == []
-        assert plugin.store.day_record(team["team_id"])["reminder_sent"] is True
+        day = plugin.store.day_record(team["team_id"])
+        assert day["reminder_sent"] is True
+        assert not day.get("reward_notices_sent")
+        assert not day.get("auto_claimed_sent")
         assert OWNER in plugin.store.get_team(team["team_id"])["pending_invalid_owners"]
 
     asyncio.run(scenario())

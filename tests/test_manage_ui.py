@@ -1374,6 +1374,15 @@ this.globalHTMLAfterSwitch = $("notify-global").innerHTML;
 
 const groupHTML = context.groupHTML;
 const groupVisible = groupHTML.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+// 视图入口要让新用户看得出两张卡片可以切换，并说明各自的作用。
+assert(groupHTML.includes("通知设置方式") && groupHTML.includes("点击切换维度"));
+assert(groupVisible.includes("管理群通知") && groupVisible.includes("管理个人通知"));
+assert(groupVisible.includes("群设置优先"));
+assert(groupVisible.includes("该群内对应的个人通知也会关闭"));
+assert(groupVisible.includes("个人原设置不变，群重新开启后按原设置生效"));
+assert(context.peopleHTML.includes("群设置优先") && context.peopleHTML.includes("点击切换维度"));
+assert.equal((groupHTML.match(/class="notify-view-icon"/g) || []).length, 2);
+assert(groupVisible.includes("2 个群") && groupVisible.includes("2 人"));
 // 视图切换存在，且当前选中「按群」。
 assert(groupHTML.includes('data-action="notify-view"') && groupHTML.includes('data-view="people"'));
 const viewTab = (view) => {
@@ -1483,6 +1492,7 @@ notifications.data = {
   people: [{
     platform_id: "aiocqhttp", qq: "1001", source: "team",
     teams: [{team_id: "t1", name: "示例小队", group_id: "123456", group_name: "登记群", bound: true, in_queue: true, opted_out: false}],
+    member_group_ids: ["123456", "654321"],
     notify_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
     effective_groups: [{platform_id: "aiocqhttp", group_id: "123456"}],
     notify_card: false, reminder_windows: ["18:00-24:00"], workday_dnd: true, failure_notify: true,

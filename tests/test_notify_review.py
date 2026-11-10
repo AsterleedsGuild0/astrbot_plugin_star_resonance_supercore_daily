@@ -222,8 +222,9 @@ def test_goal_reached_still_sends_invalid_credential_notice_once(
         text = texts(module, sent[0])
         assert "活动凭证已失效" in text
         assert mentions(module, sent[0]) == [OWNER]
-        # 只剩失效提示时不附卡片，与「新失效只发一条提示」的口径一致。
+        # 只剩失效提示时不附卡片或领奖入口，与「新失效只发一条提示」的口径一致。
         assert not any(isinstance(seg, module.Comp.Image) for seg in sent[0].chain)
+        assert plugin.store.settings_snapshot()["activity_url"] not in text
         # 记账后不再重复：下一个提醒时刻彻底静默。
         assert plugin.store.get_team(team["team_id"])["pending_invalid_owners"] == []
         context.sent.clear()

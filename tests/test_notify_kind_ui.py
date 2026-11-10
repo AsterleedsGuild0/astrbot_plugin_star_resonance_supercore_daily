@@ -62,14 +62,15 @@ const groups = [
   {platform_id: "bot", group_id: "111", group_name: "第一群", disabled: ["rewards", "failure"], members_known: true, members: []},
   {platform_id: "bot", group_id: "222", group_name: "第二群", disabled: ["auto_claimed"], members_known: true, members: []},
   {platform_id: "other", group_id: "333", group_name: "其他平台群", disabled: [], members_known: true, members: []},
+  {platform_id: "other", group_id: "111", group_name: "其他平台同号群", disabled: [], members_known: true, members: []},
   {platform_id: "bot", group_id: "444", group_name: "已经退群", disabled: [], members_known: true, members: []},
   {platform_id: "bot", group_id: "555", group_name: "名单未知", disabled: [], members_known: false, members: []},
 ];
 const person = {
   platform_id: "bot", qq: "10001", teams: [], source: "personal",
   member_group_ids: ["111", "222"],
-  notify_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
-  effective_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
+  notify_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "555"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
+  effective_groups: [{platform_id: "bot", group_id: "444"}, {platform_id: "bot", group_id: "555"}, {platform_id: "bot", group_id: "111"}, {platform_id: "bot", group_id: "222"}],
   reminder_windows: [], notify_kinds: {rewards: true, auto_claimed: true, failure: false},
 };
 notifications.data = {kinds, groups, people: [person]};
@@ -104,6 +105,10 @@ const tooltip = (html, kind) => {
   assert(start >= 0, kind);
   return html.slice(start, html.indexOf('</span>\n    </span>', start));
 };
+const deliverySection = (html) => html.split('<legend>投递范围</legend>')[1].split('</fieldset>')[0];
+const deliveryPairs = (html) => [...deliverySection(html).matchAll(/data-pair="([^"]+)"/g)].map((match) => match[1]);
+const deliveryTag = (html, pair) => (deliverySection(html).match(/<button\b[^>]*data-action="notify-toggle-group"[^>]*>/g) || [])
+  .find((tag) => tag.includes(`data-pair="${pair}"`));
 const globalHtml = context.globalHtml;
 assert(globalHtml.includes('data-action="notify-toggle-global"'));
 assert(globalHtml.includes('data-action="notify-help"'));
@@ -118,6 +123,12 @@ assert(html.includes('class="notify-kind-grid notify-person-kind-grid"'));
 assert.equal((html.match(/data-action="notify-toggle-person-kind"/g) || []).length, 5);
 assert(html.includes('data-action="notify-preview-group"'));
 assert.deepEqual([...html.matchAll(/<option value="(\d+)"/g)].map((match) => match[1]), ["111", "222"]);
+// 投递范围与下方预览群采用同一份真实成员关系：跨平台、已退群和名单未知的群都不展示。
+assert.deepEqual(deliveryPairs(html), ["bot:111", "bot:222"]);
+assert(deliveryTag(html, "bot:111").includes('aria-pressed="true"'));
+assert(deliveryTag(html, "bot:222").includes('aria-pressed="true"'));
+assert(deliverySection(html).includes("成员名单读取失败"));
+assert(deliverySection(html).includes("未显示的历史订阅会保留"));
 assert(html.includes('value="111" selected'));
 assert(html.includes("成员名单读取失败"));
 assert(switchTag(html, "rewards").includes('aria-checked="false"'));
@@ -141,16 +152,24 @@ for (const invalidGroup of ["444", "555", "333"]) {
 context.selectGroup("");
 const noGroup = context.noGroupHtml();
 assert(noGroup.includes("暂无已绑定群，显示个人设置"));
+assert(deliverySection(noGroup).includes("没有已绑定的群可订阅"));
+assert.deepEqual(deliveryPairs(noGroup), []);
 assert(switchTag(noGroup, "rewards").includes('aria-checked="true"'));
 assert(!/\bdisabled\b/.test(switchTag(noGroup, "rewards")));
 const noMembership = context.noMembershipHtml(false);
 assert(noMembership.includes("该成员不在任何已绑定群，显示个人设置"));
+assert(deliverySection(noMembership).includes("该成员不在任何已绑定群"));
+assert.deepEqual(deliveryPairs(noMembership), []);
 assert(!noMembership.includes('data-action="notify-preview-group"'));
 const unknownMembership = context.noMembershipHtml(true);
 assert(unknownMembership.includes("暂无法确认成员所在的群，显示个人设置"));
+assert(deliverySection(unknownMembership).includes("暂无法确认成员所在的群"));
 assert(unknownMembership.includes("成员名单读取失败"));
+assert.deepEqual(deliveryPairs(unknownMembership), []);
 assert(!unknownMembership.includes('data-action="notify-preview-group"'));
-assert(context.missingMembershipHtml().includes("暂无法确认成员所在的群"));
+const missingMembership = context.missingMembershipHtml();
+assert(missingMembership.includes("暂无法确认成员所在的群"));
+assert.deepEqual(deliveryPairs(missingMembership), []);
 
 // The help popover is clicked open, positioned inside the viewport, and closed on a second click.
 const helpButtons = [];
@@ -179,6 +198,10 @@ assert.equal(helpB.nextElementSibling.hidden, false);
 context.toggleNotifyHelp(helpB);
 assert.equal(helpB.nextElementSibling.hidden, true);
 
+const clickDelivery = async (pair) => {
+  const button = {dataset: {action: "notify-toggle-group", pair}, disabled: false};
+  await listeners["panel-notifications:click"]({target: {closest: () => button}, detail: 1});
+};
 // Even a forged click cannot change an option blocked by the currently previewed group.
 const clickKind = async (kind) => {
   const button = {dataset: {action: "notify-toggle-person-kind", kind}, disabled: false};
@@ -186,6 +209,22 @@ const clickKind = async (kind) => {
   await listeners["panel-notifications:click"]({target, detail: 1});
 };
 (async () => {
+  // 切换后按钮会重绘，焦点也要留在新视图的入口上，方便键盘继续操作。
+  for (const view of ["groups", "people"]) {
+    const button = {dataset: {action: "notify-view", view}, disabled: false};
+    await listeners["panel-notifications:click"]({target: {closest: () => button}, detail: 0});
+    assert.equal(focusedSelector, `[data-action="notify-view"][data-view="${view}"]`);
+  }
+  // 已隐藏的群不能通过过期或伪造的事件被勾选或取消，旧订阅保留。
+  const originalGroups = JSON.stringify(context.edit().notifyGroups);
+  for (const pair of ["other:333", "other:111", "bot:444", "bot:555"]) await clickDelivery(pair);
+  assert.equal(JSON.stringify(context.edit().notifyGroups), originalGroups);
+  await clickDelivery("bot:222");
+  assert(!context.edit().notifyGroups.some((pair) => pair.group_id === "222"));
+  assert(deliveryTag(context.personHtml(), "bot:222").includes('aria-pressed="false"'));
+  await clickDelivery("bot:222");
+  assert(context.edit().notifyGroups.some((pair) => pair.group_id === "222"));
+  assert(deliveryTag(context.personHtml(), "bot:222").includes('aria-pressed="true"'));
   await clickKind("rewards");
   assert.equal(context.edit().notifyKinds.rewards, true);
   // Switching the preview in the real change handler preserves an unsaved time edit.
@@ -222,7 +261,8 @@ const clickKind = async (kind) => {
   assert.equal(posted[0].body.notify_kinds.rewards, true);
   assert.equal(posted[0].body.notify_kinds.failure, false);
   assert.equal(posted[0].body.reminder_windows, "18:00-20:00");
-  assert(posted[0].body.notify_groups.some((pair) => pair.group_id === "444"), "preview must not remove a stale subscription");
+  assert(posted[0].body.notify_groups.some((pair) => pair.group_id === "444"), "filtering must not remove a stale subscription");
+  assert(posted[0].body.notify_groups.some((pair) => pair.group_id === "555"), "filtering must not remove a subscription whose membership is unknown");
 })().catch((err) => { console.error(err); process.exit(1); });
 '''
     result = subprocess.run(
@@ -233,6 +273,16 @@ const clickKind = async (kind) => {
         errors="replace",
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_notification_view_cards_have_distinct_interactive_states():
+    css = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
+    assert ".notify-view-tab:hover" in css
+    assert '.notify-view-tab[aria-selected="true"]' in css
+    assert "border: 1px solid var(--line-strong)" in css.split(".notify-view-tab {", 1)[1].split("}", 1)[0]
+    selected = css.split('.notify-view-tab[aria-selected="true"] {', 1)[1].split("}", 1)[0]
+    assert "border-color: var(--accent)" in selected
+    assert "background: var(--accent-soft)" in selected
 
 
 def test_notification_option_styles_support_responsive_layout_and_warning():
