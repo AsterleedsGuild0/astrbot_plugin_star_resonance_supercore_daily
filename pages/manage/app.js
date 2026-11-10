@@ -26,8 +26,9 @@ const state = {
   mapping: null,
   times: [],
   claimTimes: [],
+  supercoreTimes: [],
   linkChecks: [],
-  // #41 已关闭签到提醒的群清单，由通知模块写入，定时页据此显示红字提示。
+  // #41 已关闭签到提醒的群清单，由通知模块写入，定时页显示提示。
   checkinMutedGroups: [],
   groupNotify: [],
   // 群与小队默认只展开第一个群的第一支小队；其余折叠，状态只保存在本次会话。
@@ -1350,9 +1351,9 @@ function currentBindings() {
 /* ------------------------------------------------------------------ 凭证 */
 
 const FALLBACK_SUPERCORE_REWARD_TASKS = [
-  { id: "daily_login_reward", label: "每日登录礼", default_time: "20:50" },
-  { id: "daily_task", label: "每日分享礼", default_time: "20:50" },
-  { id: "login_streak_reward", label: "累登礼", default_time: "20:50" },
+  { id: "daily_login_reward", label: "每日登录礼", default_time: "global" },
+  { id: "daily_task", label: "每日分享礼", default_time: "global" },
+  { id: "login_streak_reward", label: "累登礼", default_time: "global" },
   { id: "daily_spend_reward", label: "每日消费礼", default_time: "" },
   { id: "spend_streak_reward", label: "累充礼", default_time: "" },
 ];
@@ -1482,6 +1483,7 @@ function credentialRewardTimesCell(row) {
     const rawVal = times[task.id] !== undefined
       ? String(times[task.id] || "")
       : (status === "supercore" ? String(task.default_time || "") : "");
+    const followsGlobal = rawVal === "global";
     const disabled = busy || isNonSupercore || credentials.loading || !credentials.consent;
     const id = `reward-${encodeURIComponent(owner)}-${task.id}`;
     return `<div class="credential-reward-field${rawVal ? " is-enabled" : ""}">
@@ -1489,11 +1491,12 @@ function credentialRewardTimesCell(row) {
       <input id="${esc(id)}" type="time" step="60" class="credential-reward-input" tabindex="-1"
         data-reward-task="${esc(task.id)}" data-reward-label="${esc(task.label)}" data-owner="${esc(owner)}" data-platform="${esc(platform)}"
         data-empty-label="已关闭" data-clear-label="关闭自动领取" data-done-label="应用时刻" data-floating="true"
-        value="${esc(rawVal)}" ${disabled ? "disabled" : ""} />
+        data-follow-global="true" data-reward-mode="${followsGlobal ? "global" : "custom"}"
+        value="${followsGlobal ? "" : esc(rawVal)}" ${disabled ? "disabled" : ""} />
     </div>`;
   }).join("");
   const note = busy ? "正在应用更改…" : isNonSupercore ? "非超核，自动领取已暂停"
-    : status === "unknown" ? "可预设时刻，首次执行自动检测身份" : "北京时间 · 修改即生效，清除即关闭";
+    : status === "unknown" ? "可预设时刻，跟随全局需确认超核身份" : "北京时间 · 个人时刻优先，可跟随全局或关闭";
   return `<div class="credential-rewards" data-reward-owner="${esc(owner)}" aria-busy="${busy}">
     <div class="credential-rewards-grid">${items}</div>
     <small class="credential-reward-note${isNonSupercore ? " is-paused" : ""}" role="status">${esc(note)}</small>
@@ -1521,10 +1524,10 @@ async function saveCredentialReward(input) {
   const { owner, platform, rewardTask } = input.dataset;
   if (!owner || !platform || input.disabled || credentials.savingRewards.has(owner)
     || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
-  const value = String(input.value || "").trim();
+  const value = input.dataset.rewardMode === "global" ? "global" : String(input.value || "").trim();
   const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
   if (!row) return;
-  if (value && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value) || value <= "00:10")) {
+  if (value && value !== "global" && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value) || value <= "00:10")) {
     credentials.rewardErrors.set(owner, "领取时刻必须晚于 00:10，请重新选择。");
     syncCredentialRewards(owner, input.id);
     return;
@@ -1549,7 +1552,7 @@ async function saveCredentialReward(input) {
     for (const key of ["supercore_status", "supercore_tooltip"]) {
       if (res[key] !== undefined) row[key] = res[key];
     }
-    showToast(value ? "奖励时刻已生效" : "已关闭此项自动领取");
+    showToast(value === "global" ? "此项奖励已跟随全局时刻" : value ? "奖励时刻已生效" : "已关闭此项自动领取");
   } catch (error) {
     const message = error?.message || "未确认保存结果，请刷新列表核实。";
     credentials.rewardErrors.set(owner, message);
@@ -2964,17 +2967,18 @@ function createTimePicker(input, label) {
   const emptyLabel = input.dataset?.emptyLabel || label;
   const draft = { hour: 0, minute: 0 };
   const updateTrigger = () => {
-    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${input.value ? esc(input.value) : esc(emptyLabel)}</span><span class="picker-chevron" aria-hidden="true"></span>`;
-    trigger.classList.toggle("is-empty", !input.value);
+    const display = input.dataset?.rewardMode === "global" ? "跟随全局" : input.value || emptyLabel;
+    trigger.innerHTML = `<span class="picker-trigger-icon" aria-hidden="true">◷</span><span>${esc(display)}</span><span class="picker-chevron" aria-hidden="true"></span>`;
+    trigger.classList.toggle("is-empty", !input.value && input.dataset?.rewardMode !== "global");
     trigger.disabled = input.disabled;
-    trigger.setAttribute("aria-label", `${label}：${input.value || emptyLabel}`);
+    trigger.setAttribute("aria-label", `${label}：${display}`);
   };
   const render = () => {
     const hourCount = allow24 ? 25 : 24;
     const hours = Array.from({ length: hourCount }, (_, hour) => `<button type="button" class="time-option${draft.hour === hour ? " is-selected" : ""}" data-hour="${hour}">${pad2(hour)}</button>`).join("");
     const minuteOptions = draft.hour === 24 ? [0] : Array.from({ length: 60 }, (_, minute) => minute);
     const minutes = minuteOptions.map((minute) => `<button type="button" class="time-option${draft.minute === minute ? " is-selected" : ""}" data-minute="${minute}">${pad2(minute)}</button>`).join("");
-    popover.innerHTML = `<div class="time-picker-title">${esc(label)}</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">${esc(input.dataset?.clearLabel || "清除")}</button><span></span><button type="button" class="btn btn-primary btn-small" data-picker-action="done">${esc(input.dataset?.doneLabel || "完成")}</button></div>`;
+    popover.innerHTML = `<div class="time-picker-title">${esc(label)}</div><div class="time-option-groups"><div><span class="time-option-label">小时</span><div class="time-options hours">${hours}</div></div><div><span class="time-option-label">分钟</span><div class="time-options minutes">${minutes}</div></div></div><div class="picker-actions"><button type="button" class="btn btn-quiet btn-small" data-picker-action="clear">${esc(input.dataset?.clearLabel || "清除")}</button><span></span>${input.dataset?.followGlobal === "true" ? '<button type="button" class="btn btn-quiet btn-small" data-picker-action="global">跟随全局</button>' : ""}<button type="button" class="btn btn-primary btn-small" data-picker-action="done">${esc(input.dataset?.doneLabel || "完成")}</button></div>`;
   };
   const open = () => {
     const match = /^(\d{2}):(\d{2})$/.exec(input.value);
@@ -3010,13 +3014,15 @@ function createTimePicker(input, label) {
     }
     if (minute != null) { draft.minute = draft.hour === 24 ? 0 : Number(minute); render(); }
     const action = event.target.closest("[data-picker-action]")?.dataset.pickerAction;
-    if (action === "clear") {
+    if (action === "clear" || action === "global" && input.dataset?.followGlobal === "true") {
       input.value = "";
+      if (input.dataset?.followGlobal === "true") input.dataset.rewardMode = action === "global" ? "global" : "custom";
       dispatchPickerChange(input);
       updateTrigger();
       close();
       trigger.focus();
     } else if (action === "done") {
+      if (input.dataset?.followGlobal === "true") input.dataset.rewardMode = "custom";
       input.value = `${pad2(draft.hour)}:${pad2(draft.minute)}`;
       dispatchPickerChange(input);
       updateTrigger();
@@ -3035,12 +3041,13 @@ function setupCustomSettingsControls() {
   enhanceSelect($("card-theme"));
   enhanceSelect($("web-theme"));
   enhanceSelect($("logs-plugin-level"));
-  enhanceSelect($("claim-time-source"));
+  for (const kind of ["claim", "supercore"]) {
+    enhanceSelect($(`${kind}-time-source`));
+    createTimePicker($(`${kind}-time-input`), "新增领取时刻");
+  }
   createTimePicker($("time-input"), "新增提醒时刻");
   createTimePicker($("link-check-input"), "新增巡检时刻");
-  createTimePicker($("claim-time-input"), "新增领取时刻");
   for (const [id, label] of [
-    ["supercore-reward-default-time", "超核奖励默认时刻"],
     ["fallback-claim-time", "兜底领取时刻"],
     ["monthly-summary-time", "月末总结时间"],
     ["month-end-reset-time", "月末失效与解散时间"],
@@ -3138,37 +3145,22 @@ const SCHEDULE_SWITCH_FIELDS = {
 function fillSchedule() {
   const settings = state.overview.settings;
   for (const [id, key] of Object.entries(SCHEDULE_SWITCH_FIELDS)) setSwitch(id, settings[key] !== false);
-  const schedule = state.overview.schedule || {};
-  for (const [id, key, enabled] of [
-    ["daily-claim-next", "next_claim", settings.daily_claim_enabled],
-    ["supercore-reward-next", "next_supercore_reward", settings.supercore_rewards_enabled],
-  ]) {
-    const note = $(id);
-    if (!note) continue;
-    const target = schedule[key];
-    note.textContent = enabled === false ? "已暂停自动领取（含此类兜底）" : target
-      ? `下次执行：${relativeDay(target, state.overview.now || new Date().toISOString()).day} ${relativeDay(target, state.overview.now || new Date().toISOString()).time}（北京时间）`
-      : "暂无待执行任务，个人关闭或当天已有结论的项目不会重复领取。";
-  }
   state.times = [...(settings.reminder_times || [])].sort();
   renderTimes();
   state.linkChecks = [...(settings.activity_link_check_times || [])].sort();
   renderLinkChecks();
-  // 未点“保存”的提前分钟数不能被其它设置的实时保存回滚。
-  const before = $("claim-before-minutes");
-  if (before && !before.dataset.dirty) before.value = settings.claim_before_minutes ?? 10;
-  syncClaimSaveButton();
-  // 领取时刻来源与自定义列表
-  const source = settings.claim_time_source === "custom" ? "custom" : "derive";
-  $("claim-time-source").value = source;
-  $("claim-time-source")._syncPicker?.();
-  state.claimTimes = [...(settings.claim_times || [])].sort();
-  // 先定来源再渲染，列表才知道该显示推算结果还是独立时刻。
-  applyClaimTimeSource(source);
-  renderClaimTimes();
-  if ($("supercore-reward-default-time")) {
-    $("supercore-reward-default-time").value = settings.supercore_reward_default_time ?? "20:50";
-    $("supercore-reward-default-time")._syncPicker?.();
+  for (const kind of ["claim", "supercore"]) {
+    // 未点“保存”的提前分钟数不能被其它设置的实时保存回滚。
+    const before = $(`${kind}-before-minutes`);
+    if (before && !before.dataset.dirty) before.value = settings[`${kind}_before_minutes`] ?? (kind === "claim" ? 10 : 9);
+    syncClaimSaveButton(kind);
+    const source = settings[`${kind}_time_source`] === "custom" ? "custom" : "derive";
+    $(`${kind}-time-source`).value = source;
+    $(`${kind}-time-source`)._syncPicker?.();
+    state[`${kind}Times`] = [...(settings[`${kind}_times`] || [])].sort();
+    applyClaimTimeSource(source, kind);
+    renderClaimTimes(kind);
+    $(`${kind}-time-input`)._syncPicker?.();
   }
   $("fallback-claim-time").value = settings.fallback_claim_time ?? "23:30";
   $("fallback-claim-time")._syncPicker?.();
@@ -3184,9 +3176,9 @@ function fillSchedule() {
 }
 
 /** 当前生效的领取时刻：custom 用独立列表，derive 由提醒时刻推算。 */
-function claimPreviewTimes() {
-  if ($("claim-time-source")?.value === "custom") return [...(state.claimTimes || [])].sort();
-  const offset = Number($("claim-before-minutes")?.value || 0);
+function claimPreviewTimes(kind = "claim") {
+  if ($(`${kind}-time-source`)?.value === "custom") return [...(state[`${kind}Times`] || [])].sort();
+  const offset = Number($(`${kind}-before-minutes`)?.value || 0);
   return state.times.map((time) => {
     const [hour, minute] = time.split(":").map(Number);
     const total = (hour * 60 + minute - offset + 1440) % 1440;
@@ -3195,49 +3187,65 @@ function claimPreviewTimes() {
 }
 
 /** 两种来源都渲染到同一块 .claim-times，卡片高度因此不随来源切换变化。 */
-function renderClaimTimes() {
-  const list = $("claim-time-list");
+function renderClaimTimes(kind = "claim") {
+  const list = $(`${kind}-time-list`);
   if (!list) return;
-  const custom = $("claim-time-source")?.value === "custom";
-  const times = claimPreviewTimes();
+  const custom = $(`${kind}-time-source`)?.value === "custom";
+  const times = claimPreviewTimes(kind);
+  const caption = $(`${kind}-times-caption`);
+  if (caption) {
+    const target = state.overview?.schedule?.[kind === "claim" ? "next_claim" : "next_supercore_reward"];
+    const enabled = state.overview?.settings?.[kind === "claim" ? "daily_claim_enabled" : "supercore_rewards_enabled"] !== false;
+    const dirty = !custom && $(`${kind}-before-minutes`)?.dataset.dirty;
+    const when = target ? relativeDay(target, state.overview.now || new Date().toISOString()) : null;
+    const status = !enabled ? "已暂停" : dirty ? "预览，待保存" : when ? `下次执行：${when.day} ${when.time}` : "暂无待执行任务";
+    caption.textContent = `${custom ? "领取时刻" : "推算的领取时刻"} · 北京时间 (${status})`;
+  }
   if (!times.length) {
-    list.innerHTML = `<li class="list-empty">${custom ? "没有领取时刻，不会自动领取。" : "提醒时刻为空，不会自动领取。"}</li>`;
+    const empty = kind === "supercore"
+      ? "未设置全局领取时刻，个人时刻可在凭证页配置。"
+      : custom ? "未设置常规领取时刻。" : "提醒时刻为空，无法推算领取时刻。";
+    list.innerHTML = `<li class="list-empty">${empty}</li>`;
     return;
   }
   // 推算结果只读，不能单独删除；独立时刻可以逐个删。
   list.innerHTML = times.map((time) => custom
     ? `<li class="time-chip"><span class="num">${esc(time)}</span>
-        <button type="button" class="time-remove" data-claim-time="${esc(time)}" aria-label="删除 ${esc(time)}">${ICONS.close}</button></li>`
-    : `<li class="time-chip"><span class="num">${esc(time)}</span></li>`).join("");
+        <button type="button" class="time-remove" data-${kind}-time="${esc(time)}" aria-label="删除 ${esc(time)}">${ICONS.close}</button></li>`
+    : `<li class="time-chip is-derived"><span class="num">${esc(time)}</span></li>`).join("");
 }
 
 /** derive 时列出推算结果，custom 时列出手填的独立时刻，两种来源共用同一块区域。 */
-function applyClaimTimeSource(source) {
+function applyClaimTimeSource(source, kind = "claim") {
   const custom = source === "custom";
-  const beforeRow = $("claim-before-row");
-  const customAdd = $("claim-custom-add");
+  const beforeRow = $(`${kind}-before-row`);
+  const customAdd = $(`${kind}-custom-add`);
   if (beforeRow) beforeRow.hidden = custom;
   if (customAdd) customAdd.hidden = !custom;
-  const note = $("claim-times-note");
+  const note = $(`${kind}-times-note`);
   if (note) {
+    note.hidden = false;
     note.textContent = custom
-      ? "留空表示不执行常规领取，兜底单独控制；必须晚于 00:10。独立于提醒时刻运行，小队与个人自动领取共用这份列表。"
+      ? kind === "supercore"
+        ? "留空关闭全局默认时刻，个人时刻优先；必须晚于 00:10。"
+        : "留空表示不执行常规领取，兜底单独控制；必须晚于 00:10。"
       : "跟随提醒时刻推算；改上面的分钟数后点「保存」生效。";
   }
 }
 
 /** 提前分钟数只有点右侧“保存”才提交，其余定时设置改动即保存。 */
-function syncClaimSaveButton() {
-  const button = $("claim-before-save");
-  const input = $("claim-before-minutes");
+function syncClaimSaveButton(kind = "claim") {
+  const button = $(`${kind}-before-save`);
+  const input = $(`${kind}-before-minutes`);
   if (!button || !input) return;
-  const saved = state.overview?.settings?.claim_before_minutes ?? 10;
+  const saved = state.overview?.settings?.[`${kind}_before_minutes`] ?? (kind === "claim" ? 10 : 9);
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
 }
 
 /** 领取时刻变动后重绘共用的时刻区域，并刷新保存按钮状态。 */
 function updateClaimPreview() {
   renderClaimTimes();
+  renderClaimTimes("supercore");
 }
 
 function renderFlowMap(flowMap, actId) {
@@ -3320,16 +3328,15 @@ async function patchSchedule(key, value) {
 }
 
 const SCHEDULE_TIME_FIELDS = {
-  "supercore-reward-default-time": "supercore_reward_default_time",
   "fallback-claim-time": "fallback_claim_time",
   "monthly-summary-time": "monthly_summary_time",
   "month-end-reset-time": "month_end_reset_time",
 };
 
 /** 提前分钟数单独保存；其它定时字段改动即保存。 */
-async function saveClaimBeforeMinutes() {
-  const button = $("claim-before-save");
-  const input = $("claim-before-minutes");
+async function saveClaimBeforeMinutes(kind = "claim") {
+  const button = $(`${kind}-before-save`);
+  const input = $(`${kind}-before-minutes`);
   const value = Number(input.value);
   if (!Number.isInteger(value) || value < 0 || value > 720) {
     $("schedule-error").textContent = "提前尝试分钟数必须是 0 到 720 的整数";
@@ -3337,13 +3344,14 @@ async function saveClaimBeforeMinutes() {
   }
   button.disabled = true;
   $("schedule-error").textContent = "";
-  const saved = await patchSchedule("claim_before_minutes", value);
+  const saved = await patchSchedule(`${kind}_before_minutes`, value);
   // 保存失败时保留未保存标记：输入框继续显示待保存的值，保存按钮保持可用。
   if (saved) {
     delete input.dataset.dirty;
     showToast(`提前尝试分钟数已保存为 ${value} 分钟`);
   }
-  syncClaimSaveButton();
+  syncClaimSaveButton(kind);
+  renderClaimTimes(kind);
 }
 
 /* ------------------------------------------------------------------ 居中确认弹窗 */
@@ -3479,12 +3487,13 @@ document.addEventListener("click", async (event) => {
       patchSchedule("activity_link_check_times", state.linkChecks);
       return;
     }
-    if (target.dataset.claimTime !== undefined) {
-      state.claimTimes = state.claimTimes.filter((time) => time !== target.dataset.claimTime);
-      renderClaimTimes();
-      updateClaimPreview();
-      patchSchedule("claim_times", state.claimTimes);
-      return;
+    for (const kind of ["claim", "supercore"]) {
+      if (target.dataset[`${kind}Time`] !== undefined) {
+        state[`${kind}Times`] = state[`${kind}Times`].filter((time) => time !== target.dataset[`${kind}Time`]);
+        renderClaimTimes(kind);
+        patchSchedule(`${kind}_times`, state[`${kind}Times`]);
+        return;
+      }
     }
     state.times = state.times.filter((time) => time !== target.dataset.time);
     renderTimes();
@@ -3731,53 +3740,65 @@ $("picker-save").addEventListener("click", () => {
   saveBindings([...others, ...mine], "绑定已保存");
 });
 
-$("claim-time-source").addEventListener("change", async (event) => {
-  const source = event.target.value;
-  applyClaimTimeSource(source);
-  updateClaimPreview();
-  // 首次切到 custom 时一并带出当前推算时刻作为初始列表，单次请求原子保存。
-  if (source === "custom" && !(state.overview.settings.claim_times || []).length) {
-    const seed = state.times.map((time) => {
-      const offset = Number($("claim-before-minutes")?.value || 0);
-      const [hour, minute] = time.split(":").map(Number);
-      const total = (hour * 60 + minute - offset + 1440) % 1440;
-      return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-    });
-    const unique = [...new Set(seed)].filter((time) => time > "00:10").sort();
-    if (unique.length) {
-      state.claimTimes = unique;
-      renderClaimTimes();
-      await patchSettings(
-        { claim_time_source: source, claim_times: unique },
-        { toast: "定时已更新，后台任务已重新安排" },
-      );
+for (const kind of ["claim", "supercore"]) {
+  $(`${kind}-time-source`).addEventListener("change", async (event) => {
+    const source = event.target.value;
+    // 首次切到独立时刻，用当前推算结果作为初始列表，单次请求原子保存。
+    if (source === "custom" && !(state.overview.settings[`${kind}_times`] || []).length) {
+      $(`${kind}-time-source`).value = "derive";
+      const seed = [...new Set(claimPreviewTimes(kind))].filter((time) => time > "00:10").sort();
+      $(`${kind}-time-source`).value = source;
+      state[`${kind}Times`] = seed;
+      applyClaimTimeSource(source, kind);
+      renderClaimTimes(kind);
+      try {
+        await bridge.apiPost("panel/settings", { [`${kind}_time_source`]: source, [`${kind}_times`]: seed });
+        await loadOverview();
+        renderAll();
+        showToast("定时已更新，后台任务已重新安排");
+      } catch (error) {
+        await loadOverview().catch(() => {});
+        renderAll();
+        $("schedule-error").textContent = error.message || "保存失败";
+        showToast(error.message || "保存失败", "bad");
+      }
       return;
     }
-  }
-  await patchSchedule("claim_time_source", source);
-});
+    applyClaimTimeSource(source, kind);
+    renderClaimTimes(kind);
+    await patchSchedule(`${kind}_time_source`, source);
+  });
 
-$("claim-time-add").addEventListener("click", () => {
-  const value = $("claim-time-input").value;
-  if (!/^\d{2}:\d{2}$/.test(value)) {
-    $("schedule-error").textContent = "请输入完整的时刻，例如 09:50";
-    return;
-  }
-  if (value <= "00:10") {
-    $("schedule-error").textContent = "领取时刻必须晚于 00:10";
-    return;
-  }
-  if (state.claimTimes.includes(value)) {
-    $("schedule-error").textContent = "这个领取时刻已经存在";
-    return;
-  }
-  state.claimTimes = [...state.claimTimes, value].sort();
-  $("claim-time-input").value = "";
-  $("schedule-error").textContent = "";
-  renderClaimTimes();
-  updateClaimPreview();
-  patchSchedule("claim_times", state.claimTimes);
-});
+  $(`${kind}-time-add`).addEventListener("click", () => {
+    const input = $(`${kind}-time-input`);
+    const value = input.value;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+      $("schedule-error").textContent = "请输入完整的时刻，例如 09:50";
+      return;
+    }
+    if (value <= "00:10") {
+      $("schedule-error").textContent = "领取时刻必须晚于 00:10";
+      return;
+    }
+    if ((state[`${kind}Times`] || []).includes(value)) {
+      $("schedule-error").textContent = "这个领取时刻已经存在";
+      return;
+    }
+    state[`${kind}Times`] = [...(state[`${kind}Times`] || []), value].sort();
+    input.value = "";
+    input._syncPicker?.();
+    $("schedule-error").textContent = "";
+    renderClaimTimes(kind);
+    patchSchedule(`${kind}_times`, state[`${kind}Times`]);
+  });
+
+  $(`${kind}-before-minutes`).addEventListener("input", (event) => {
+    event.target.dataset.dirty = "true";
+    renderClaimTimes(kind);
+    syncClaimSaveButton(kind);
+  });
+  $(`${kind}-before-save`).addEventListener("click", () => saveClaimBeforeMinutes(kind));
+}
 
 $("time-add").addEventListener("click", () => {
   const value = $("time-input").value;
@@ -3814,12 +3835,6 @@ $("link-check-add").addEventListener("click", () => {
   patchSchedule("activity_link_check_times", state.linkChecks);
 });
 
-$("claim-before-minutes").addEventListener("input", (event) => {
-  event.target.dataset.dirty = "true";
-  updateClaimPreview();
-  syncClaimSaveButton();
-});
-$("claim-before-save").addEventListener("click", saveClaimBeforeMinutes);
 // 定时页改为实时保存：时间选择器改完即提交，提交事件只做阻止默认，避免回车刷新页面。
 $("schedule-form").addEventListener("change", (event) => {
   const key = SCHEDULE_TIME_FIELDS[event.target.id];

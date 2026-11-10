@@ -1921,14 +1921,21 @@ h1 {
 }
 
 .time-chip {
+  min-height: 37px;
+  justify-content: center;
   padding: 5px 5px 5px 11px;
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: none;
 }
 
+.time-chip.is-derived {
+  padding-inline: 11px;
+}
+
 .time-chip .num {
   font-size: 20px;
+  text-align: center;
 }
 
 .time-remove {
@@ -4271,6 +4278,23 @@ h1 {
   display: grid;
   align-content: start;
   gap: 14px;
+}
+
+.schedule-enable-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.schedule-enable-row > .switch-list {
+  flex: 1;
+  min-width: 190px;
+}
+
+.schedule-enable-row > .btn {
+  flex: none;
 }
 
 .schedule-controls .field-row,

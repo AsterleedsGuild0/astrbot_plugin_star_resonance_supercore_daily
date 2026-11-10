@@ -37,7 +37,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "fallback_claim_time": "23:30",
     "fallback_daily_enabled": True,
     "fallback_supercore_enabled": True,
-    "supercore_reward_default_time": "20:50",
+    "supercore_time_source": "derive",
+    "supercore_before_minutes": 9,
+    "supercore_times": [],
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
@@ -213,8 +215,8 @@ def _normalize_supercore_reward_times(raw_times: Any) -> dict[str, str] | None:
         if not isinstance(val, str):
             continue
         stripped = val.strip()
-        if not stripped:
-            cleaned[task_id] = ""
+        if not stripped or stripped == "global":
+            cleaned[task_id] = stripped
             continue
         parsed = timeutil.parse_hhmm(stripped)
         if parsed is not None:
@@ -461,17 +463,48 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         f"{fallback_parsed[0]:02d}:{fallback_parsed[1]:02d}" if fallback_parsed else ""
     )
 
-    sc_default = merged.get("supercore_reward_default_time", "20:50")
-    if not isinstance(sc_default, str):
-        raise SettingsError("超核奖励默认时刻格式应为 HH:MM，留空表示关闭")
-    sc_default = sc_default.strip()
-    sc_parsed = timeutil.parse_hhmm(sc_default) if sc_default else None
-    if sc_default and sc_parsed is None:
-        raise SettingsError("超核奖励默认时刻格式应为 HH:MM，留空表示关闭")
-    if sc_parsed is not None and sc_parsed <= (0, 10):
-        raise SettingsError("超核奖励默认时刻必须晚于 00:10")
-    merged["supercore_reward_default_time"] = (
-        f"{sc_parsed[0]:02d}:{sc_parsed[1]:02d}" if sc_parsed else ""
+    # 兼容旧面板的单时刻写入；新配置优先，持久化只保留新字段。
+    if "supercore_reward_default_time" in raw and not any(
+        key in raw for key in ("supercore_time_source", "supercore_times")
+    ):
+        legacy = raw["supercore_reward_default_time"]
+        if not isinstance(legacy, str):
+            raise SettingsError("超核奖励默认时刻格式应为 HH:MM，留空表示关闭")
+        merged["supercore_time_source"] = "custom"
+        merged["supercore_times"] = [legacy.strip()] if legacy.strip() else []
+    merged.pop("supercore_reward_default_time", None)
+    sc_source = merged.get("supercore_time_source", "derive")
+    if sc_source not in ("derive", "custom"):
+        raise SettingsError("超核领取时刻来源只能是 derive 或 custom")
+    sc_before = merged.get("supercore_before_minutes", 9)
+    if isinstance(sc_before, bool) or not isinstance(sc_before, (int, str)):
+        raise SettingsError("超核奖励提前分钟数必须是整数")
+    try:
+        sc_before = int(sc_before)
+    except ValueError as exc:
+        raise SettingsError("超核奖励提前分钟数必须是整数") from exc
+    if not 0 <= sc_before <= 720:
+        raise SettingsError("超核奖励提前分钟数必须在 0 到 720 之间")
+    if sc_source == "derive" and sc_before and any(
+        h * 60 + m <= sc_before for h, m in parsed_times
+    ):
+        raise SettingsError("提醒时刻必须晚于超核奖励提前时间")
+    sc_times = merged.get("supercore_times", [])
+    if not isinstance(sc_times, list) or not all(isinstance(item, str) for item in sc_times):
+        raise SettingsError("超核领取时刻必须是时间字符串列表")
+    sc_parsed = [timeutil.parse_hhmm(item.strip()) for item in sc_times]
+    if any(item is None for item in sc_parsed):
+        raise SettingsError("超核领取时刻格式应为 HH:MM")
+    if any(item <= (0, 10) for item in sc_parsed):
+        raise SettingsError("超核领取时刻必须晚于 00:10")
+    if len(set(sc_parsed)) != len(sc_parsed):
+        raise SettingsError("超核领取时刻不能重复")
+    if len(sc_parsed) > 24:
+        raise SettingsError("超核领取时刻最多设置 24 个")
+    merged["supercore_time_source"] = sc_source
+    merged["supercore_before_minutes"] = sc_before
+    merged["supercore_times"] = (
+        [f"{h:02d}:{m:02d}" for h, m in sorted(sc_parsed)] if sc_source == "custom" else []
     )
 
     for legacy_key in LEGACY_REWARD_TIME_KEYS:
@@ -636,7 +669,10 @@ class Store:
                 loaded_settings["fallback_claim_time"] = ""
                 logger.warning("[超核签到] 旧月末解散时刻不晚于 23:30，兜底领取默认关闭")
         self.settings = validate_settings(loaded_settings, copy.deepcopy(DEFAULT_SETTINGS))
-        if (had_legacy_binding_keys or had_legacy_reward_keys or legacy_notify) and self.settings_path.exists():
+        if (
+            had_legacy_binding_keys or had_legacy_reward_keys or legacy_notify
+            or "supercore_reward_default_time" in loaded_settings
+        ) and self.settings_path.exists():
             try:
                 self._save_settings()
             except OSError:
@@ -1034,6 +1070,9 @@ class Store:
                     if not isinstance(val, str):
                         raise SettingsError("奖励时刻格式应为 HH:MM，或填「关」关闭")
                     text = val.strip()
+                    if text in {"global", "跟随全局"}:
+                        parsed_reward_times[task_id] = "global"
+                        continue
                     if text in {"", "关", "关闭", "清除", "清空", "off"}:
                         parsed_reward_times[task_id] = ""
                         continue
@@ -1209,16 +1248,22 @@ class Store:
             supercore_flow_key=flow_key,
         )
 
-    def _default_supercore_reward_time(self, task_id: str) -> str:
-        if not SUPERCORE_REWARD_DEFAULTS.get(task_id):
-            return ""
-        with self._lock:
-            return str(self.settings.get("supercore_reward_default_time", "20:50") or "")
+    def supercore_schedule_times(self) -> list[str]:
+        """全局超核领取时刻，与普通签到的来源和偏移量互相独立。"""
+        settings = self.settings_snapshot()
+        if settings["supercore_time_source"] == "custom":
+            return list(settings["supercore_times"])
+        return timeutil.derive_claim_times(
+            settings["reminder_times"], settings["supercore_before_minutes"]
+        )
 
     def supercore_reward_times(
         self, platform_id: str, owner_qq: str
     ) -> dict[str, str]:
-        """返回个人展示与编辑用的五类奖励时刻（显式设置优先，未设置的项对超核回显默认时刻，非超核无显式设置时为空）。"""
+        """个人设置：global 跟随全局、HH:MM 自定义、空字符串关闭。
+
+        确认超核的默认开启项目回显 global，不把全局推算值写成个人时刻。
+        """
         prefs = self.user_settings(platform_id, owner_qq)
         status = prefs.get("supercore_status") or "unknown"
         stored = prefs.get("supercore_reward_times") or {}
@@ -1227,7 +1272,7 @@ class Store:
             if task_id in stored:
                 result[task_id] = str(stored[task_id] or "")
             elif status == "supercore":
-                result[task_id] = self._default_supercore_reward_time(task_id)
+                result[task_id] = "global" if SUPERCORE_REWARD_DEFAULTS.get(task_id) else ""
             else:
                 result[task_id] = ""
         return result
@@ -1235,26 +1280,28 @@ class Store:
     def effective_supercore_reward_times(
         self, platform_id: str, owner_qq: str
     ) -> dict[str, str]:
-        """返回当前实际调度的五类超核专属奖励时刻：
+        """兼容单时刻接口；实际多时刻调度使用 effective_supercore_reward_schedules。"""
+        return {
+            task_id: slots[0] if slots else ""
+            for task_id, slots in self.effective_supercore_reward_schedules(platform_id, owner_qq).items()
+        }
 
-        - 全局关闭或身份为 non_supercore：全部暂停，不执行任何超核专属任务（原设置保留在 users.json）；
-        - 身份为 supercore：显式设置优先，未显式设置的项采用定时页设置的默认时刻（默认 20:50，消费礼/累充礼关闭）；
-        - 身份为 unknown：只执行本人显式设置的时刻，默认值不生效。
-        """
+    def effective_supercore_reward_schedules(
+        self, platform_id: str, owner_qq: str
+    ) -> dict[str, list[str]]:
+        """个人单时刻（或关闭）优先；确认超核的默认开启项目继承全局列表。"""
         prefs = self.user_settings(platform_id, owner_qq)
         status = prefs.get("supercore_status") or "unknown"
         if not self.settings_snapshot()["supercore_rewards_enabled"] or status == "non_supercore":
-            return {task_id: "" for task_id in SUPERCORE_REWARD_TASK_IDS}
-        stored = prefs.get("supercore_reward_times") or {}
-        result: dict[str, str] = {}
-        for task_id in SUPERCORE_REWARD_TASK_IDS:
-            if task_id in stored:
-                result[task_id] = str(stored[task_id] or "")
-            elif status == "supercore":
-                result[task_id] = self._default_supercore_reward_time(task_id)
-            else:
-                result[task_id] = ""
-        return result
+            return {task_id: [] for task_id in SUPERCORE_REWARD_TASK_IDS}
+        preferences = self.supercore_reward_times(platform_id, owner_qq)
+        defaults = self.supercore_schedule_times()
+        return {
+            task_id: (list(defaults) if status == "supercore" else [])
+            if value == "global" else [value] if value else []
+            for task_id, value in preferences.items()
+        }
+
     def set_supercore_reward_times(
         self,
         platform_id: str,
@@ -1279,6 +1326,10 @@ class Store:
             if not isinstance(raw_val, str):
                 raise SettingsError("奖励时刻格式应为 HH:MM（如 21:00），或填「关」关闭")
             text = raw_val.strip()
+            if text in {"global", "跟随全局"}:
+                normalized_updates[task_id] = "global"
+                enabling_any = True
+                continue
             if text in {"", "关", "关闭", "清除", "清空", "off"}:
                 normalized_updates[task_id] = ""
                 continue
@@ -2403,11 +2454,13 @@ class Store:
         day: str | None = None,
         *,
         retry_unsettled: bool = False,
+        schedule_slot: str | None = None,
+        retry_partial: bool = False,
     ) -> bool:
-        """占位执行超核专属奖励。
+        """占位执行超核奖励；未完成项目在后续时刻可重试，同一时刻不重复。
 
-        默认同一天同一类只占位一次；当 `retry_unsettled=True`（个人奖励时刻兜底重试）时，
-        若此前领取的结果为未完成（如 failed / unconfirmed / not_logged_in），允许再试一次。
+        不传 schedule_slot 时保留旧调用的至多一次重试语义。
+        retry_partial 仅供已确认仍有未完成流程的多档奖励使用，逐流程结论仍负责去重。
         """
         with self._locked():
             day = day or timeutil.today(self._clock())
@@ -2420,17 +2473,23 @@ class Store:
             if isinstance(existing, dict):
                 if not retry_unsettled:
                     return False
-                if existing.get("status") in {
-                    "claimed",
-                    "already",
-                    "ineligible",
-                    "not_supercore",
-                    "pending",
-                } or existing.get("retried_at_schedule"):
+                if existing.get("status") in {"already", "ineligible", "not_supercore", "pending"}:
+                    return False
+                if existing.get("status") == "claimed" and not retry_partial:
+                    return False
+                last_slot = existing.get("schedule_slot")
+                if schedule_slot:
+                    if last_slot and schedule_slot <= last_slot:
+                        return False
+                    if not last_slot and existing.get("retried_at_schedule"):
+                        # 升级当天沿用旧版已重试的记录，次日自动采用新列表。
+                        return False
+                elif existing.get("retried_at_schedule"):
                     return False
             tasks[str(task_id)] = {
                 "status": "pending",
                 "at": self._clock().isoformat(timespec="seconds"),
+                **({"schedule_slot": schedule_slot} if schedule_slot else {}),
                 **(
                     {"retried_at_schedule": True}
                     if retry_unsettled and isinstance(existing, dict)
@@ -2458,6 +2517,10 @@ class Store:
                 "status": status,
                 "at": self._clock().isoformat(timespec="seconds"),
                 **({"retried_at_schedule": True} if retried else {}),
+                **(
+                    {"schedule_slot": existing["schedule_slot"]}
+                    if isinstance(existing, dict) and existing.get("schedule_slot") else {}
+                ),
             }
             self._save_state()
 

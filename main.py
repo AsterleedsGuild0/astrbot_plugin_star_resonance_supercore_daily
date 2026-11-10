@@ -63,7 +63,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.26.1"
+PLUGIN_VERSION = "v0.27.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -275,8 +275,8 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "name": "奖励时刻",
         "handler": "cmd_supercore_reward_times",
         "category": "超核奖励",
-        "usage_suffix": "奖励时刻 [<每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关>]",
-        "summary": "查看或设置本人超核专属奖励的每日领取时刻（默认独立在 20:50 领取每日登录礼、每日分享礼和累登礼）",
+        "usage_suffix": "奖励时刻 [<每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>]",
+        "summary": "查看或设置本人超核奖励时刻，支持个人时刻、关闭或跟随全局（默认登录礼、分享礼、累登礼跟随全局）",
         "scopes": ("group",),
         "admin_badge": "",
     },
@@ -627,12 +627,12 @@ class SupercoreCheckin(Star):
                 if settings.get("auto_team_rewards"):
                     tasks.extend(AUTOMATIC_REWARD_TASKS)
             if settings["fallback_supercore_enabled"] and self.store.supercore_identity(plat, owner)["status"] == "supercore":
-                effective = self.store.effective_supercore_reward_times(plat, owner)
+                effective = self.store.effective_supercore_reward_schedules(plat, owner)
                 for task in SUPERCORE_REWARD_TASKS:
                     task_id = task["id"]
                     if (
                         effective.get(task_id)
-                        and effective[task_id] <= current_hhmm
+                        and any(slot <= current_hhmm for slot in effective[task_id])
                         and not self._is_supercore_task_settled(owner, task_id, today)
                     ):
                         tasks.append(task_id)
@@ -3068,10 +3068,13 @@ class SupercoreCheckin(Star):
         for task in SUPERCORE_REWARD_TASKS:
             tid = task["id"]
             val = times.get(tid) or ""
-            if status == "non_supercore":
-                disp = f"已暂停（原设置 {val}）" if val else "已关闭"
+            if val == "global":
+                slots = self.store.supercore_schedule_times()
+                disp = "跟随全局（" + (" / ".join(slots) or "未设置时刻") + "）"
             else:
-                disp = val if val else "已关闭"
+                disp = val or "已关闭"
+            if status == "non_supercore" and val:
+                disp = f"已暂停（原设置 {disp}）"
             lines.append(f"{task['label']}：{disp}")
         return "\n".join(lines)
 
@@ -3104,7 +3107,7 @@ class SupercoreCheckin(Star):
         ]
         usage = (
             f"用法：{self._cmd(umo, '奖励时刻')} 查看当前设置，或 "
-            f"{self._cmd(umo, '奖励时刻 <每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关>')}"
+            f"{self._cmd(umo, '奖励时刻 <每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>')}"
         )
         if not tokens or tokens == ["查看"]:
             yield event.plain_result(
@@ -3137,8 +3140,9 @@ class SupercoreCheckin(Star):
         new_val = updated_times.get(task_id) or ""
         label = SUPERCORE_REWARD_LABELS[task_id]
         if new_val:
+            description = "跟随全局" if new_val == "global" else new_val
             yield event.plain_result(
-                f"已将「{label}」领取时刻设为 {new_val}。\n"
+                f"已将「{label}」领取时刻设为 {description}。\n"
                 + self._format_supercore_reward_settings(platform_id, owner)
             )
         else:
@@ -4376,20 +4380,18 @@ class SupercoreCheckin(Star):
                 self.store.supercore_identity(plat, owner)["status"] == "unknown"
                 and self.store.state.get("probes")
                 and not self.store.probe_attempted(owner, today)
-                and settings["supercore_reward_default_time"]
             ):
-                times.add(settings["supercore_reward_default_time"])
-            effective = self.store.effective_supercore_reward_times(plat, owner)
+                times.update(self.store.supercore_schedule_times())
+            effective = self.store.effective_supercore_reward_schedules(plat, owner)
             owner_done = done_today.get(owner) or {}
-            for task_id, hhmm in effective.items():
-                if not hhmm:
-                    continue
+            for task_id, slots in effective.items():
                 if self._is_supercore_task_settled(owner, task_id, today):
                     continue
-                existing = owner_done.get(task_id)
-                if isinstance(existing, dict) and existing.get("retried_at_schedule"):
+                existing = owner_done.get(task_id) or {}
+                last_slot = existing.get("schedule_slot")
+                if not last_slot and existing.get("retried_at_schedule"):
                     continue
-                times.add(hhmm)
+                times.update(slot for slot in slots if not last_slot or slot > last_slot)
         return sorted(times)
     def _owner_delivery_context(
         self, owner: str, row: dict[str, Any], routing: dict[str, dict[str, Any]]
@@ -4433,8 +4435,8 @@ class SupercoreCheckin(Star):
         settings = self._activity_settings(now_dt)
         if not settings["supercore_rewards_enabled"] or not self._activity_active(now_dt, settings):
             return
-        default_time = settings["supercore_reward_default_time"]
-        if default_time and default_time <= now_dt.strftime("%H:%M"):
+        default_times = self.store.supercore_schedule_times()
+        if any(slot <= now_dt.strftime("%H:%M") for slot in default_times):
             await self._probe_unknown_credentials_for_today(timeutil.today(now_dt))
         usable_rows = self._usable_credential_rows()
         if not usable_rows:
@@ -4450,19 +4452,16 @@ class SupercoreCheckin(Star):
                 owner, row, routing
             )
             check_plat = plat or self._owner_platform(owner)
-            effective = self.store.effective_supercore_reward_times(
+            effective = self.store.effective_supercore_reward_schedules(
                 check_plat, owner
             )
-            due_tasks = [
-                task["id"]
-                for task in sorted(
-                    SUPERCORE_REWARD_TASKS,
-                    key=lambda t: effective.get(t["id"]) or "",
-                )
-                if effective.get(task["id"])
-                and effective[task["id"]] <= current_hhmm
-            ]
-            for task_id in due_tasks:
+            # 延迟唤醒只补本次最近的到点时刻，不在一次运行中连发多个历史时刻。
+            due_tasks = sorted(
+                (max(due), task["id"])
+                for task in SUPERCORE_REWARD_TASKS
+                if (due := [slot for slot in effective[task["id"]] if slot <= current_hhmm])
+            )
+            for schedule_slot, task_id in due_tasks:
                 # 执行前再次检查身份：若前一项刚被判为 non_supercore，立即停止后续任务
                 if (
                     self.store.supercore_identity(check_plat, owner)["status"]
@@ -4472,7 +4471,8 @@ class SupercoreCheckin(Star):
                 if self._is_supercore_task_settled(owner, task_id, today):
                     continue
                 if not self.store.begin_supercore_reward(
-                    owner, task_id, day=today, retry_unsettled=True
+                    owner, task_id, day=today, retry_unsettled=True, schedule_slot=schedule_slot,
+                    retry_partial=task_id in {"login_streak_reward", "spend_streak_reward"},
                 ):
                     continue
                 try:
@@ -5713,7 +5713,7 @@ class SupercoreCheckin(Star):
             "reminder": {"reminder_times"},
             "daily_claim": {"daily_claim_enabled", "claim_time_source", "claim_times", "claim_before_minutes", "reminder_times"},
             "paid_checkin": {"daily_claim_enabled", "claim_time_source", "claim_times", "claim_before_minutes", "reminder_times", "fallback_claim_time"},
-            "supercore_rewards": {"supercore_rewards_enabled", "supercore_reward_default_time"},
+            "supercore_rewards": {"supercore_rewards_enabled", "supercore_time_source", "supercore_before_minutes", "supercore_times", "reminder_times", "supercore_reward_default_time"},
             "fallback_claim": {"fallback_claim_time", "fallback_daily_enabled", "fallback_supercore_enabled", "daily_claim_enabled", "supercore_rewards_enabled"},
             "monthly_summary": {"monthly_summary_time"},
             "month_end_reset": {"month_end_reset_time"},
@@ -6922,12 +6922,7 @@ class SupercoreCheckin(Star):
                     **sc_meta,
                 }
             )
-        default_sc_time = str(
-            self.store.settings_snapshot().get(
-                "supercore_reward_default_time", "20:50"
-            )
-            or ""
-        )
+        default_sc_times = self.store.supercore_schedule_times()
         return json_response(
             {
                 "credentials": rows,
@@ -6936,9 +6931,8 @@ class SupercoreCheckin(Star):
                     {
                         "id": task["id"],
                         "label": task["label"],
-                        "default_time": (
-                            default_sc_time if task["default_time"] else ""
-                        ),
+                        "default_time": "global" if task["default_time"] else "",
+                        "default_times": list(default_sc_times) if task["default_time"] else [],
                     }
                     for task in SUPERCORE_REWARD_TASKS
                 ],

@@ -80,7 +80,7 @@ PANEL_TASK_IDS = tuple(task["id"] for task in PANEL_TASKS)
 # 需要按本期小队的开放日 / 已达档位再筛一遍的任务：编号齐全也不代表能发请求。
 CONDITIONAL_PANEL_TASKS = frozenset(AUTOMATIC_REWARD_TASKS)
 
-DEFAULT_SUPERCORE_REWARD_TIME = "20:50"
+DEFAULT_SUPERCORE_REWARD_TIME = "global"
 
 SUPERCORE_REWARD_TASKS = (
     {
