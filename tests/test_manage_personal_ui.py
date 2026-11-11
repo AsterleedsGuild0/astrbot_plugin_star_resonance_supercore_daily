@@ -14,7 +14,7 @@ def test_personal_cards_shared_selection_and_owner_progress():
 const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
 const full = fs.readFileSync(process.argv[1], "utf8");
 const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
-const credentials = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
+const credentials = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials(")[0];
 const events = full.slice(full.indexOf('document.addEventListener("click", async'), full.indexOf('$("group-list").addEventListener'));
 const handlers = [], elements = {}, posted = [], polled = [];
 let resolvePost;

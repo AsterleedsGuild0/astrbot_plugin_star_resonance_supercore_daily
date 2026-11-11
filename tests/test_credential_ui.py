@@ -26,7 +26,7 @@ const vm = require("vm");
 const assert = require("assert/strict");
 const full = fs.readFileSync(process.argv[1], "utf8");
 const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
-const credential = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials()")[0];
+const credential = full.split("/* ------------------------------------------------------------------ 凭证 */")[1].split("async function loadCredentials(")[0];
 const elements = {
   "credentials-list": {innerHTML: "", setAttribute() {}, querySelectorAll: () => []},
 };

@@ -685,7 +685,7 @@ def test_panel_overview_survives_onebot_failures(tmp_path, monkeypatch):
             else [{"group_id": 123456, "group_name": ""}],
         ),
     )
-    _, fallback = panel_call(module, plugin, "panel_overview")
+    _, fallback = panel_call(module, plugin, "panel_overview", query={"refresh": "true"})
     assert fallback["bindings"][0]["group_name"] == "回退群名"
     assert fallback["teams"][0]["group_name"] == "回退群名"
 
