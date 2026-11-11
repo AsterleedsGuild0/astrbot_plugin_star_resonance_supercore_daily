@@ -534,7 +534,7 @@ def test_other_failures_only_mention_after_user_enables_command_and_deduplicate_
     run_claims(plugin, day=2, hhmm="20:50")
     assert len(context.sent) == 1
 
-    # 4) 本人发送「超核 失败提醒 关」后恢复静默；再次「超核 失败提醒 开」可重新开启。
+    # 4) 本人发送「超核通知 失败提醒 关」后恢复静默；再次「超核通知 失败提醒 开」可重新开启。
     turned_off = consume(
         plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "关")
     )
@@ -686,14 +686,14 @@ def test_personal_failure_notice_defers_outside_window_and_delivers_in_window_wh
     # PERSONAL_OWNER 与 MEMBER_IN_GROUP 均设置提醒时段 20:00-24:00，PERSONAL_OWNER 开启失败提醒
     consume(
         plugin.cmd_reminder_windows(
-            group_event(sender=PERSONAL_OWNER, text="超核 提醒时段 20:00-24:00"),
+            group_event(sender=PERSONAL_OWNER, text="超核通知 提醒时段 20:00-24:00"),
             "20:00-24:00",
         )
     )
     consume(plugin.cmd_failure_notify(group_event(sender=PERSONAL_OWNER), "开"))
     consume(
         plugin.cmd_reminder_windows(
-            group_event(sender=MEMBER_IN_GROUP, text="超核 提醒时段 20:00-24:00"),
+            group_event(sender=MEMBER_IN_GROUP, text="超核通知 提醒时段 20:00-24:00"),
             "20:00-24:00",
         )
     )
@@ -812,7 +812,7 @@ def test_personal_40006_not_logged_in_retries_next_slot_and_mentions_once_within
     save_credential(plugin, owner=PERSONAL_OWNER, origin=GROUP, team_id=82002)
     consume(
         plugin.cmd_reminder_windows(
-            group_event(sender=PERSONAL_OWNER, text="超核 提醒时段 16:00-24:00"),
+            group_event(sender=PERSONAL_OWNER, text="超核通知 提醒时段 16:00-24:00"),
             "16:00-24:00",
         )
     )

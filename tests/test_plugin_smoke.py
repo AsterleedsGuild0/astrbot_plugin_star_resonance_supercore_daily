@@ -386,14 +386,14 @@ def test_bot_admin_can_bind_unbound_group_and_non_bot_admin_neither_wakes_nor_lo
 
     for sender in ("999", "998", "1001"):
         ev = FakeEvent(
-            group_id="654321", group=group, admin=False, sender=sender, text="超核 开启"
+            group_id="654321", group=group, admin=False, sender=sender, text="超核功能 开启"
         )
         assert binding.BoundGroupFilter(False).filter(ev, {}) is False
         assert consume(plugin.cmd_enable(ev)) == []
     assert not plugin.store.is_bound("aiocqhttp", "654321")
 
     bot_admin = FakeEvent(
-        group_id="654321", group=group, admin=True, text="超核 开启"
+        group_id="654321", group=group, admin=True, text="超核功能 开启"
     )
     assert binding.BoundGroupFilter(False).filter(bot_admin, {}) is True
     result = consume(plugin.cmd_enable(bot_admin))
@@ -408,7 +408,7 @@ def test_bot_admin_binding_respects_limit(tmp_path):
             for index in range(50)
         ]
     })
-    event = FakeEvent(group_id="654321", admin=True, text="超核 开启")
+    event = FakeEvent(group_id="654321", admin=True, text="超核功能 开启")
     result = consume(plugin.cmd_enable(event))
     assert result[0].payload[1] == "名额已满"
     assert not plugin.store.is_bound("aiocqhttp", "654321")
@@ -957,6 +957,13 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     source = (Path(module.__file__).resolve()).read_text(encoding="utf-8")
     tree = ast.parse(source)
     ast_subcommands: dict[str, str] = {}
+    group_prefixes = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == "command_group":
+                    arg = dec.args[0]
+                    group_prefixes[node.name] = module.COMMAND_GROUP if isinstance(arg, ast.Name) else arg.value
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -968,11 +975,11 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
                 and dec.func.id == "_register_supercore_subcommand"
                 and len(dec.args) >= 2
                 and isinstance(dec.args[0], ast.Name)
-                and dec.args[0].id == "supercore"
+                and dec.args[0].id in group_prefixes
                 and isinstance(dec.args[1], ast.Constant)
                 and isinstance(dec.args[1].value, str)
             ):
-                ast_subcommands[dec.args[1].value] = node.name
+                ast_subcommands[f"{group_prefixes[dec.args[0].id]} {dec.args[1].value}"] = node.name
             elif (
                 isinstance(dec.func, ast.Attribute)
                 and isinstance(dec.func.value, ast.Name)
@@ -985,7 +992,7 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
                 ast_subcommands[dec.args[0].value] = node.name
 
     registered = plugin.registered_subcommands()
-    spec_map = {spec["name"]: spec["handler"] for spec in module.SUPERCORE_COMMAND_SPECS}
+    spec_map = {f"{spec['group']} {spec['name']}": spec["handler"] for spec in module.SUPERCORE_COMMAND_SPECS}
     assert registered == ast_subcommands
     assert spec_map == ast_subcommands
     for method_name in registered.values():
@@ -995,9 +1002,9 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     private_groups = plugin._help_groups("aiocqhttp:FriendMessage:1001", is_private=True)
     group_names = {item["name"] for grp in group_groups for item in grp["commands"]}
     private_names = {item["name"] for grp in private_groups for item in grp["commands"]}
-    assert group_names | private_names == set(ast_subcommands)
-    assert private_names == {"登录", "删除凭证", "设置链接", "帮助"}
-    assert "删除凭证" in group_names
+    assert group_names | private_names == {spec["name"] for spec in module.SUPERCORE_COMMAND_SPECS}
+    assert private_names == {"登录", "删除", "设置链接", "帮助"}
+    assert "删除" in group_names
     assert "设置链接" in group_names
     assert "签到" in group_names and "签到" not in private_names
     assert [grp["category"] for grp in group_groups] == [
@@ -1005,22 +1012,24 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
         "小队",
         "签到",
         "个人提醒",
-        "超核奖励",
+        "超核专属",
+        "功能开关",
         "设置",
     ]
     personal_group = next(
         grp for grp in group_groups if grp["category"] == "个人提醒"
     )
     assert [item["name"] for item in personal_group["commands"]] == [
+        "退出队列",
         "失败提醒",
         "领奖提醒",
         "代领回执",
-        "超核奖励提醒",
+        "超核失败提醒",
         "提醒时段",
-        "工作时间免打扰",
-        "在此通知",
-        "此处不通知",
-        "通知卡片",
+        "工作免打扰",
+        "本群开",
+        "本群关",
+        "小队卡片",
     ]
     dnd_on = consume(plugin.cmd_workday_dnd(FakeEvent(sender="1001"), "开"))
     assert "已开启工作时间免打扰" in dnd_on[0].payload[1]
@@ -1062,7 +1071,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     assert "&amp;超核 状态" in group_html
     assert "仅 Bot 管理员" in group_html
     assert "群管 / Bot 管理员" in group_html
-    assert "删除凭证" in [
+    assert "删除" in [
         item["name"] for grp in group_data["groups"] for item in grp["commands"]
     ]
 
@@ -1075,7 +1084,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
         assert priv_ev.stopped is True
     _, priv_data, _ = rendered_calls[-1]
     priv_items = [item["name"] for grp in priv_data["groups"] for item in grp["commands"]]
-    assert priv_items == ["登录", "删除凭证", "设置链接", "帮助"]
+    assert priv_items == ["登录", "删除", "设置链接", "帮助"]
 
     # 3. Private chat (outsider not in bound group): silent
     for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
@@ -1109,15 +1118,15 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
     group_text = fallback_group[0].payload[1]
     assert "&超核 签到" in group_text
     assert "（仅 Bot 管理员）" in group_text
-    assert "&超核 删除凭证" in group_text
+    assert "&超核凭证 删除" in group_text
 
     priv_ev2 = FakeEvent(group_id="", sender="1001", text="超核")
     priv_ev2.unified_msg_origin = "aiocqhttp:FriendMessage:1001"
     fallback_priv = consume(plugin.cmd_bare_supercore(priv_ev2))
     assert fallback_priv[0].payload[0] == "plain"
     priv_text = fallback_priv[0].payload[1]
-    assert "&超核 登录" in priv_text
-    assert "&超核 删除凭证" in priv_text
+    assert "&超核凭证 登录" in priv_text
+    assert "&超核凭证 删除" in priv_text
     assert "&超核 签到" not in priv_text
 
 
@@ -1550,26 +1559,26 @@ def test_cmd_login_wechat_and_qq_channel_selection_and_validation(tmp_path):
     binding = importlib.import_module(module.__package__ + ".core.binding")
     gate = binding.BoundGroupFilter(False)
 
-    # Private chat filter accepts both bare `超核 登录` and `超核 登录 微信` / `超核 登录 QQ`
-    for text in ("超核 登录", "超核 登录 微信", "超核 登录 wx", "超核 登录 QQ"):
+    # Private chat filter accepts both bare `超核凭证 登录` and `超核凭证 登录 微信` / `超核凭证 登录 QQ`
+    for text in ("超核凭证 登录", "超核凭证 登录 微信", "超核凭证 登录 wx", "超核凭证 登录 QQ"):
         priv = FakeEvent(group_id="", sender="1001", text=text)
         assert gate.filter(priv, {}) is True
 
     # Invalid channel argument returns usage error without starting a login session
-    bad_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录 微博")
+    bad_ev = FakeEvent(group_id="123456", sender="1001", text="超核凭证 登录 微博")
     bad_res = consume(plugin.cmd_login(bad_ev, "微博"))
     assert len(bad_res) == 1
     assert "QQ 或 微信" in bad_res[0].payload[1]
     assert "1001" not in plugin._login_sessions
 
     # Valid WeChat channel creates a session with login_channel == "wx"
-    wx_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录 微信")
+    wx_ev = FakeEvent(group_id="123456", sender="1001", text="超核凭证 登录 微信")
     consume(plugin.cmd_login(wx_ev, "微信"))
     assert plugin._login_sessions["1001"]["login_channel"] == "wx"
     asyncio.run(plugin._cancel_login("1001"))
 
     # Default channel creates a session with login_channel == "qq"
-    qq_ev = FakeEvent(group_id="123456", sender="1001", text="超核 登录")
+    qq_ev = FakeEvent(group_id="123456", sender="1001", text="超核凭证 登录")
     consume(plugin.cmd_login(qq_ev))
     assert plugin._login_sessions["1001"]["login_channel"] == "qq"
     asyncio.run(plugin._cancel_login("1001"))

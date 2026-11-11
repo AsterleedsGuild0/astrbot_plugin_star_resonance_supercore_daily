@@ -341,7 +341,7 @@ def test_command_and_panel_can_restore_global_without_touching_other_settings(tm
     setup_only_login_reward(plugin)
     plugin.store.set_supercore_reward_times(PLATFORM, PERSONAL_OWNER, {TASK: "22:00"})
     before = plugin.store.user_settings(PLATFORM, PERSONAL_OWNER)
-    event = group_event(sender=PERSONAL_OWNER, text="超核 奖励时刻 每日登录礼 跟随全局")
+    event = group_event(sender=PERSONAL_OWNER, text="超核专属 领取时间 每日登录礼 跟随全局")
     reply = consume(plugin.cmd_supercore_reward_times(event, "每日登录礼", "跟随全局"))[0].payload[1]
     assert "跟随全局" in reply and "09:51 / 16:51 / 20:51" in reply
     assert plugin.store.supercore_reward_times(PLATFORM, PERSONAL_OWNER)[TASK] == "global"

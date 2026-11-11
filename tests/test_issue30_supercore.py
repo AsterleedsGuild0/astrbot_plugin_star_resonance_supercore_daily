@@ -511,7 +511,7 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
         plugin.cmd_supercore_reward_times(
             group_event(
                 sender=NON_SUPERCORE_OWNER,
-                text="超核 奖励时刻 每日登录礼 21:30",
+                text="超核专属 领取时间 每日登录礼 21:30",
             ),
             "每日登录礼",
             "21:30",
@@ -537,7 +537,7 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
         plugin.cmd_supercore_reward_times(
             group_event(
                 sender=SUPERCORE_OWNER,
-                text="超核 奖励时刻 每日消费礼 21:15",
+                text="超核专属 领取时间 每日消费礼 21:15",
             ),
             "每日消费礼",
             "21:15",
@@ -559,7 +559,7 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
         plugin.cmd_supercore_reward_times(
             group_event(
                 sender=SUPERCORE_OWNER,
-                text="超核 奖励时刻 每日消费礼 99:99",
+                text="超核专属 领取时间 每日消费礼 99:99",
             ),
             "每日消费礼",
             "99:99",
@@ -588,7 +588,7 @@ def test_supercore_personal_reward_times_defaults_enforcement_and_execution(
     assert panel_ok["supercore_reward_times"]["daily_spend_reward"] == "21:25"
     view_cmd = consume(
         plugin.cmd_supercore_reward_times(
-            group_event(sender=SUPERCORE_OWNER, text="超核 奖励时刻")
+            group_event(sender=SUPERCORE_OWNER, text="超核专属 领取时间")
         )
     )[0].payload[1]
     assert "每日消费礼：21:25" in view_cmd

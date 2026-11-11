@@ -19,7 +19,7 @@ async def collect(generator):
     return [result async for result in generator]
 
 
-def private(text="超核 登录", owner=OWNER, platform="aiocqhttp"):
+def private(text="超核凭证 登录", owner=OWNER, platform="aiocqhttp"):
     event = FakeEvent(sender=owner, group_id="", text=text)
     event.unified_msg_origin = f"{platform}:FriendMessage:{owner}"
     event.get_platform_id = lambda: platform
@@ -27,7 +27,7 @@ def private(text="超核 登录", owner=OWNER, platform="aiocqhttp"):
 
 
 async def confirm_private_delete(plugin, owner=OWNER):
-    prompt = await collect(plugin.cmd_delete_credential(private("超核 删除凭证", owner=owner)))
+    prompt = await collect(plugin.cmd_delete_credential(private("超核凭证 删除", owner=owner)))
     match = re.search(r"确认删除\s+([0-9a-f]{8})", prompt[0].payload[1])
     assert match
     return await collect(plugin.credential_message(private(f"确认删除 {match.group(1)}", owner=owner)))
@@ -49,7 +49,7 @@ def test_login_gates_are_completely_silent(tmp_path, case):
     elif case == "outsider":
         event = private(owner=OTHER)
     elif case == "group":
-        event = FakeEvent(sender=OWNER, group_id="999999", text="超核 登录")
+        event = FakeEvent(sender=OWNER, group_id="999999", text="超核凭证 登录")
     else:
 
         async def fail(*args, **kwargs):
@@ -143,7 +143,7 @@ def test_consent_render_failure_falls_back_without_exception_details(tmp_path, c
         await handler.aclose()
         assert result.payload[0] == "plain"
         assert "核对你的游戏角色" in result.payload[1]
-        assert "可在已绑定群或私聊 Bot 发送「/超核 删除凭证」" in result.payload[1]
+        assert "可在已绑定群或私聊 Bot 发送「/超核凭证 删除」" in result.payload[1]
         assert "二次确认" in result.payload[1] and "撤销微信授权" in result.payload[1]
         assert plugin._consent_pending("aiocqhttp", OWNER)
         assert plugin._login_sessions[OWNER]["task"] is None
@@ -262,10 +262,10 @@ def test_group_credential_is_not_stored_or_echoed(tmp_path):
 def test_private_command_group_does_not_leak_help(tmp_path):
     module, _, _, _ = setup(tmp_path)
     gate = module.binding.BoundGroupFilter(False)
-    for text in ("超核", "超核 开启", "超核 登录 T-OPENID: FAKE_OPENID"):
+    for text in ("超核", "超核功能 开启", "超核凭证 登录 T-OPENID: FAKE_OPENID"):
         assert not gate.filter(private(text), {})
     assert gate.filter(private(), {})
-    assert gate.filter(private("超核 删除凭证"), {})
+    assert gate.filter(private("超核凭证 删除"), {})
 
 
 @pytest.mark.parametrize(
@@ -551,7 +551,7 @@ def test_issue9_ac1_login_mode_switches_and_defaults(tmp_path, private_on, group
 
     async def scenario():
         # 1) 私聊超核登录
-        priv_event = private("超核 登录", owner=OWNER)
+        priv_event = private("超核凭证 登录", owner=OWNER)
         priv_res = await collect(plugin.cmd_login(priv_event))
         assert len(priv_res) == 1
         if private_on:
@@ -565,7 +565,7 @@ def test_issue9_ac1_login_mode_switches_and_defaults(tmp_path, private_on, group
             assert "管理页面" in text
 
         # 2) 群聊超核登录
-        grp_event = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        grp_event = FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录")
         grp_res = await collect(plugin.cmd_login(grp_event))
         if group_on:
             assert OWNER in plugin._login_sessions
@@ -646,7 +646,7 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
 
     async def scenario():
         # 发起群聊登录
-        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录")
         await collect(plugin.cmd_login(start_ev))
         assert OWNER in plugin._login_sessions
         assert len(sent_group_msgs) == 1
@@ -654,10 +654,10 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
         assert notice_payload["message"][0] == {"type": "at", "data": {"qq": OWNER}}
 
         # 同一 QQ 不能同时再开群聊或私聊会话
-        dup_priv = await collect(plugin.cmd_login(private("超核 登录", owner=OWNER)))
+        dup_priv = await collect(plugin.cmd_login(private("超核凭证 登录", owner=OWNER)))
         assert "已有进行中的登录" in dup_priv[0].payload[1]
         dup_grp = await collect(
-            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核 登录"))
+            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录"))
         )
         assert "已有进行中的登录" in dup_grp[0].payload[1]
 
@@ -724,7 +724,7 @@ def test_issue9_ac2_group_quote_reply_refresh_cancel_timeout_and_single_session(
 
         # 10 分钟超时结束会话并提示
         await collect(
-            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核 登录"))
+            plugin.cmd_login(FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录"))
         )
         session = plugin._login_sessions[OWNER]
         session["expiry"]._callback(*session["expiry"]._args)
@@ -786,7 +786,7 @@ def test_issue9_ac3_identity_verification_and_alt_account_mapping(
         monkeypatch.setattr(module, "QRLogin", StubQR)
 
         async def _exec():
-            await collect(plugin.cmd_login(private("超核 登录", owner=initiator)))
+            await collect(plugin.cmd_login(private("超核凭证 登录", owner=initiator)))
             ev = private("同意", owner=initiator)
             await collect(plugin.credential_message(ev))
             await plugin._login_sessions[initiator]["task"]
@@ -1003,7 +1003,7 @@ def test_issue9_ac4_private_refresh_and_cancel_without_quote(tmp_path, monkeypat
     monkeypatch.setattr(module, "QRLogin", PrivateControllableQR)
 
     async def scenario():
-        await collect(plugin.cmd_login(private("超核 登录", owner=OWNER)))
+        await collect(plugin.cmd_login(private("超核凭证 登录", owner=OWNER)))
         agree = private("同意", owner=OWNER)
         await collect(plugin.credential_message(agree))
         while not instances:
@@ -1081,7 +1081,7 @@ def test_disable_group_cancels_active_group_login_session(tmp_path, monkeypatch)
     monkeypatch.setattr(module, "QRLogin", ControllableQR)
 
     async def scenario():
-        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        start_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录")
         await collect(plugin.cmd_login(start_ev))
         notice_msg_id, _ = sent_group_msgs[0]
         rp = module.Comp.Reply(sender_id="42", message_str="")
@@ -1318,7 +1318,7 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
 
     def run_wx_login():
         async def _exec():
-            await collect(plugin.cmd_login(private("超核 登录 微信", owner=wx_member_qq)))
+            await collect(plugin.cmd_login(private("超核凭证 登录 微信", owner=wx_member_qq)))
             ev = private("同意", owner=wx_member_qq)
             await collect(plugin.credential_message(ev))
             await plugin._login_sessions[wx_member_qq]["task"]
@@ -1432,7 +1432,7 @@ def test_issue45_qq_no_team_login_probing_rewards_status_and_daily_switch(
     async def scenario():
         nonlocal now_dt
         # 群聊扫码（记录登录来源群 123456）
-        group_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核 登录")
+        group_ev = FakeEvent(sender=OWNER, group_id="123456", text="超核凭证 登录")
         await collect(plugin.cmd_login(group_ev))
         session = plugin._login_sessions[OWNER]
         reply_ev = FakeEvent(

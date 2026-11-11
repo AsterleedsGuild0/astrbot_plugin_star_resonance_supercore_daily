@@ -30,7 +30,7 @@ def test_login_prompt_is_a_complete_sentence(tmp_path, prefix, umo, private_on, 
     assert "请先先" not in text and "请请" not in text
     assert "Bot发送" not in text
     if private_on or group_on:
-        assert f"「{prefix}超核 登录」" in text
+        assert f"「{prefix}超核凭证 登录」" in text
         assert ("私聊 Bot" in text) is private_on
         assert (("本群" in text or "已绑定的群里" in text)) is group_on
         if umo == PRIVATE_UMO:
@@ -38,7 +38,7 @@ def test_login_prompt_is_a_complete_sentence(tmp_path, prefix, umo, private_on, 
         assert ("重新登录" in text) is relogin
     else:
         assert "管理员在管理页面" in text
-        assert "超核 登录" not in text
+        assert "超核凭证 登录" not in text
 
 
 @pytest.mark.parametrize("private_on,group_on", [(True, True), (True, False), (False, True), (False, False)])
@@ -56,7 +56,7 @@ def test_missing_credentials_do_not_duplicate_login_instructions(tmp_path, priva
         reward = (await collect(plugin.cmd_supercore_reward_times(FakeEvent())))[0].payload[1]
         for text in (personal, unresolved, reward):
             assert "请先先" not in text and "请请" not in text
-            assert ("!超核 登录" in text) is (private_on or group_on)
+            assert ("!超核凭证 登录" in text) is (private_on or group_on)
         for code in ("no_credential", "invalid_credential"):
             text = plugin._activity_error_reply(module.ActivityError(code), GROUP_UMO)
             assert ("私聊 Bot" in text) is private_on
@@ -86,16 +86,16 @@ def test_consent_image_and_fallback_use_configured_commands(tmp_path, render_fai
         try:
             results = await collect(plugin.cmd_login(event))
             sections = "\n\n".join(f"{title}\n{text}" for title, text in captured["sections"])
-            assert "「!超核 奖励时刻」" in sections
-            assert "「!超核 删除凭证」" in sections
+            assert "「!超核专属 领取时间」" in sections
+            assert "「!超核凭证 删除」" in sections
             assert "泄露会有什么风险" in sections
             assert "收货地址及手机号" in sections
             assert "撤销微信授权" in sections
             expected = module.CONSENT_TEXT.replace(
-                "超核 奖励时刻", "!超核 奖励时刻"
+                "超核专属 领取时间", "!超核专属 领取时间"
             ).replace(
-                "在设置允许的私聊或已绑定群聊中发送「超核 删除凭证」，二次确认后可删除 Bot 保存的副本；也可联系管理员在管理页面删除。",
-                "可在已绑定群或私聊 Bot 发送「!超核 删除凭证」，二次确认后删除保存的凭证。",
+                "在设置允许的私聊或已绑定群聊中发送「超核凭证 删除」，二次确认后可删除 Bot 保存的副本；也可联系管理员在管理页面删除。",
+                "可在已绑定群或私聊 Bot 发送「!超核凭证 删除」，二次确认后删除保存的凭证。",
             )
             assert sections == expected
             result = event.sent[0] if is_group else results[0]
@@ -153,7 +153,7 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     context.config["wake_prefix"] = ["!"]
     groups = plugin._help_groups(PRIVATE_UMO, is_private=True)
     assert {item["name"] for group in groups for item in group["commands"]} == {
-        "登录", "删除凭证", "设置链接", "帮助",
+        "登录", "删除", "设置链接", "帮助",
     }
     _, data = module.reminder.compose_help_card(groups=groups, settings={}, is_private=True)
     assert "设置链接需 Bot 管理员权限" in data["foot_note"]
@@ -161,4 +161,4 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     text = plugin._link_missing_text({"month_end_reset_time": "23:59"})
     assert "「!超核 设置链接 <活动链接>」" in text
     assert "删除小队登记" in text and "不影响游戏内队伍" in text
-    assert len(module.SUPERCORE_COMMAND_SPECS) == 29
+    assert len(module.SUPERCORE_COMMAND_SPECS) == 30

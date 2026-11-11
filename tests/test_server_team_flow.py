@@ -954,9 +954,9 @@ def test_reminder_text_multiline_no_unmapped_note_and_login_mode_prompts(
 
         for idx, (p_on, g_on, expected_prompt) in enumerate(
             (
-                (True, True, "请在本群或私聊 Bot 发送「/超核 登录」重新登录。"),
-                (False, True, "请在本群发送「/超核 登录」重新登录。"),
-                (True, False, "请私聊 Bot 发送「/超核 登录」重新登录。"),
+                (True, True, "请在本群或私聊 Bot 发送「/超核凭证 登录」重新登录。"),
+                (False, True, "请在本群发送「/超核凭证 登录」重新登录。"),
+                (True, False, "请私聊 Bot 发送「/超核凭证 登录」重新登录。"),
                 (False, False, "请由管理员在管理页面重新录入凭证。"),
             )
         ):
@@ -2515,7 +2515,7 @@ def test_issue22_multiline_merged_tier_mentions_and_congrats_deduplication(
             f"@{CAPTAIN} 小队成行礼已满足条件且尚未领取，请前往活动页领取。",
             f"@{OWNER}@{CAPTAIN} 10 分档奖励已满足条件且尚未领取，请前往活动页领取。",
             f"@{OWNER} 50 分档奖励已满足条件且尚未领取，请前往活动页领取。",
-            f"活动凭证已失效。请在本群或私聊 Bot 发送「/超核 登录」重新登录。凭证所有者：@{CROSS}",
+            f"活动凭证已失效。请在本群或私聊 Bot 发送「/超核凭证 登录」重新登录。凭证所有者：@{CROSS}",
             "[CARD]",
             LINK,
         ]
@@ -2578,7 +2578,7 @@ def test_reminder_windows_command_rejects_invalid_ranges(
         plugin.store.set_reminder_windows("aiocqhttp", OWNER, "12:00-13:00")
         bad_res = await collect(
             plugin.cmd_reminder_windows(
-                FakeEvent(sender=OWNER, text=f"超核 提醒时段 {bad_input}"),
+                FakeEvent(sender=OWNER, text=f"超核通知 提醒时段 {bad_input}"),
                 bad_input,
             )
         )
@@ -2668,14 +2668,14 @@ def test_panel_user_settings_auth_validation_and_sync(tmp_path, monkeypatch):
         )
         view_res = await collect(
             plugin.cmd_reminder_windows(
-                FakeEvent(sender=OWNER, text="超核 提醒时段"), ""
+                FakeEvent(sender=OWNER, text="超核通知 提醒时段"), ""
             )
         )
         assert "20:00-24:00" in view_res[0].payload[1]
         assert "已开启" in view_res[0].payload[1]
         clear_res = await collect(
             plugin.cmd_reminder_windows(
-                FakeEvent(sender=OWNER, text="超核 提醒时段 清除"), "清除"
+                FakeEvent(sender=OWNER, text="超核通知 提醒时段 清除"), "清除"
             )
         )
         assert "恢复为全天可 @" in clear_res[0].payload[1]

@@ -24,7 +24,7 @@ async def collect(generator):
     return [result async for result in generator]
 
 
-def event(sender=OWNER, group=GROUP, *, text="超核 删除凭证", target=None, admin=False):
+def event(sender=OWNER, group=GROUP, *, text="超核凭证 删除", target=None, admin=False):
     from test_plugin_smoke import At
 
     message = [At(qq=target)] if target else []
@@ -205,7 +205,7 @@ def test_switches_gate_login_and_delete_for_every_combination(tmp_path, private_
         result = response_text(await collect(plugin.cmd_delete_credential(actor)))
         assert ("确认删除" in result) is enabled
         assert plugin.credentials.get(OWNER) is not None
-        login = event(group=group, text="超核 登录")
+        login = event(group=group, text="超核凭证 登录")
         await collect(plugin.cmd_login(login))
         assert (OWNER in plugin._login_sessions) is enabled
         if enabled:
@@ -226,7 +226,7 @@ def test_disabling_mode_invalidates_pending_delete_and_login(tmp_path, monkeypat
 
     async def scenario():
         confirm, _ = await begin(plugin, event())
-        await collect(plugin.cmd_login(event(text="超核 登录")))
+        await collect(plugin.cmd_login(event(text="超核凭证 登录")))
         assert OWNER in plugin._login_sessions
         module.request.body = {"group_login_enabled": False}
         assert (await plugin.panel_save_settings())[0] == "json"
@@ -242,7 +242,7 @@ def test_deleting_pending_login_only_after_confirmation(tmp_path):
     context.get_platform_inst("aiocqhttp").bot.members = [{"user_id": OWNER}]
 
     async def scenario():
-        await collect(plugin.cmd_login(event(group="", text="超核 登录")))
+        await collect(plugin.cmd_login(event(group="", text="超核凭证 登录")))
         assert OWNER in plugin._login_sessions
         confirm, _ = await begin(plugin, event(group=""))
         assert OWNER in plugin._login_sessions
@@ -261,9 +261,9 @@ def test_setting_help_and_consent_describe_enabled_modes(tmp_path):
         plugin.store.update_settings({"private_login_enabled": private_on, "group_login_enabled": group_on})
         group_names = {x["name"] for g in plugin._help_groups("aiocqhttp:GroupMessage:123456", is_private=False) for x in g["commands"]}
         private_names = {x["name"] for g in plugin._help_groups("aiocqhttp:FriendMessage:990000001", is_private=True) for x in g["commands"]}
-        assert ("删除凭证" in group_names) is group_on
+        assert ("删除" in group_names) is group_on
         assert ("登录" in group_names) is group_on
-        assert ("删除凭证" in private_names) is private_on
+        assert ("删除" in private_names) is private_on
         assert ("登录" in private_names) is private_on
 
 
@@ -311,7 +311,7 @@ def test_stale_initiator_login_is_not_cancelled_for_mapped_user(tmp_path, monkey
     monkeypatch.setattr(plugin.store, "teams", lambda: teams)
 
     async def scenario():
-        await collect(plugin.cmd_login(event(sender=OWNER, group="", text="超核 登录")))
+        await collect(plugin.cmd_login(event(sender=OWNER, group="", text="超核凭证 登录")))
         result = response_text(await collect(plugin.cmd_delete_credential(event(sender=OTHER))))
         assert "不明确" in result and "确认删除" not in result
         assert OWNER in plugin._login_sessions
@@ -392,7 +392,7 @@ def test_closing_then_reopening_mode_still_invalidates_old_sessions(tmp_path, mo
 
     async def scenario():
         confirm, _ = await begin(plugin, event())
-        await collect(plugin.cmd_login(event(text="超核 登录")))
+        await collect(plugin.cmd_login(event(text="超核凭证 登录")))
         entered, release = asyncio.Event(), asyncio.Event()
         original = plugin._cancel_login
 
@@ -448,7 +448,7 @@ def test_confirmation_or_switch_closure_cancels_qr_poll(tmp_path, monkeypatch, a
     monkeypatch.setattr(plugin._scheduler, "restart", no_restart)
 
     async def scenario():
-        await collect(plugin.cmd_login(event(group="", text="超核 登录")))
+        await collect(plugin.cmd_login(event(group="", text="超核凭证 登录")))
         await reply(plugin, event(group=""), "同意")
         await started.wait()
         if action == "delete":
@@ -473,7 +473,7 @@ def test_replacement_during_login_cancellation_never_deletes_new_credential(tmp_
     save(plugin.credentials, owner=OWNER)
 
     async def scenario():
-        await collect(plugin.cmd_login(event(group="", text="超核 登录")))
+        await collect(plugin.cmd_login(event(group="", text="超核凭证 登录")))
         confirm, _ = await begin(plugin, event(group=""))
         original = plugin._cancel_login
 
@@ -525,7 +525,7 @@ def test_delete_guidance_only_mentions_enabled_chat_modes(tmp_path, private_on, 
     assert ("私聊 Bot" in text) is private_on
     assert ("已绑定群" in text) is group_on
     if private_on or group_on:
-        assert "/超核 删除凭证" in text and "二次确认" in text
+        assert "/超核凭证 删除" in text and "二次确认" in text
     else:
         assert "管理员" in text and "管理页面" in text
 
@@ -555,7 +555,7 @@ def test_new_login_after_prompt_prevents_old_confirmation(tmp_path):
 
     async def scenario():
         confirm, _ = await begin(plugin, event(group=""))
-        await collect(plugin.cmd_login(event(group="", text="超核 登录")))
+        await collect(plugin.cmd_login(event(group="", text="超核凭证 登录")))
         result = await reply(plugin, event(group=""), confirm)
         assert "登录状态已变化" in result
         assert plugin.credentials.get(OWNER) is not None
