@@ -31,10 +31,11 @@ const state = {
   // #41 已关闭签到提醒的群清单，由通知模块写入，定时页显示提示。
   checkinMutedGroups: [],
   groupNotify: [],
-  // 群与小队默认只展开第一个群的第一支小队；其余折叠，状态只保存在本次会话。
-  collapsed: { groups: new Set(), teams: new Set() },
+  // 默认只展开第一个有内容的群及其首张卡片；折叠状态只保存在本次会话。
+  collapsed: { groups: new Set(), teams: new Set(), personal: new Set() },
   knownGroups: new Set(),
   knownTeams: new Set(),
+  knownPersonal: new Set(),
   collapseSeeded: false,
   activeTab: "teams",
   logs: {
@@ -922,12 +923,14 @@ function personalMonthlySection(member, entry, isNoTeam) {
   </div>`;
 }
 
-function personalMemberRow(member) {
+function personalMemberRow(member, group) {
   const name = member.label || "群成员";
   const target = personalClaimTarget(member);
   const entry = member.today_claim;
   const sc = supercoreAvatarMeta(member);
-  const frontCls = ["identity-front", sc.cls].filter(Boolean).join(" ");
+  const key = personalKey(group, member.owner_qq);
+  const collapsed = state.collapsed.personal.has(key);
+  const bodyId = domId("personal-body", key);
   const taskLabels = new Map(claimTasks().map((task) => [task.id, task.label]));
   const rawTasks = (entry?.tasks || []).filter((row) => !MONTHLY_TASK_IDS.has(row.task));
   const details = rawTasks.map((row) => {
@@ -944,11 +947,18 @@ function personalMemberRow(member) {
     details.push(`<li>消费签到：${member.paid_checkin ? "兜底时领取" : "未开启"}</li>`);
   }
   const teamDesc = isNoTeam
-    ? `无小队（尚未加入活动小队${member.pending_identity ? " · 活动身份待确认" : ""}）`
-    : `游戏小队：${member.team_name || member.team_id}`;
-  return `<li class="member activity-member personal-member">
-    <div class="activity-identity"><span class="identity-avatars${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${avatar(member.avatar || qqAvatar(member.notify_qq), name, frontCls, sc.title)}</span>
-      <span class="member-name"><span class="member-primary">${esc(name)}</span><span class="activity-nickname">${esc(teamDesc)}</span></span></div>
+    ? `尚未加入活动小队${member.pending_identity ? " · 活动身份待确认" : ""}`
+    : `活动小队：${member.team_name || member.team_id}`;
+  const status = member.has_usable_credential ? claimStatusText(member) : "无可用凭证";
+  const statusClass = !member.has_usable_credential || ["failed", "invalid_credential"].includes(entry?.status)
+    ? "chip-warn" : ["claimed", "already"].includes(entry?.status) ? "chip-ok" : "chip-muted";
+  const header = `${avatar(member.avatar || qqAvatar(member.notify_qq), name, sc.cls, sc.title)}
+    <span class="team-title"><span class="team-name">${esc(name)} · 个人领取</span><span class="team-meta">${esc(teamDesc)}</span></span>
+    <span class="team-head-side"><span class="chip ${statusClass}">${esc(status)}</span></span>`;
+  return `<article class="team personal-card${collapsed ? " is-collapsed" : ""}">
+    <header class="team-head"><h3 class="card-heading">${collapseHeader("personal", key, `${name}的个人领取`, collapsed, bodyId, header)}</h3></header>
+    <div class="team-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>
+    <div class="personal-card-body personal-member">
     <dl class="personal-facts">
       <div><dt>最近成功使用</dt><dd>${esc(credentialTime(member.last_used_at))}${member.last_used_at ? "（北京时间）" : ""}</dd></div>
       <div><dt>失败提醒</dt><dd>${member.failure_notify === false ? "已关闭" : "已开启"}</dd></div>
@@ -962,16 +972,13 @@ function personalMemberRow(member) {
     <div class="member-facts">${member.has_usable_credential
       ? claimTaskPicker(target.member, target.team)
       : '<span>无可用凭证，请重新登录</span><button class="btn btn-quiet btn-small" type="button" disabled>代领</button>'}</div>
-  </li>`;
+    <div class="personal-tools"><span>失败提醒与提醒时段可在通知设置中修改。</span><button class="btn btn-quiet btn-small" type="button" data-goto="notifications">通知设置</button></div>
+    </div></div>
+  </article>`;
 }
 
-function renderPersonalMembers(members) {
-  if (!members?.length) return "";
-  return `<section class="personal-section server-team" aria-label="个人领取">
-    <div class="personal-heading"><h3>个人领取 <span class="num">${members.length}</span></h3><button class="btn btn-quiet btn-small" type="button" data-goto="notifications">通知设置</button></div>
-    <p class="personal-note">失败提醒与提醒时段可在「通知」页签修改。</p>
-    <ul class="members personal-members">${members.map(personalMemberRow).join("")}</ul>
-  </section>`;
+function renderPersonalMembers(members, group) {
+  return (members || []).map((member) => personalMemberRow(member, group)).join("");
 }
 
 function teamActions(team) {
@@ -1009,17 +1016,12 @@ function syncForm(team) {
 function renderTeam(team) {
   const collapsed = state.collapsed.teams.has(team.team_id);
   const bodyId = domId("team-body", team.team_id);
+  const header = `<span class="team-title">
+      <span class="team-name">${esc(team.name || "未命名小队")}</span>
+      <span class="team-meta">成行第 <span class="num">${team.day_index}</span> 天 · ${team.server_team_id ? "已绑定活动队伍" : "手动小队"}</span>
+    </span><span class="team-head-side">${statusChip(team)}</span>`;
   return `<article class="team${team.server_team_id ? " server-team" : ""}${team.bound ? "" : " is-unbound"}${collapsed ? " is-collapsed" : ""}" data-team="${esc(team.team_id)}">
-    <header class="team-head">
-      <div class="team-title">
-        <h3>${esc(team.name || "未命名小队")}</h3>
-        <p class="team-meta">成行第 <span class="num">${team.day_index}</span> 天 · ${team.server_team_id ? "已绑定活动队伍" : "手动小队"}</p>
-      </div>
-      <div class="team-head-side">
-        ${statusChip(team)}
-        ${collapseToggle("team", team.team_id, team.name || "小队", collapsed, bodyId)}
-      </div>
-    </header>
+    <header class="team-head"><h3 class="card-heading">${collapseHeader("team", team.team_id, team.name || "小队", collapsed, bodyId, header)}</h3></header>
     <div class="team-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>
     <div class="team-body">
       <div class="roster-block">
@@ -1051,18 +1053,15 @@ function renderTeam(team) {
   </article>`;
 }
 
-/** 群卡片头部：头像 + 群名 + 群号，右侧是小队/签到统计和折叠按钮。 */
-function groupHeading(platformId, groupId, name, stats, extra) {
+/** 群卡片整体为折叠按钮，收起后仍显示群信息和统计。 */
+function groupHeading(platformId, groupId, name, stats, collapsed = false, bodyId = "") {
   const label = (name || "").trim();
-  return `<header class="group-head">
-    ${avatar(groupAvatar(groupId), label || groupId, "avatar-square")}
-    <div class="group-title">
-      <h2>${label ? esc(label) : `<span class="num">${esc(groupId)}</span>`}</h2>
-      <p class="group-meta">${label ? `<span class="num">${esc(groupId)}</span> · ` : ""}${esc(platformId)}</p>
-    </div>
-    ${stats}
-    ${extra}
-  </header>`;
+  const header = `${avatar(groupAvatar(groupId), label || groupId, "avatar-square")}
+    <span class="group-title">
+      <span class="group-name">${label ? esc(label) : `<span class="num">${esc(groupId)}</span>`}</span>
+      <span class="group-meta">${label ? `<span class="num">${esc(groupId)}</span> · ` : ""}${esc(platformId)}</span>
+    </span>${stats}`;
+  return `<header class="group-head"><h2 class="card-heading">${collapseHeader("group", groupKey(platformId, groupId), label || `群 ${groupId}`, collapsed, bodyId, header)}</h2></header>`;
 }
 
 /** 群统计：小队数量与今日签到进度，让折叠状态也保留关键信息。 */
@@ -1070,17 +1069,18 @@ function groupStats(teams, personalMembers = []) {
   const total = teams.reduce((sum, team) => sum + team.member_count, 0);
   const signed = teams.reduce((sum, team) => sum + team.done_today, 0);
   const allDone = total > 0 && signed >= total;
-  return `<p class="group-stats">
+  return `<span class="group-stats">
     <span class="group-stat"><span class="num">${teams.length}</span> 支小队</span>
     ${teams.length || !personalMembers.length ? `<span class="group-stat${allDone ? " is-done" : ""}">${personalMembers.length ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签</span>` : ""}
     ${personalMembers.length ? `<span class="group-stat"><span class="num">${personalMembers.length}</span> 人按个人领取</span>` : ""}
-  </p>`;
+  </span>`;
 }
-/* 折叠：群卡片与小队卡片各自独立收起，状态只在本次会话内保留。 */
+/* 折叠：群、小队和个人卡片各自独立，状态只在本次会话内保留。 */
 
 const ORPHAN_GROUP = "unbound";
 
 const groupKey = (platformId, groupId) => `${platformId}/${groupId}`;
+const personalKey = (group, owner) => JSON.stringify([group, String(owner)]);
 
 /** 折叠控件引用的元素 id：保留安全字符，并附上短哈希避免中文名被清理后重名。 */
 function domId(prefix, value) {
@@ -1092,10 +1092,8 @@ function domId(prefix, value) {
   return `${prefix}-${hash.toString(36)}-${raw.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
 }
 
-function collapseToggle(kind, key, label, collapsed, controls) {
-  const action = kind === "group" ? "toggle-group" : "toggle-team";
-  const attr = kind === "group" ? "data-group-key" : "data-team-key";
-  return `<button class="collapse-toggle" type="button" data-action="${action}" ${attr}="${esc(key)}" aria-expanded="${collapsed ? "false" : "true"}" aria-controls="${esc(controls)}" aria-label="${collapsed ? "展开" : "收起"}${esc(label)}"><span class="collapse-toggle-text">${collapsed ? "展开" : "收起"}</span><svg class="collapse-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9.5 6 6 6-6"/></svg></button>`;
+function collapseHeader(kind, key, label, collapsed, controls, content) {
+  return `<button class="card-toggle ${kind}-toggle" type="button" data-action="toggle-${kind}" data-${kind}-key="${esc(key)}" aria-expanded="${collapsed ? "false" : "true"}" aria-controls="${esc(controls)}" aria-label="${collapsed ? "展开" : "收起"}${esc(label)}">${content}<span class="collapse-indicator" aria-hidden="true"><span class="collapse-toggle-text">${collapsed ? "展开" : "收起"}</span><svg class="collapse-chevron" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></svg></span></button>`;
 }
 
 /** 群卡片顺序与 renderTeams 一致：先按绑定顺序，再补上已解绑的群。 */
@@ -1119,13 +1117,15 @@ function groupSections() {
   return sections;
 }
 
-/** 首次渲染只展开第一支小队及其所在的群，其余默认收起；此后新出现的群和小队同样默认收起。 */
+/** 首次展开第一个有内容的群及其首张卡片，新出现的群和卡片默认收起。 */
 function syncCollapse() {
   if (!state.overview) return;
   const sections = groupSections();
   const anchorIndex = sections.findIndex((section) => section.teams.length || section.personal_members?.length);
   const anchorGroup = anchorIndex >= 0 ? sections[anchorIndex].key : null;
   const anchorTeam = anchorIndex >= 0 ? sections[anchorIndex].teams[0]?.team_id : null;
+  const anchorPersonal = anchorIndex >= 0 && !anchorTeam && sections[anchorIndex].personal_members?.length
+    ? personalKey(anchorGroup, sections[anchorIndex].personal_members[0].owner_qq) : null;
   const first = !state.collapseSeeded;
   for (const section of sections) {
     if (!state.knownGroups.has(section.key)) {
@@ -1137,6 +1137,12 @@ function syncCollapse() {
       state.knownTeams.add(team.team_id);
       if (!(first && team.team_id === anchorTeam)) state.collapsed.teams.add(team.team_id);
     }
+    for (const member of section.personal_members || []) {
+      const key = personalKey(section.key, member.owner_qq);
+      if (state.knownPersonal.has(key)) continue;
+      state.knownPersonal.add(key);
+      if (!(first && key === anchorPersonal)) state.collapsed.personal.add(key);
+    }
   }
   state.collapseSeeded = true;
 }
@@ -1147,6 +1153,9 @@ function setAllCollapsed(collapsed) {
   state.collapsed.groups = collapsed ? new Set(sections.map((section) => section.key)) : new Set();
   state.collapsed.teams = collapsed
     ? new Set(sections.flatMap((section) => section.teams).map((team) => team.team_id))
+    : new Set();
+  state.collapsed.personal = collapsed
+    ? new Set(sections.flatMap((section) => (section.personal_members || []).map((member) => personalKey(section.key, member.owner_qq))))
     : new Set();
 }
 
@@ -1178,36 +1187,38 @@ function renderTeams() {
   const sections = groups.map((section) => {
     const collapsed = state.collapsed.groups.has(section.key);
     const bodyId = domId("group-body", section.key);
-    const label = section.orphan ? "已解除绑定的群" : (section.name || "").trim() || `群 ${section.group_id}`;
-    const extra = collapseToggle("group", section.key, label, collapsed, bodyId);
     if (section.orphan) {
-      const orphanStats = `<p class="group-stats"><span class="group-stat"><span class="num">${section.teams.length}</span> 支小队</span><span class="group-stat">已解绑</span></p>`;
+      const header = `<span class="group-title"><span class="group-name">已解除绑定的群</span>
+        <span class="group-meta">这些小队的群已解除绑定，插件在那里静默；数据保留到月底。</span></span>
+        <span class="group-stats"><span class="group-stat"><span class="num">${section.teams.length}</span> 支小队</span><span class="group-stat">已解绑</span></span>`;
       return `<section class="group group-orphans${collapsed ? " is-collapsed" : ""}">
-      <header class="group-head"><div class="group-title"><h2>已解除绑定的群</h2>
-      <p class="group-meta">这些小队的群已解除绑定，插件在那里静默；数据保留到月底。</p></div>${orphanStats}${extra}</header>
+      <header class="group-head"><h2 class="card-heading">${collapseHeader("group", section.key, "已解除绑定的群", collapsed, bodyId, header)}</h2></header>
       <div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${section.teams.map(renderTeam).join("")}</div>
     </section>`;
     }
-    const body = section.teams.map(renderTeam).join("") + renderPersonalMembers(section.personal_members)
-      || `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核小队 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
-    return `<section class="group${collapsed ? " is-collapsed" : ""}">${groupHeading(section.platform_id, section.group_id, section.name, groupStats(section.teams, section.personal_members), extra)}<div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${body}</div></section>`;
+    const body = section.teams.map(renderTeam).join("") + renderPersonalMembers(section.personal_members, section.key)
+      || `<p class="group-empty">这个群还没有小队或个人领取成员。${loginHint}，再在群里发送“超核小队 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
+    return `<section class="group${collapsed ? " is-collapsed" : ""}">${groupHeading(section.platform_id, section.group_id, section.name, groupStats(section.teams, section.personal_members), collapsed, bodyId)}<div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${body}</div></section>`;
   });
   const groupCount = groups.length;
   const teamCount = teams.filter((team) => team.bound).length;
   const personalCount = groups.reduce((count, section) => count + (section.personal_members?.length || 0), 0);
   const allTeams = groups.flatMap((section) => section.teams);
+  const allPersonal = groups.flatMap((section) => (section.personal_members || []).map((member) => personalKey(section.key, member.owner_qq)));
   const allExpanded = !groups.some((section) => state.collapsed.groups.has(section.key))
-    && !allTeams.some((team) => state.collapsed.teams.has(team.team_id));
+    && !allTeams.some((team) => state.collapsed.teams.has(team.team_id))
+    && !allPersonal.some((key) => state.collapsed.personal.has(key));
   const allCollapsed = groups.every((section) => state.collapsed.groups.has(section.key))
-    && allTeams.every((team) => state.collapsed.teams.has(team.team_id));
+    && allTeams.every((team) => state.collapsed.teams.has(team.team_id))
+    && allPersonal.every((key) => state.collapsed.personal.has(key));
   container.innerHTML = `<div class="teams-bar">
     <p class="summary">${personalCount ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队${personalCount ? ` · <span class="num">${personalCount}</span> 人按个人领取` : ""}</p>
-    <div class="collapse-actions" role="group" aria-label="群与小队折叠">
+    <div class="collapse-actions" role="group" aria-label="群、小队与个人卡片折叠">
       <button class="btn btn-quiet btn-small" type="button" data-action="expand-all"${allExpanded ? " disabled" : ""}>一键展开全部</button>
       <button class="btn btn-quiet btn-small" type="button" data-action="collapse-all"${allCollapsed ? " disabled" : ""}>一键折叠全部</button>
     </div>
   </div>
-  <p class="collapse-hint">共 <span class="num">${groupCount}</span> 个群，点击群或小队右上角的“展开/收起”单独控制。</p>${sections.join("")}`;
+  <p class="collapse-hint">共 <span class="num">${groupCount}</span> 个群，点击群卡片或小队、个人卡片的标题即可展开或收起。</p>${sections.join("")}`;
 }
 
 /* ------------------------------------------------------------------ 绑定 */
@@ -3551,29 +3562,15 @@ document.addEventListener("click", async (event) => {
     return;
   }
   const action = target.dataset.action;
-  if (action === "toggle-group") {
-    const key = target.dataset.groupKey;
+  if (["toggle-group", "toggle-team", "toggle-personal"].includes(action)) {
+    const kind = action.slice("toggle-".length);
+    const key = target.dataset[`${kind}Key`];
     if (!key) return;
-    if (state.collapsed.groups.has(key)) {
-      state.collapsed.groups.delete(key);
-      // 展开群后如果小队全折叠，仍然看不到内容，因此顺带展开第一支。
-      const section = groupSections().find((item) => item.key === key);
-      const hidden = (section?.teams || []).filter((team) => state.collapsed.teams.has(team.team_id));
-      if (section?.teams.length && hidden.length === section.teams.length) {
-        state.collapsed.teams.delete(section.teams[0].team_id);
-      }
-    } else {
-      state.collapsed.groups.add(key);
-    }
+    const collapsed = state.collapsed[kind === "group" ? "groups" : kind === "team" ? "teams" : "personal"];
+    if (collapsed.has(key)) collapsed.delete(key);
+    else collapsed.add(key);
     renderTeams();
-    document.querySelector(`[data-action="toggle-group"][data-group-key="${CSS.escape(key)}"]`)?.focus();
-  } else if (action === "toggle-team") {
-    const key = target.dataset.teamKey;
-    if (!key) return;
-    if (state.collapsed.teams.has(key)) state.collapsed.teams.delete(key);
-    else state.collapsed.teams.add(key);
-    renderTeams();
-    document.querySelector(`[data-action="toggle-team"][data-team-key="${CSS.escape(key)}"]`)?.focus();
+    document.querySelector(`[data-action="${action}"][data-${kind}-key="${cssAttr(key)}"]`)?.focus();
   } else if (action === "expand-all" || action === "collapse-all") {
     setAllCollapsed(action === "collapse-all");
     renderTeams();
