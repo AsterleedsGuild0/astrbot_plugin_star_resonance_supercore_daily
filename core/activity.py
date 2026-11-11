@@ -30,8 +30,8 @@ from .credentials import (
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
 _MESSAGES = {
-    "no_credential": "请先私聊 Bot 发送「超核 登录」，再刷新或建队。",
-    "invalid_credential": "活动凭证已失效，请重新私聊 Bot 发送「超核 登录」。",
+    "no_credential": "请先私聊 Bot 发送「超核凭证 登录」，再刷新或建队。",
+    "invalid_credential": "活动凭证已失效，请重新私聊 Bot 发送「超核凭证 登录」。",
     "format": "活动接口格式发生变化，已保留最近一次成功数据。",
     "network": "活动服务器暂时无法读取，已保留最近一次成功数据。",
     "activity": "活动服务器未返回成功结果，已保留最近一次成功数据。",

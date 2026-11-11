@@ -3190,6 +3190,26 @@ h1 {
   border-radius: var(--radius);
   min-width: 0;
 }
+[data-scheme] .server-team .activity-member:has(.member-unbind) {
+  position: relative;
+  padding-top: 48px;
+}
+
+.member-unbind {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  border-color: #c53434;
+  background: #ffffff;
+  color: #c53434;
+}
+
+.member-unbind:hover:not(:disabled) {
+  border-color: #a32121;
+  background: #ffffff;
+  color: #a32121;
+}
+
 .activity-identity {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

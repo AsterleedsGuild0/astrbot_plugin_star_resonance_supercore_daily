@@ -1790,6 +1790,31 @@ class Store:
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
+    def unmap_member(
+        self, team_id: str, member_id: str, *, expected_qq: str | None = None
+    ) -> dict[str, Any]:
+        """解除当前对应和提醒关联，保留服务器成员、凭证与签到奖励历史。"""
+        with self._locked():
+            current = self.state["teams"].get(team_id)
+            if current is None:
+                raise TeamError("小队不存在")
+            team = copy.deepcopy(current)
+            member = team.get("activity_members", {}).get(str(member_id))
+            if member is None:
+                raise TeamError("活动队员不存在")
+            qq = member.get("reminder_qq")
+            if not qq:
+                raise TeamError("该活动队员没有对应关系")
+            if expected_qq is not None and qq != expected_qq:
+                raise TeamError("对应关系已变更，请刷新后重新确认")
+            member.update(reminder_qq=None, mapping_source=None)
+            team["members"] = [value for value in team["members"] if value != qq]
+            team["opted_out"] = [value for value in team.get("opted_out", []) if value != qq]
+            if member.get("leader"):
+                team["captain_qq"] = None
+            self._replace_team(team_id, team)
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
     def clear_owner_observations(self, team_id: str, owner_qq: str) -> None:
         """Forget current personal quotas on explicit deletion; retain verified history."""
         with self._locked():

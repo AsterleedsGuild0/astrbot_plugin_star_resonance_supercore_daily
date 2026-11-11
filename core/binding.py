@@ -45,8 +45,8 @@ class BoundGroupFilter(filter.CustomFilter):
         if not group_id:
             # 只允许私聊可用的子指令通过同步过滤器；异步成员门禁在 handler 内执行。
             if (
-                text in {"超核 登录", "超核 删除凭证", "超核 帮助"}
-                or text.startswith("超核 登录 ")
+                text in {"超核凭证 登录", "超核凭证 删除", "超核 帮助"}
+                or text.startswith("超核凭证 登录 ")
             ):
                 return True
             # 「设置链接」带参数，需要前缀匹配；设置链接是全局设置，私聊对管理员开放。
@@ -55,7 +55,7 @@ class BoundGroupFilter(filter.CustomFilter):
         if bound:
             return True
         parts = text.split()
-        if len(parts) >= 2 and parts[-2:] == ["超核", "开启"]:
+        if len(parts) >= 2 and parts[-2:] == ["超核功能", "开启"]:
             return permissions.is_astrbot_admin(event)
         return False
 

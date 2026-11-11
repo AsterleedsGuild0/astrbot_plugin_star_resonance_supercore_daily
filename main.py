@@ -65,7 +65,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.27.3"
+PLUGIN_VERSION = "v0.28.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -85,6 +85,7 @@ PARSED_ACTIVITY_KEYS = frozenset({
 SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     {
         "name": "登录",
+        "group": "超核凭证",
         "handler": "cmd_login",
         "category": "登录与凭证",
         "usage_suffix": "登录 [QQ|微信]",
@@ -93,16 +94,18 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
-        "name": "删除凭证",
+        "name": "删除",
+        "group": "超核凭证",
         "handler": "cmd_delete_credential",
         "category": "登录与凭证",
-        "usage_suffix": "删除凭证 [@队员]",
+        "usage_suffix": "删除 [@队员]",
         "summary": "二次确认后删除本人凭证；Bot 管理员可在群内指定队员",
         "scopes": ("group", "private"),
         "admin_badge": "",
     },
     {
         "name": "建队",
+        "group": "超核小队",
         "handler": "cmd_create_team",
         "category": "小队",
         "usage_suffix": "建队",
@@ -112,15 +115,17 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "加入",
+        "group": "超核小队",
         "handler": "cmd_join",
         "category": "小队",
         "usage_suffix": "加入 [@队员]",
-        "summary": "加入对应小队的提醒队列，或代已对应队员加入",
+        "summary": "加入对应小队的提醒队列，或代已对应队员加入（支持多 @）",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
         "name": "对应",
+        "group": "超核小队",
         "handler": "cmd_map_member",
         "category": "小队",
         "usage_suffix": "对应 <序号> @某人",
@@ -129,25 +134,18 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
-        "name": "退出提醒队列",
-        "handler": "cmd_leave",
-        "category": "小队",
-        "usage_suffix": "退出提醒队列",
-        "summary": "暂停本人的群内 @ 提醒，不影响游戏内队伍",
-        "scopes": ("group",),
-        "admin_badge": "",
-    },
-    {
         "name": "同步",
+        "group": "超核小队",
         "handler": "cmd_sync",
         "category": "小队",
         "usage_suffix": "同步 [积分]",
-        "summary": "从活动服务器刷新小队积分与成员状态",
+        "summary": "从活动服务器刷新小队积分与成员状态；数字积分仅适用于旧手动小队",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
         "name": "目标",
+        "group": "超核小队",
         "handler": "cmd_goal",
         "category": "小队",
         "usage_suffix": "目标 <积分>",
@@ -157,6 +155,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "解散",
+        "group": "超核小队",
         "handler": "cmd_dissolve",
         "category": "小队",
         "usage_suffix": "解散",
@@ -165,7 +164,28 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
+        "name": "解绑",
+        "group": "超核小队",
+        "handler": "cmd_unbind_member",
+        "category": "小队",
+        "usage_suffix": "解绑 [@队员]",
+        "summary": "解除活动队员与群成员的对应及提醒关联，不删除活动成员或凭证",
+        "scopes": ("group",),
+        "admin_badge": "群管 / Bot 管理员",
+    },
+    {
+        "name": "删除小队",
+        "group": "超核小队",
+        "handler": "cmd_delete_team",
+        "category": "小队",
+        "usage_suffix": "删除小队 @某人",
+        "summary": "删除被 @ 队员所在的小队登记，不影响游戏内队伍",
+        "scopes": ("group",),
+        "admin_badge": "群管 / Bot 管理员",
+    },
+    {
         "name": "签到",
+        "group": "超核",
         "handler": "cmd_claim",
         "category": "签到",
         "usage_suffix": "签到",
@@ -175,6 +195,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "已签",
+        "group": "超核",
         "handler": "cmd_mark",
         "category": "签到",
         "usage_suffix": "已签",
@@ -184,6 +205,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "撤销",
+        "group": "超核",
         "handler": "cmd_unmark",
         "category": "签到",
         "usage_suffix": "撤销",
@@ -193,6 +215,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "状态",
+        "group": "超核",
         "handler": "cmd_status",
         "category": "签到",
         "usage_suffix": "状态",
@@ -202,6 +225,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "消费签到",
+        "group": "超核",
         "handler": "cmd_paid_checkin",
         "category": "签到",
         "usage_suffix": "消费签到 [开|关|查看]",
@@ -210,7 +234,18 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
+        "name": "退出队列",
+        "group": "超核通知",
+        "handler": "cmd_leave",
+        "category": "个人提醒",
+        "usage_suffix": "退出队列",
+        "summary": "暂停本人的群内 @ 提醒，保留成员对应，不影响游戏内队伍",
+        "scopes": ("group",),
+        "admin_badge": "",
+    },
+    {
         "name": "失败提醒",
+        "group": "超核通知",
         "handler": "cmd_failure_notify",
         "category": "个人提醒",
         "usage_suffix": "失败提醒 [开|关|查看]",
@@ -219,17 +254,18 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     *(
-        {"name": name, "handler": handler, "category": "个人提醒",
+        {"name": name, "group": "超核通知", "handler": handler, "category": "个人提醒",
          "usage_suffix": f"{name} [开|关|查看]", "summary": summary,
          "scopes": ("group",), "admin_badge": ""}
         for name, handler, summary in (
             ("领奖提醒", "cmd_reward_notify", "设置领奖提示"),
             ("代领回执", "cmd_auto_claimed_notify", "设置代领成功回执"),
-            ("超核奖励提醒", "cmd_supercore_failure_notify", "设置超核奖励失败提醒"),
+            ("超核失败提醒", "cmd_supercore_failure_notify", "设置超核奖励失败提醒"),
         )
     ),
     {
         "name": "提醒时段",
+        "group": "超核通知",
         "handler": "cmd_reminder_windows",
         "category": "个人提醒",
         "usage_suffix": "提醒时段 [HH:MM-HH:MM,...|清除]",
@@ -238,54 +274,60 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "admin_badge": "",
     },
     {
-        "name": "工作时间免打扰",
+        "name": "工作免打扰",
+        "group": "超核通知",
         "handler": "cmd_workday_dnd",
         "category": "个人提醒",
-        "usage_suffix": "工作时间免打扰 [开|关]",
+        "usage_suffix": "工作免打扰 [开|关]",
         "summary": "法定工作日 08:00–18:00 不 @ 你",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
-        "name": "在此通知",
+        "name": "本群开",
+        "group": "超核通知",
         "handler": "cmd_notify_here",
         "category": "个人提醒",
-        "usage_suffix": "在此通知",
+        "usage_suffix": "本群开",
         "summary": "把本群加入你的通知群，可多选",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
-        "name": "此处不通知",
+        "name": "本群关",
+        "group": "超核通知",
         "handler": "cmd_notify_here_off",
         "category": "个人提醒",
-        "usage_suffix": "此处不通知",
+        "usage_suffix": "本群关",
         "summary": "把本群移出你的通知群（在登记群发送也有效）",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
-        "name": "通知卡片",
+        "name": "小队卡片",
+        "group": "超核通知",
         "handler": "cmd_notify_card",
         "category": "个人提醒",
-        "usage_suffix": "通知卡片 [开|关]",
+        "usage_suffix": "小队卡片 [开|关]",
         "summary": "在登记群以外的通知群是否同时收到小队卡片",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
-        "name": "奖励时刻",
+        "name": "领取时间",
+        "group": "超核专属",
         "handler": "cmd_supercore_reward_times",
-        "category": "超核奖励",
-        "usage_suffix": "奖励时刻 [<每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>]",
+        "category": "超核专属",
+        "usage_suffix": "领取时间 [<每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>]",
         "summary": "查看或设置本人超核奖励时刻，支持个人时刻、关闭或跟随全局（默认登录礼、分享礼、累登礼跟随全局）",
         "scopes": ("group",),
         "admin_badge": "",
     },
     {
         "name": "开启",
+        "group": "超核功能",
         "handler": "cmd_enable",
-        "category": "设置",
+        "category": "功能开关",
         "usage_suffix": "开启",
         "summary": "绑定本群并启用超核指令与定时提醒",
         "scopes": ("group",),
@@ -293,24 +335,17 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "关闭",
+        "group": "超核功能",
         "handler": "cmd_disable",
-        "category": "设置",
+        "category": "功能开关",
         "usage_suffix": "关闭",
         "summary": "解除本群绑定，保留小队记录与已存凭证",
         "scopes": ("group",),
         "admin_badge": "仅 Bot 管理员",
     },
     {
-        "name": "删除小队",
-        "handler": "cmd_delete_team",
-        "category": "设置",
-        "usage_suffix": "删除小队 @某人",
-        "summary": "删除被 @ 队员所在的小队登记，不影响游戏内队伍",
-        "scopes": ("group",),
-        "admin_badge": "群管 / Bot 管理员",
-    },
-    {
         "name": "设置链接",
+        "group": "超核",
         "handler": "cmd_set_activity_url",
         "category": "设置",
         "usage_suffix": "设置链接 <URL>",
@@ -320,6 +355,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "帮助",
+        "group": "超核",
         "handler": "cmd_help",
         "category": "设置",
         "usage_suffix": "帮助",
@@ -331,11 +367,12 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
 
 
 def _register_supercore_subcommand(group: Any, subcommand: str, **kwargs: Any):
-    """Register a subcommand on `supercore` and record it on the handler."""
+    """Register a grouped command and record its full identity on the handler."""
     decorator = group.command(subcommand, **kwargs)
 
     def wrapper(func):
-        setattr(func, "_supercore_subcommand", subcommand)
+        spec = next(spec for spec in SUPERCORE_COMMAND_SPECS if spec["name"] == subcommand)
+        setattr(func, "_supercore_subcommand", f"{spec['group']} {subcommand}")
         return decorator(func)
 
     return wrapper
@@ -458,6 +495,7 @@ class SupercoreCheckin(Star):
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
+            ("teams/<team_id>/unmapping", self.panel_unmap_member, "POST"),
             ("teams/<team_id>/goal", self.panel_set_goal, "POST"),
             ("teams/<team_id>/checkin", self.panel_checkin_member, "POST"),
             ("teams/<team_id>/claim", self.panel_claim_member, "POST"),
@@ -790,7 +828,12 @@ class SupercoreCheckin(Star):
         return prefix
 
     def _cmd(self, umo: str, sub: str) -> str:
-        return f"{self._wake_prefix(umo)}{COMMAND_GROUP} {sub}"
+        name = sub.split(" ", 1)[0]
+        group = next(
+            (spec["group"] for spec in SUPERCORE_COMMAND_SPECS if spec["name"] == name),
+            COMMAND_GROUP,
+        )
+        return f"{self._wake_prefix(umo)}{group} {sub}"
 
     def _login_prompt(self, umo: str = "", *, relogin: bool = False) -> str:
         settings = self.store.settings_snapshot()
@@ -820,7 +863,7 @@ class SupercoreCheckin(Star):
         settings = self.store.settings_snapshot()
         private_on = bool(settings.get("private_login_enabled", True))
         group_on = bool(settings.get("group_login_enabled", True))
-        cmd = self._cmd(umo, "删除凭证")
+        cmd = self._cmd(umo, "删除")
         if private_on and group_on:
             place = "在已绑定群或私聊 Bot"
         elif group_on:
@@ -838,7 +881,7 @@ class SupercoreCheckin(Star):
         settings = self.store.settings_snapshot()
         private_on = bool(settings.get("private_login_enabled", True))
         group_on = bool(settings.get("group_login_enabled", True))
-        if action == "删除凭证":
+        if action == "删除":
             where = "群聊" if is_group else "私聊"
             return f"{where}凭证操作未开启。{self._delete_guidance(umo)}"
         cmd = self._cmd(umo, "登录")
@@ -1760,7 +1803,7 @@ class SupercoreCheckin(Star):
             )
             await self._login_reply(
                 session.get("event", event),
-                str(exc).replace("超核 登录", self._cmd(session.get("umo", ""), "登录")),
+                str(exc).replace("超核凭证 登录", self._cmd(session.get("umo", ""), "登录")),
                 session=session,
             )
             if (
@@ -1815,7 +1858,32 @@ class SupercoreCheckin(Star):
     def supercore(self):
         """超核小队签到"""
 
-    @_register_supercore_subcommand(supercore, "登录", priority=HANDLER_PRIORITY)
+    @filter.custom_filter(BoundGroupFilter, False)
+    @filter.command_group("超核凭证")
+    def credential_commands(self):
+        """超核凭证指令"""
+
+    @filter.custom_filter(BoundGroupFilter, False)
+    @filter.command_group("超核小队")
+    def team_commands(self):
+        """超核小队指令"""
+
+    @filter.custom_filter(BoundGroupFilter, False)
+    @filter.command_group("超核通知")
+    def notify_commands(self):
+        """超核通知指令"""
+
+    @filter.custom_filter(BoundGroupFilter, False)
+    @filter.command_group("超核专属")
+    def exclusive_commands(self):
+        """超核专属指令"""
+
+    @filter.custom_filter(BoundGroupFilter, False)
+    @filter.command_group("超核功能")
+    def feature_commands(self):
+        """超核功能指令"""
+
+    @_register_supercore_subcommand(credential_commands, "登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent, channel: str = ""):
         """在已绑定群聊或已绑定 Bot 的群成员私聊时开始扫码登录（支持 QQ / 微信）。"""
         umo, platform_id, group_id, owner = self._event_ids(event)
@@ -1909,7 +1977,7 @@ class SupercoreCheckin(Star):
             if title == "怎么删除和撤销":
                 text = self._delete_guidance(umo) + text[text.index("撤销 QQ 授权："):]
             else:
-                text = text.replace("超核 奖励时刻", self._cmd(umo, "奖励时刻"))
+                text = text.replace("超核专属 领取时间", self._cmd(umo, "领取时间"))
             sections.append((title, text))
         consent_text = "\n\n".join(f"{title}\n{text}" for title, text in sections)
         render_started = time.monotonic()
@@ -2001,21 +2069,21 @@ class SupercoreCheckin(Star):
                 self.store.clear_owner_observations(team["team_id"], owner)
         return deleted
 
-    @_register_supercore_subcommand(supercore, "删除凭证", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(credential_commands, "删除", priority=HANDLER_PRIORITY)
     async def cmd_delete_credential(self, event: AstrMessageEvent):
         umo, platform_id, group_id, sender = self._event_ids(event)
         if platform_id not in self._platforms() or not sender:
             return
         if group_id and not self._bound_event(event):
             return
-        self._log_command(event, "删除凭证")
+        self._log_command(event, "删除")
         event.stop_event()
         key = (platform_id, group_id, sender)
         previous_code = (self._delete_sessions.get(key) or {}).get("code")
         self._cancel_delete(key)
         if not self._credential_mode_enabled(group_id):
             yield event.plain_result(
-                self._mode_disabled_reply(bool(group_id), umo, action="删除凭证")
+                self._mode_disabled_reply(bool(group_id), umo, action="删除")
             )
             return
         targets = self._at_targets(event)
@@ -2089,7 +2157,7 @@ class SupercoreCheckin(Star):
             f"请在 5 分钟内发送「确认删除 {session['code']}」，或发送「取消删除」。"
         )
 
-    @_register_supercore_subcommand(supercore, "开启", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(feature_commands, "开启", priority=HANDLER_PRIORITY)
     async def cmd_enable(self, event: AstrMessageEvent):
         umo, platform_id, group_id, _ = self._event_ids(event)
         if not group_id:
@@ -2116,7 +2184,7 @@ class SupercoreCheckin(Star):
             f"已开启本群超核功能。{self._login_prompt(umo)}再发送「{self._cmd(umo, '建队')}」登记小队。"
         )
 
-    @_register_supercore_subcommand(supercore, "关闭", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(feature_commands, "关闭", priority=HANDLER_PRIORITY)
     async def cmd_disable(self, event: AstrMessageEvent):
         _, platform_id, group_id, _ = self._event_ids(event)
         if not self._bound_event(event):
@@ -2239,7 +2307,7 @@ class SupercoreCheckin(Star):
         return parsed, ""
 
     @_register_supercore_subcommand(
-        supercore, "删除小队", priority=HANDLER_PRIORITY
+        team_commands, "删除小队", priority=HANDLER_PRIORITY
     )
     async def cmd_delete_team(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2265,10 +2333,46 @@ class SupercoreCheckin(Star):
         )
         yield event.plain_result(f"已删除小队登记：{team.get('name') or team['team_id']}，不影响游戏内队伍。")
 
+    @_register_supercore_subcommand(team_commands, "解绑", priority=HANDLER_PRIORITY)
+    async def cmd_unbind_member(self, event: AstrMessageEvent):
+        umo, platform_id, group_id, sender = self._event_ids(event)
+        if not group_id or not self._bound_event(event):
+            return
+        self._log_command(event, "解绑")
+        if not await permissions.can_manage_group(event):
+            yield event.plain_result("需要群主、群管理员或 Bot 管理员才能解绑成员")
+            return
+        targets = self._at_targets(event)
+        if len(targets) > 1:
+            yield event.plain_result(f"一次只能解绑一名队员。用法：{self._cmd(umo, '解绑 [@队员]')}")
+            return
+        target = targets[0] if targets else sender
+        matches = [
+            (team, member_id)
+            for team in self.store.teams(umo)
+            if team["platform_id"] == platform_id and team["group_id"] == group_id
+            for member_id, member in team.get("activity_members", {}).items()
+            if member.get("reminder_qq") == target
+        ]
+        if len(matches) != 1:
+            yield event.plain_result("目标在本群没有活动成员对应关系，或对应不唯一，请在管理页面核对。")
+            return
+        team, member_id = matches[0]
+        try:
+            self.store.unmap_member(team["team_id"], member_id, expected_qq=target)
+        except TeamError as exc:
+            yield event.plain_result(str(exc))
+            return
+        yield event.plain_result(
+            "已解除成员对应关系及提醒关联；活动队员、积分、奖励历史和凭证均保留。"
+            "同 QQ 的成员在后续同步时仍可能自动重新绑定。"
+            f"可由本队队员发送「{self._cmd(umo, '对应 <序号> @某人')}」重新对应。"
+        )
+
     # ---------------------------------------------------------------- 指令：小队
 
     @_register_supercore_subcommand(
-        supercore, "建队", priority=HANDLER_PRIORITY
+        team_commands, "建队", priority=HANDLER_PRIORITY
     )
     async def cmd_create_team(self, event: AstrMessageEvent):
         umo, platform_id, group_id, sender = self._event_ids(event)
@@ -2309,7 +2413,7 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "同步", priority=HANDLER_PRIORITY
+        team_commands, "同步", priority=HANDLER_PRIORITY
     )
     async def cmd_sync(self, event: AstrMessageEvent, points: int = -1):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2346,7 +2450,7 @@ class SupercoreCheckin(Star):
             f"已从活动服务器刷新，小队积分 {self.store.points(team)} 分。"
         )
     @_register_supercore_subcommand(
-        supercore, "目标", priority=HANDLER_PRIORITY
+        team_commands, "目标", priority=HANDLER_PRIORITY
     )
     async def cmd_goal(self, event: AstrMessageEvent, goal: int = -1):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2374,7 +2478,7 @@ class SupercoreCheckin(Star):
             )
 
     @_register_supercore_subcommand(
-        supercore, "对应", priority=HANDLER_PRIORITY
+        team_commands, "对应", priority=HANDLER_PRIORITY
     )
     async def cmd_map_member(self, event: AstrMessageEvent, number: int = 0):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2413,7 +2517,7 @@ class SupercoreCheckin(Star):
         yield event.plain_result("已对应并加入提醒队列；凭证所有者没有改变。")
 
     @_register_supercore_subcommand(
-        supercore, "加入", priority=HANDLER_PRIORITY
+        team_commands, "加入", priority=HANDLER_PRIORITY
     )
     async def cmd_join(self, event: AstrMessageEvent, text: str = ""):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2473,7 +2577,7 @@ class SupercoreCheckin(Star):
 
 
     @_register_supercore_subcommand(
-        supercore, "退出提醒队列", priority=HANDLER_PRIORITY
+        notify_commands, "退出队列", priority=HANDLER_PRIORITY
     )
     async def cmd_leave(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2481,7 +2585,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "退出提醒队列")
+        self._log_command(event, "退出队列")
         team = self._team_for(umo, sender)
         if team is None:
             yield event.plain_result("仅超核小队成员可用")
@@ -2494,7 +2598,7 @@ class SupercoreCheckin(Star):
         yield event.plain_result("已退出提醒队列，不再被 @ 提醒")
 
     @_register_supercore_subcommand(
-        supercore, "解散", priority=HANDLER_PRIORITY
+        team_commands, "解散", priority=HANDLER_PRIORITY
     )
     async def cmd_dissolve(self, event: AstrMessageEvent):
         umo, _, group_id, sender = self._event_ids(event)
@@ -2677,7 +2781,7 @@ class SupercoreCheckin(Star):
         return f"{message}\n{activity_url}"
 
     @_register_supercore_subcommand(
-        supercore, "失败提醒", priority=HANDLER_PRIORITY
+        notify_commands, "失败提醒", priority=HANDLER_PRIORITY
     )
     async def cmd_failure_notify(self, event: AstrMessageEvent, action: str = ""):
         """查看或切换本人的个人自动领取失败提醒开关（跨月保留）。"""
@@ -2729,21 +2833,21 @@ class SupercoreCheckin(Star):
             return f"已{'开启' if enabled else '关闭'}{label}。"
         return f"用法：{self._cmd(umo, label + ' [开|关|查看]')}"
 
-    @_register_supercore_subcommand(supercore, "领奖提醒", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(notify_commands, "领奖提醒", priority=HANDLER_PRIORITY)
     async def cmd_reward_notify(self, event: AstrMessageEvent, action: str = ""):
         result = self._personal_notify_command(event, action, "rewards", "领奖提醒")
         if result is not None:
             yield event.plain_result(result)
 
-    @_register_supercore_subcommand(supercore, "代领回执", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(notify_commands, "代领回执", priority=HANDLER_PRIORITY)
     async def cmd_auto_claimed_notify(self, event: AstrMessageEvent, action: str = ""):
         result = self._personal_notify_command(event, action, "auto_claimed", "代领回执")
         if result is not None:
             yield event.plain_result(result)
 
-    @_register_supercore_subcommand(supercore, "超核奖励提醒", priority=HANDLER_PRIORITY)
+    @_register_supercore_subcommand(notify_commands, "超核失败提醒", priority=HANDLER_PRIORITY)
     async def cmd_supercore_failure_notify(self, event: AstrMessageEvent, action: str = ""):
-        result = self._personal_notify_command(event, action, "supercore_failure", "超核奖励提醒")
+        result = self._personal_notify_command(event, action, "supercore_failure", "超核失败提醒")
         if result is not None:
             yield event.plain_result(result)
 
@@ -2807,7 +2911,7 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "提醒时段", priority=HANDLER_PRIORITY
+        notify_commands, "提醒时段", priority=HANDLER_PRIORITY
     )
     async def cmd_reminder_windows(
         self, event: AstrMessageEvent, raw_windows: str = ""
@@ -2850,7 +2954,7 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "工作时间免打扰", priority=HANDLER_PRIORITY
+        notify_commands, "工作免打扰", priority=HANDLER_PRIORITY
     )
     async def cmd_workday_dnd(self, event: AstrMessageEvent, action: str = ""):
         """查看或切换本人的工作时间免打扰开关（工作日 08:00–18:00 不 @，跨月保留）。"""
@@ -2859,7 +2963,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "工作时间免打扰")
+        self._log_command(event, "工作免打扰")
         choice = (action or "").strip()
         if choice in {"", "查看"}:
             yield event.plain_result(
@@ -2877,7 +2981,7 @@ class SupercoreCheckin(Star):
             yield event.plain_result("已关闭工作时间免打扰。")
             return
         yield event.plain_result(
-            f"用法：{self._cmd(umo, '工作时间免打扰 开')} 或 {self._cmd(umo, '工作时间免打扰 关')}"
+            f"用法：{self._cmd(umo, '工作免打扰 开')} 或 {self._cmd(umo, '工作免打扰 关')}"
         )
 
     # ------------------------------------------------- 指令：个人通知群（#25）
@@ -2938,7 +3042,7 @@ class SupercoreCheckin(Star):
         return "、".join(labels)
 
     @_register_supercore_subcommand(
-        supercore, "在此通知", priority=HANDLER_PRIORITY
+        notify_commands, "本群开", priority=HANDLER_PRIORITY
     )
     async def cmd_notify_here(self, event: AstrMessageEvent):
         """把本群加入本人的通知群（可多选，跨月保留）。"""
@@ -2947,7 +3051,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "在此通知")
+        self._log_command(event, "本群开")
         team, _, reason = self._notify_team_for_sender(event)
         if team is None:
             yield event.plain_result(self._notify_unresolved_reply(umo, reason))
@@ -2975,7 +3079,7 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "此处不通知", priority=HANDLER_PRIORITY
+        notify_commands, "本群关", priority=HANDLER_PRIORITY
     )
     async def cmd_notify_here_off(self, event: AstrMessageEvent):
         """把本群移出本人的通知群；在登记群发送也有效。"""
@@ -2984,7 +3088,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "此处不通知")
+        self._log_command(event, "本群关")
         team, _, reason = self._notify_team_for_sender(event)
         if team is None:
             yield event.plain_result(self._notify_unresolved_reply(umo, reason))
@@ -3017,7 +3121,7 @@ class SupercoreCheckin(Star):
         )
 
     @_register_supercore_subcommand(
-        supercore, "通知卡片", priority=HANDLER_PRIORITY
+        notify_commands, "小队卡片", priority=HANDLER_PRIORITY
     )
     async def cmd_notify_card(self, event: AstrMessageEvent, action: str = ""):
         """查看或切换「在其他通知群同时收到小队卡片」，默认关。"""
@@ -3026,7 +3130,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "通知卡片")
+        self._log_command(event, "小队卡片")
         team, _, reason = self._notify_team_for_sender(event)
         if team is None:
             yield event.plain_result(self._notify_unresolved_reply(umo, reason))
@@ -3041,7 +3145,7 @@ class SupercoreCheckin(Star):
             return
         if choice not in {"开", "关"}:
             yield event.plain_result(
-                f"用法：{self._cmd(umo, '通知卡片 开')} 或 {self._cmd(umo, '通知卡片 关')}"
+                f"用法：{self._cmd(umo, '小队卡片 开')} 或 {self._cmd(umo, '小队卡片 关')}"
             )
             return
         try:
@@ -3120,7 +3224,7 @@ class SupercoreCheckin(Star):
         return "\n".join(lines)
 
     @_register_supercore_subcommand(
-        supercore, "奖励时刻", priority=HANDLER_PRIORITY
+        exclusive_commands, "领取时间", priority=HANDLER_PRIORITY
     )
     async def cmd_supercore_reward_times(
         self, event: AstrMessageEvent, reward_name: str = "", raw_time: str = ""
@@ -3131,7 +3235,7 @@ class SupercoreCheckin(Star):
             return
         if not group_id:
             return
-        self._log_command(event, "奖励时刻")
+        self._log_command(event, "领取时间")
         owner = self._resolve_credential_owner_for_sender(platform_id, sender)
         if not owner:
             yield event.plain_result(
@@ -3140,15 +3244,15 @@ class SupercoreCheckin(Star):
             return
         text = " ".join((event.get_message_str() or "").strip().split())
         after_sub = ""
-        marker = "奖励时刻"
+        marker = "领取时间"
         if marker in text:
             after_sub = text.split(marker, 1)[1].strip()
         tokens = after_sub.split() if after_sub else [
             t for t in (reward_name.strip(), raw_time.strip()) if t
         ]
         usage = (
-            f"用法：{self._cmd(umo, '奖励时刻')} 查看当前设置，或 "
-            f"{self._cmd(umo, '奖励时刻 <每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>')}"
+            f"用法：{self._cmd(umo, '领取时间')} 查看当前设置，或 "
+            f"{self._cmd(umo, '领取时间 <每日登录礼|每日分享礼|累登礼|每日消费礼|累充礼> <HH:MM|关|跟随全局>')}"
         )
         if not tokens or tokens == ["查看"]:
             yield event.plain_result(
@@ -3447,11 +3551,11 @@ class SupercoreCheckin(Star):
         groups: list[dict[str, Any]] = []
         by_category: dict[str, list[dict[str, str]]] = {}
         for spec in SUPERCORE_COMMAND_SPECS:
-            if spec["name"] not in registered:
+            if f"{spec['group']} {spec['name']}" not in registered:
                 continue
             if scope not in spec["scopes"]:
                 continue
-            if not enabled and spec["name"] in {"登录", "删除凭证"}:
+            if not enabled and spec["name"] in {"登录", "删除"}:
                 continue
             category = spec["category"]
             if category not in by_category:
@@ -3462,7 +3566,7 @@ class SupercoreCheckin(Star):
                     "name": spec["name"],
                     "usage": self._cmd(
                         umo,
-                        "删除凭证" if is_private and spec["name"] == "删除凭证"
+                        "删除" if is_private and spec["name"] == "删除"
                         else spec["usage_suffix"],
                     ),
                     "summary": spec["summary"],
@@ -5922,6 +6026,29 @@ class SupercoreCheckin(Star):
             return error_response(str(exc), status_code=400)
         return json_response({"mapped": True})
 
+    async def panel_unmap_member(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        if not self.store.is_bound(team["platform_id"], team["group_id"]):
+            return error_response("该群未绑定", status_code=400)
+        payload = await request.json(default={})
+        if not isinstance(payload, dict) or not all(
+            isinstance(payload.get(key), str) and payload[key].strip()
+            for key in ("member_id", "qq")
+        ):
+            return error_response("请指定活动队员及确认的群成员对应关系", status_code=400)
+        try:
+            self.store.unmap_member(
+                team_id, payload["member_id"], expected_qq=payload["qq"]
+            )
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        return json_response({"unmapped": True})
+
     async def panel_set_goal(self, team_id: str):
         denied = self._panel_denied()
         if denied is not None:
@@ -6477,8 +6604,8 @@ class SupercoreCheckin(Star):
         """写提醒队列，或改某人在某个群的通知订阅。
 
         `target` 区分两种语义：
-        - `team`（默认）：加入或退出某支小队的提醒队列，与「超核 加入 / 退出提醒队列」同一份存储。
-        - `group`：把某个群加入或移出某人的通知群，与「超核 在此通知 / 此处不通知」同一份存储。
+        - `team`（默认）：加入或退出某支小队的提醒队列，与「超核小队 加入 / 超核通知 退出队列」同一份存储。
+        - `group`：把某个群加入或移出某人的通知群，与「超核通知 本群开 / 本群关」同一份存储。
         """
         denied = self._panel_denied()
         if denied is not None:
@@ -7056,7 +7183,7 @@ class SupercoreCheckin(Star):
             return error_response("凭证删除失败", status_code=503)
 def _validate_command_specs() -> None:
     registered = SupercoreCheckin.registered_subcommands()
-    spec_map = {spec["name"]: spec["handler"] for spec in SUPERCORE_COMMAND_SPECS}
+    spec_map = {f"{spec['group']} {spec['name']}": spec["handler"] for spec in SUPERCORE_COMMAND_SPECS}
     if len(spec_map) != len(SUPERCORE_COMMAND_SPECS):
         raise RuntimeError("Duplicate command names in SUPERCORE_COMMAND_SPECS")
     if registered != spec_map:

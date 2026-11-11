@@ -862,6 +862,7 @@ function memberRow(member, team) {
   const sourceLabel = member.source_label || (member.source === "delta" ? "积分推算" : member.source === "admin" ? "管理员确认" : member.source === "self" ? "本人确认" : member.source === "server" ? "官方记录" : "");
   const dailyText = sourceLabel ? `${dailyLabels[daily]} · ${sourceLabel}` : dailyLabels[daily];
   return `<li class="member activity-member">
+    ${member.mapped ? `<button class="btn btn-small member-unbind" type="button" data-action="member-unbind" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-label="解绑 ${esc(name)} 与 ${esc(groupName)}">解绑</button>` : ""}
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${portraits}${member.leader ? ICONS.crown : ""}</span>
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
@@ -1157,7 +1158,7 @@ function renderTeams() {
   if (!ov.bindings.length) {
     container.innerHTML = `<div class="empty">
       <h2>还没有绑定任何群</h2>
-      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核 登录”“超核 建队”等命令和提醒，Bot 管理员也可在群内发送“超核 开启 / 关闭”绑定或解除绑定。</p>
+      <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核凭证 登录”“超核小队 建队”等命令和提醒，Bot 管理员也可在群内发送“超核功能 开启 / 超核功能 关闭”绑定或解除绑定。</p>
       <button class="btn btn-primary" type="button" data-goto="bindings">去绑定</button>
     </div>`;
     return;
@@ -1169,9 +1170,9 @@ function renderTeams() {
   const pOn = ov.settings?.private_login_enabled !== false;
   const gOn = ov.settings?.group_login_enabled !== false;
   const loginHint = pOn && gOn
-    ? "先在群里或私聊 Bot 发送“超核 登录”"
-    : gOn ? "先在群里发送“超核 登录”"
-    : pOn ? "先私聊 Bot 发送“超核 登录”"
+    ? "先在群里或私聊 Bot 发送“超核凭证 登录”"
+    : gOn ? "先在群里发送“超核凭证 登录”"
+    : pOn ? "先私聊 Bot 发送“超核凭证 登录”"
     : "先在管理页面录入凭证";
   const groups = groupSections();
   const sections = groups.map((section) => {
@@ -1188,7 +1189,7 @@ function renderTeams() {
     </section>`;
     }
     const body = section.teams.map(renderTeam).join("") + renderPersonalMembers(section.personal_members)
-      || `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
+      || `<p class="group-empty">这个群还没有小队。${loginHint}，再在群里发送“超核小队 建队”；未对应的活动队员可由管理员对应群成员。</p>`;
     return `<section class="group${collapsed ? " is-collapsed" : ""}">${groupHeading(section.platform_id, section.group_id, section.name, groupStats(section.teams, section.personal_members), extra)}<div class="group-collapse" id="${esc(bodyId)}"${collapsed ? " hidden" : ""}>${body}</div></section>`;
   });
   const groupCount = groups.length;
@@ -1572,7 +1573,7 @@ function renderCredentials() {
     return;
   }
   if (!credentials.rows.length) {
-    list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可在群里或私聊 Bot 发送“超核 登录”；扫码不可用时，管理员可在此录入。</p>';
+    list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可在群里或私聊 Bot 发送“超核凭证 登录”；扫码不可用时，管理员可在此录入。</p>';
     return;
   }
   const groups = new Map();
@@ -3595,6 +3596,27 @@ document.addEventListener("click", async (event) => {
     } catch (error) {
       showToast(error.message || "删除失败", "bad");
     }
+  } else if (action === "member-unbind") {
+    const team = state.overview?.teams.find((item) => item.team_id === target.dataset.team);
+    const member = team?.members.find((item) => item.member_id === target.dataset.member);
+    if (!member?.mapped || state.mapping?.saving) return;
+    openConfirm({
+      title: "解绑小队成员",
+      text: `确认解除『${member.label || "活动队员"}』与『${member.group_label || member.qq}』的对应关系？此操作仅解除对应关系及提醒关联，不会删除活动队员、积分、奖励历史或凭证。如果活动队员的 QQ 与群成员的 QQ 相同，后续同步时会按现有规则自动重新绑定。`,
+      confirmText: "确认解绑",
+      onConfirm: async () => {
+        try {
+          const result = await bridge.apiPost(`panel/teams/${encodeURIComponent(team.team_id)}/unmapping`, { member_id: member.member_id, qq: member.qq });
+          if (result?.unmapped !== true) throw new Error("解绑未确认成功，请刷新后核对");
+          state.mapping = null;
+          await loadOverview();
+          renderAll();
+          showToast("已解除成员对应关系及提醒关联");
+        } catch (error) {
+          showToast(error.message || "解绑失败，请刷新后核对", "bad");
+        }
+      },
+    });
   } else if (action === "map") {
     if (state.mapping?.saving) return;
     state.mapping = { team: target.dataset.team, member: target.dataset.member, qq: "", error: "" };
