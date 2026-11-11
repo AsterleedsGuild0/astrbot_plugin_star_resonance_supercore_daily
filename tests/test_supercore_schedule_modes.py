@@ -170,6 +170,146 @@ def test_fallback_respects_personal_off_and_due_time(tmp_path, monkeypatch, sett
     assert context.sent == []
 
 
+@pytest.mark.parametrize("source,reminders,global_times,personal,should_claim", [
+    ("derive", [], [], "global", True),
+    ("derive", [], [], "", False),
+    ("derive", [], [], "23:40", False),
+    ("derive", [], [], "22:00", True),
+    ("custom", [], [], "global", False),
+    ("custom", [], ["23:40"], "global", False),
+    ("custom", [], ["22:00"], "global", True),
+    ("derive", ["23:40"], [], "global", False),
+    ("derive", ["20:00"], [], "global", True),
+])
+def test_fallback_without_reminders_respects_personal_and_global_schedules(
+    tmp_path, monkeypatch, source, reminders, global_times, personal, should_claim
+):
+    _, plugin, context = prepare(tmp_path, monkeypatch)
+    setup_only_login_reward(plugin)
+    plugin.store.update_settings({
+        "fallback_daily_enabled": False,
+        "reminder_times": reminders,
+        "supercore_time_source": source,
+        "supercore_times": global_times,
+    })
+    plugin.store.set_supercore_reward_times(PLATFORM, PERSONAL_OWNER, {TASK: personal})
+    calls = []
+
+    async def claim(owner, **kwargs):
+        calls.extend(kwargs["tasks"])
+        return {"status": "already", "tasks": [{"task": TASK, "status": "already"}]}
+
+    monkeypatch.setattr(plugin.activity, "claim_one_owner", claim)
+    asyncio.run(plugin._run_fallback_claims())
+    assert (TASK in calls) is should_claim
+    assert context.sent == []
+
+
+@pytest.mark.parametrize("daily_on,supercore_on,fallback_on,identity,settled,should_claim", [
+    (False, True, True, "supercore", False, True),
+    (True, False, True, "supercore", False, False),
+    (True, True, False, "supercore", False, False),
+    (False, True, True, "unknown", False, False),
+    (False, True, True, "non_supercore", False, False),
+    (False, True, True, "supercore", True, False),
+])
+def test_empty_reminder_fallback_respects_switches_identity_and_completed_tasks(
+    tmp_path, monkeypatch, daily_on, supercore_on, fallback_on, identity, settled, should_claim
+):
+    _, plugin, context = prepare(tmp_path, monkeypatch)
+    plugin.store.set_supercore_reward_times(PLATFORM, PERSONAL_OWNER, {
+        TASK: "global", "daily_task": "", "login_streak_reward": "",
+    })
+    if identity != "unknown":
+        plugin.store.record_supercore_identity(PLATFORM, PERSONAL_OWNER, identity)
+    if settled:
+        plugin.store.finish_supercore_reward(PERSONAL_OWNER, TASK, "claimed")
+    plugin.store.update_settings({
+        "reminder_times": [],
+        "daily_claim_enabled": daily_on,
+        "fallback_daily_enabled": daily_on,
+        "supercore_rewards_enabled": supercore_on,
+        "fallback_supercore_enabled": fallback_on,
+    })
+    calls = []
+
+    async def claim(owner, **kwargs):
+        calls.extend(kwargs["tasks"])
+        return {
+            "status": "already",
+            "tasks": [{"task": task, "status": "already"} for task in kwargs["tasks"]],
+        }
+
+    monkeypatch.setattr(plugin.activity, "claim_one_owner", claim)
+    asyncio.run(plugin._run_fallback_claims())
+    assert (TASK in calls) is should_claim
+    assert ("daily_checkin" in calls) is daily_on
+    assert context.sent == []
+
+
+@pytest.mark.parametrize("patch", [
+    {"supercore_rewards_enabled": False},
+    {"fallback_supercore_enabled": False},
+    {"fallback_claim_time": ""},
+    {"fallback_claim_time": "23:40"},
+    {"reminder_times": ["23:40"]},
+    {"supercore_time_source": "custom", "supercore_times": []},
+])
+def test_empty_reminder_fallback_rechecks_settings_after_routing(tmp_path, monkeypatch, patch):
+    _, plugin, _ = prepare(tmp_path, monkeypatch)
+    setup_only_login_reward(plugin)
+    plugin.store.update_settings({"reminder_times": []})
+    resolve = plugin._resolve_credential_routing
+    calls = []
+
+    async def change_settings(rows):
+        routing = await resolve(rows)
+        plugin.store.update_settings(patch)
+        return routing
+
+    async def claim(owner, **kwargs):
+        calls.extend(kwargs["tasks"])
+        return {
+            "status": "already",
+            "tasks": [{"task": task, "status": "already"} for task in kwargs["tasks"]],
+        }
+
+    monkeypatch.setattr(plugin, "_resolve_credential_routing", change_settings)
+    monkeypatch.setattr(plugin.activity, "claim_one_owner", claim)
+    asyncio.run(plugin._run_fallback_claims())
+    assert "daily_checkin" in calls
+    assert TASK not in calls
+
+
+def test_empty_reminder_supercore_fallback_runs_at_fallback_time_only_once(tmp_path, monkeypatch):
+    from core.notify import GROUP_NOTIFY_KINDS
+    from test_silent_mode import GROUP
+
+    module, plugin, context = prepare(tmp_path, monkeypatch, hour=23, minute=29)
+    setup_only_login_reward(plugin)
+    plugin.store.update_settings({"reminder_times": [], "fallback_daily_enabled": False})
+    for kind in GROUP_NOTIFY_KINDS:
+        plugin.store.set_notify_muted(PLATFORM, GROUP, kind, True)
+    assert plugin._next_daily_claim(module.timeutil.now()) is None
+    assert plugin._next_supercore_reward_time(module.timeutil.now()) is None
+    assert plugin._next_fallback_claim(module.timeutil.now()).strftime("%H:%M") == "23:30"
+    calls = []
+
+    async def claim(owner, **kwargs):
+        calls.append((owner, kwargs["tasks"]))
+        return {"status": "claimed", "tasks": [{"task": TASK, "status": "claimed"}]}
+
+    monkeypatch.setattr(plugin.activity, "claim_one_owner", claim)
+    asyncio.run(plugin._run_fallback_claims())
+    assert calls == []
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 23, 30, tzinfo=module.timeutil.TZ))
+    asyncio.run(plugin._run_fallback_claims())
+    asyncio.run(plugin._run_fallback_claims())
+    assert calls == [(PERSONAL_OWNER, [TASK])]
+    assert plugin.store.supercore_rewards_today()[PERSONAL_OWNER][TASK]["status"] == "claimed"
+    assert context.sent == []
+
+
 def test_partial_streak_success_retries_only_unfinished_flows_at_later_slot(tmp_path, monkeypatch):
     module, plugin, _ = prepare(tmp_path, monkeypatch, hour=9, minute=51)
     plugin.store.record_supercore_identity(PLATFORM, PERSONAL_OWNER, "supercore")

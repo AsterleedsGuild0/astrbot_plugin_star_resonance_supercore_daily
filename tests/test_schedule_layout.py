@@ -126,10 +126,38 @@ def test_fallback_help_follows_each_switch_and_explains_only_its_parent():
         help_source = source.split(f'id="fallback-{kind}-help"', 1)[1].split("</div>", 1)[0]
         for text in [parent, "原设置保留", "重新启用后恢复", "全程不发送群消息", "不得晚于 23:45"]:
             assert text in help_source
+        if kind == "supercore":
+            assert "跟随提醒但未设置提醒时刻时，跟随全局的开启项目仍会兜底" in help_source
         assert other not in help_source
     note = card[1][2].find(".//*[@id='fallback-disabled-note']")
     assert note is not None and has_class(note, "notify-warn")
     assert "hidden" in note.attrib
+
+
+def test_reminder_help_and_empty_follow_warnings_are_accessible():
+    cards = schedule_cards()
+    reminder = cards[0][1][1].find(".//*[@id='reminder-time-help']")
+    button = cards[0][1][1].find(".//*[@aria-controls='reminder-time-help']")
+    assert reminder is not None and reminder.get("role") == "tooltip"
+    assert "hidden" in reminder.attrib
+    assert button is not None and "data-schedule-help" in button.attrib
+    assert button.get("aria-describedby") == "reminder-time-help"
+    source = (ROOT / "index.html").read_text(encoding="utf-8")
+    help_text = re.search(r'<span[^>]*id="reminder-time-help"[^>]*>(.*?)</span>', source, re.S)
+    assert help_text is not None and help_text.group(1) == (
+        "若全部删除，跟随提醒的定时签到和超核领取将停止；"
+        "已开启的兜底仍会在兜底时刻尝试执行。请添加提醒时刻或改用独立时刻。"
+        "按群关闭所有群的通知，不影响定时签到、超核领取及兜底。"
+    )
+    for card, kind in zip(cards[1:3], ["claim", "supercore"]):
+        select = card.find(f".//*[@id='{kind}-time-source']")
+        warning = card.find(f".//*[@id='{kind}-source-warning']")
+        assert select.get("aria-describedby") == warning.get("id")
+        assert warning.get("aria-live") == "polite" and "hidden" in warning.attrib
+        assert select.find("./option[@value='derive']").get("data-disabled-badge") == "无提醒时刻"
+    css = (ROOT / "style.css").read_text(encoding="utf-8")
+    for selector in ['.select-trigger[aria-invalid="true"]', ".schedule-source-warning", ".select-option-badge"]:
+        assert selector in css
 
 
 def test_notice_palette_and_responsive_card_layout():

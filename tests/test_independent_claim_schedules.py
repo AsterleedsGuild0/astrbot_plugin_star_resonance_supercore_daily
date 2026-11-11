@@ -98,11 +98,12 @@ def test_regular_jobs_are_independently_enabled(tmp_path, monkeypatch, daily_on,
     assert (plugin._next_daily_claim(now) is not None) is daily_on
 
 
+@pytest.mark.parametrize("reminder_times", [[], ["10:00", "17:00", "21:00"]])
 @pytest.mark.parametrize("daily_on,supercore_on,daily_fallback,supercore_fallback", list(itertools.product([False, True], repeat=4)))
-def test_fallback_range_and_master_switch_matrix(tmp_path, monkeypatch, daily_on, supercore_on, daily_fallback, supercore_fallback):
+def test_fallback_range_and_master_switch_matrix(tmp_path, monkeypatch, daily_on, supercore_on, daily_fallback, supercore_fallback, reminder_times):
     _, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.store.record_supercore_identity("aiocqhttp", PERSONAL_OWNER, "supercore")
-    plugin.store.update_settings({"auto_team_rewards": True, **dict(zip(SWITCHES, [daily_on, supercore_on, daily_fallback, supercore_fallback]))})
+    plugin.store.update_settings({"auto_team_rewards": True, "reminder_times": reminder_times, **dict(zip(SWITCHES, [daily_on, supercore_on, daily_fallback, supercore_fallback]))})
     called = []
 
     async def claim(owner, **kwargs):
@@ -119,11 +120,15 @@ def test_fallback_range_and_master_switch_matrix(tmp_path, monkeypatch, daily_on
     assert len(called) == len(set(called))
 
 
-def test_supercore_only_fallback_does_not_request_daily_flow(tmp_path, monkeypatch):
+@pytest.mark.parametrize("empty_reminders", [False, True])
+def test_supercore_only_fallback_does_not_request_daily_flow(tmp_path, monkeypatch, empty_reminders):
     _, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.store.record_supercore_identity("aiocqhttp", PERSONAL_OWNER, "supercore")
     plugin.store.set_supercore_reward_times("aiocqhttp", PERSONAL_OWNER, {"daily_task": "", "login_streak_reward": ""})
-    plugin.store.update_settings({"fallback_daily_enabled": False})
+    patch = {"fallback_daily_enabled": False}
+    if empty_reminders:
+        patch["reminder_times"] = []
+    plugin.store.update_settings(patch)
     plugin.client.responses.extend([
         team_info(), full_quota(login_reward_remain=1), envelope({"ret": 0}),
         full_quota(login_reward_remain=0),

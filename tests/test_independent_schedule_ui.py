@@ -166,3 +166,94 @@ const click = async (id, keyboard = false, track = true) => {
 '''
     result = subprocess.run([shutil.which("node"), "-e", script, str(app)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_empty_reminders_validate_both_sources_and_follow_live_changes():
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r'''
+const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const schedule = full.split("/* ------------------------------------------------------------------ 定时与设置 */")[1].split("/* ------------------------------------------------------------------ 居中确认弹窗 */")[0];
+const controls = full.slice(full.indexOf('for (const kind of ["claim", "supercore"])', full.indexOf('$("picker-save").addEventListener("click"')), full.indexOf('$("link-check-add").addEventListener'));
+const marker = full.indexOf('const target = event.target.closest("[data-action], [data-goto], [data-bot], .time-remove");');
+const start = full.lastIndexOf('document.addEventListener("click", async (event) => {', marker);
+const remove = full.slice(start, full.indexOf('  const action = target.dataset.action;', start)) + '});';
+const elements = {}, listeners = {}, posted = [];
+let fail = false;
+const saved = {reminder_times: [], claim_time_source: "derive", supercore_time_source: "derive", claim_times: [], supercore_times: [], claim_before_minutes: 10, supercore_before_minutes: 9};
+const el = id => elements[id] ||= {
+  id, value: "", innerHTML: "", textContent: "", dataset: {}, attrs: {}, hidden: false, follow: {disabled: false},
+  setAttribute(name, value) { this.attrs[name] = String(value); }, getAttribute(name) { return this.attrs[name]; },
+  querySelector(selector) { return selector === 'option[value="derive"]' ? this.follow : null; },
+  addEventListener(type, fn) { listeners[id + ":" + type] = fn; },
+};
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {apiPost: async (path, body) => { posted.push({path, body}); if (fail) throw new Error("synthetic failure"); Object.assign(saved, body); }}, matchMedia: () => ({matches: false})},
+  document: {documentElement: {dataset: {scheme: "light"}}, getElementById: el, addEventListener(type, fn) { listeners["document:" + type] = fn; }},
+  Intl, Date, Set, Map, URL, console,
+});
+vm.runInContext(prefix + "\n" + schedule + "\n" + controls + "\n" + remove, context);
+context.restore = () => vm.runInContext('state.overview = this.data; fillSchedule();', context);
+context.data = {settings: {...saved}, schedule: {}, now: "2026-11-10T10:00:00+08:00"};
+context.loadOverview = async () => { context.data.settings = {...saved}; context.restore(); };
+context.renderAll = () => context.restore();
+context.showToast = () => {};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const check = (kind, disabled, invalid) => {
+  const source = el(`${kind}-time-source`);
+  assert.equal(source.follow.disabled, disabled, `${kind} follow option`);
+  assert.equal(source.getAttribute("aria-invalid"), String(invalid), `${kind} invalid`);
+  assert.equal(el(`${kind}-source-warning`).hidden, !invalid, `${kind} warning`);
+};
+(async () => {
+  context.restore();
+  for (const kind of ["claim", "supercore"]) {
+    check(kind, true, true);
+    assert.equal(el(`${kind}-time-source`).value, "derive", "stored mode must not be changed automatically");
+  }
+  assert.equal(posted.length, 0);
+  el("claim-time-source").value = "custom";
+  await listeners["claim-time-source:change"]({target: el("claim-time-source")});
+  check("claim", true, false);
+  check("supercore", true, true);
+  assert.equal(saved.claim_time_source, "custom");
+  assert.equal(saved.claim_times.length, 0);
+  const before = posted.length;
+  el("claim-time-source").value = "derive";
+  await listeners["claim-time-source:change"]({target: el("claim-time-source")});
+  assert.equal(el("claim-time-source").value, "custom", "disabled mode cannot be saved");
+  assert.equal(posted.length, before);
+  check("claim", true, false);
+
+  Object.assign(saved, {reminder_times: ["10:00"], claim_time_source: "derive", supercore_time_source: "derive"});
+  await context.loadOverview();
+  for (const kind of ["claim", "supercore"]) check(kind, false, false);
+  const target = {dataset: {time: "10:00"}, classList: {contains: name => name === "time-remove"}};
+  await listeners["document:click"]({target: {closest: () => target}});
+  for (const kind of ["claim", "supercore"]) check(kind, true, true);
+  await flush();
+  assert.equal(saved.reminder_times.length, 0);
+  assert.equal(saved.claim_time_source, "derive");
+  assert.equal(saved.supercore_time_source, "derive");
+
+  el("time-input").value = "11:00";
+  listeners["time-add:click"]();
+  for (const kind of ["claim", "supercore"]) check(kind, false, false);
+  await flush();
+  assert.deepEqual(Array.from(saved.reminder_times), ["11:00"]);
+
+  fail = true;
+  target.dataset.time = "11:00";
+  const removal = listeners["document:click"]({target: {closest: () => target}});
+  for (const kind of ["claim", "supercore"]) check(kind, true, true);
+  await removal;
+  await flush();
+  for (const kind of ["claim", "supercore"]) check(kind, false, false);
+  assert.deepEqual(Array.from(saved.reminder_times), ["11:00"]);
+  assert(el("schedule-error").textContent.includes("synthetic failure"));
+})().catch(error => { console.error(error); process.exit(1); });
+'''
+    result = subprocess.run([shutil.which("node"), "-e", script, str(app)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert result.returncode == 0, result.stderr

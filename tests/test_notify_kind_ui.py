@@ -362,3 +362,60 @@ assert.equal(created.length, 3, "enhancing twice must not wrap the select twice"
         errors="replace",
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed for the shipped UI")
+def test_shared_select_disables_badged_option_and_skips_it_by_keyboard():
+    app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
+    script = r'''
+const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const code = full.slice(full.indexOf("function enhanceSelect("), full.indexOf("function createPickerShell("));
+const created = [];
+let focused = "", changes = 0;
+const available = {focus() { focused = "available"; }};
+class Element {
+  constructor() { this.attrs = {}; this.listeners = {}; this.classList = {add() {}}; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  getAttribute(name) { return this.attrs[name] || null; }
+  addEventListener(type, fn) { this.listeners[type] = fn; }
+  prepend() {}
+  append() {}
+  focus() { focused = "trigger"; }
+  querySelector(selector) { return selector === ".select-option:not(:disabled)" ? available : null; }
+  querySelectorAll(selector) { assert.equal(selector, ".select-option:not(:disabled)"); return [available]; }
+}
+const select = new Element();
+Object.assign(select, {id: "claim-time-source", dataset: {}, selectedIndex: 0, disabled: false, value: "derive",
+  parentNode: {insertBefore() {}}, options: [
+    {textContent: "跟随提醒时刻", value: "derive", selected: true, disabled: true, dataset: {disabledBadge: "无提醒时刻"}},
+    {textContent: "使用独立领取时刻", value: "custom", selected: false, disabled: false, dataset: {}},
+  ]});
+select.setAttribute("aria-label", "领取时刻来源");
+select.setAttribute("aria-describedby", "claim-source-warning");
+select.setAttribute("aria-invalid", "true");
+const context = vm.createContext({document: {createElement: () => {const item = new Element(); created.push(item); return item;}, activeElement: available},
+  esc: String, closePickerMenus() {}, dispatchPickerChange() { changes++; }});
+vm.runInContext(code, context);
+context.enhanceSelect(select);
+const [, trigger, menu] = created;
+assert.equal(trigger.getAttribute("aria-invalid"), "true");
+assert.equal(trigger.getAttribute("aria-describedby"), "claim-source-warning");
+assert(menu.innerHTML.includes('disabled aria-disabled="true"'));
+assert(menu.innerHTML.includes('<span class="select-option-badge">无提醒时刻</span>'));
+trigger.listeners.click();
+assert.equal(focused, "available", "opening must focus an enabled option");
+menu.listeners.click({target: {closest: () => ({disabled: true, dataset: {value: "derive"}})}});
+assert.equal(changes, 0);
+assert.equal(menu.hidden, false);
+menu.listeners.keydown({key: "ArrowDown", preventDefault() {}});
+assert.equal(focused, "available");
+select.options[0].disabled = false;
+select.setAttribute("aria-invalid", "false");
+select._syncPicker();
+assert.equal(trigger.getAttribute("aria-invalid"), "false");
+assert(!menu.innerHTML.includes("无提醒时刻"));
+assert(!menu.innerHTML.includes('aria-disabled="true"'));
+'''
+    result = subprocess.run([shutil.which("node"), "-e", script, str(app)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert result.returncode == 0, result.stderr
