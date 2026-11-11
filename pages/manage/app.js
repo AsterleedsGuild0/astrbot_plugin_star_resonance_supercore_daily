@@ -173,7 +173,7 @@ async function loadGroups(platformId, force = false) {
   state.groups[platformId] = { status: "loading", items: [] };
   renderGroups();
   try {
-    const data = await bridge.apiGet("panel/groups", { platform_id: platformId });
+    const data = await bridge.apiGet("panel/groups", { platform_id: platformId, ...(force ? { refresh: "true" } : {}) });
     state.groups[platformId] = { status: "ok", items: data.groups || [] };
   } catch (error) {
     state.groups[platformId] = { status: "error", items: [], error: error.message || "无法获取群列表" };
@@ -1614,7 +1614,7 @@ function renderCredentials() {
   enhanceCredentialRewardPickers(list);
 }
 
-async function loadCredentials() {
+async function loadCredentials({ force = false } = {}) {
   if (credentials.loading || credentials.saving || credentials.deleting || credentials.savingRewards.size) return;
   closeCredentialForm();
   credentials.loading = true;
@@ -1624,7 +1624,7 @@ async function loadCredentials() {
   $("credentials-status").textContent = credentials.rows === null ? "" : "正在刷新，以下为上次加载的记录。";
   renderCredentials();
   try {
-    const data = await bridge.apiGet("panel/credentials");
+    const data = await bridge.apiGet("panel/credentials", force ? { refresh: "true" } : {});
     if (!Array.isArray(data.credentials) || typeof data.consent_text !== "string" || !data.consent_text.trim()) {
       throw new Error("Invalid credential metadata");
     }
@@ -1717,7 +1717,7 @@ $("credential-form").addEventListener("keydown", (event) => {
     $("tab-credentials").focus();
   }
 });
-$("credentials-refresh").addEventListener("click", loadCredentials);
+$("credentials-refresh").addEventListener("click", () => loadCredentials({ force: true }));
 $("credentials-list").addEventListener("change", (event) => {
   const input = event.target.closest("input[data-reward-task]");
   if (input) saveCredentialReward(input);
@@ -1781,7 +1781,7 @@ const notifications = {
   error: "",
 };
 
-async function loadNotifications({ initial = false } = {}) {
+async function loadNotifications({ initial = false, force = false } = {}) {
   if (notifications.loading) return;
   notifications.loading = true;
   notifications.error = "";
@@ -1794,7 +1794,7 @@ async function loadNotifications({ initial = false } = {}) {
       : "正在刷新，以下为上次加载的数据。";
   }
   try {
-    const data = await bridge.apiGet("panel/notifications");
+    const data = await bridge.apiGet("panel/notifications", force ? { refresh: "true" } : {});
     if (!data || !Array.isArray(data.groups) || !Array.isArray(data.people)) {
       throw new Error("通知数据格式异常");
     }
@@ -2496,7 +2496,7 @@ async function changeNotifyQueue(button) {
   }
 }
 
-$("notify-refresh")?.addEventListener("click", () => loadNotifications());
+$("notify-refresh")?.addEventListener("click", () => loadNotifications({ force: true }));
 
 // 全局开关在 #notify-global，视图主体在 #notify-content，两者都会被重绘替换，
 // 所以统一挂在页签容器 #panel-notifications 上（它不随渲染重建）。

@@ -5,7 +5,9 @@ import re
 import secrets
 import time
 import unicodedata
+from contextvars import ContextVar
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -57,13 +59,13 @@ from .core.credentials import (
 )
 from .core.qr_login import QRLogin, WeChatQRLogin
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
-from .core.onebot import bot_self_id, friend_ids, group_members, membership_check
+from .core.onebot import OneBotQueryCache, bot_self_id, friend_ids, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
 from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.27.2"
+PLUGIN_VERSION = "v0.27.3"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -339,6 +341,22 @@ def _register_supercore_subcommand(group: Any, subcommand: str, **kwargs: Any):
     return wrapper
 
 
+def _onebot_query_batch(func):
+    @wraps(func)
+    async def wrapper(self, *args, **kwargs):
+        if self._onebot_batch_cache.get() is not None:
+            return await func(self, *args, **kwargs)
+        cache = OneBotQueryCache()
+        token = self._onebot_batch_cache.set(cache)
+        try:
+            return await func(self, *args, **kwargs)
+        finally:
+            self._onebot_batch_cache.reset(token)
+            await cache.close()
+
+    return wrapper
+
+
 @register(
     PLUGIN_NAME,
     "AsterleedsGuild0",
@@ -361,11 +379,11 @@ class SupercoreCheckin(Star):
         # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
         self._claim_progress: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
-        # 单次提醒运行内的群成员与 Bot 身份缓存，仅在 _run_reminders 内启用。
-        self._reminder_member_cache: dict[
-            tuple[str, str], list[dict[str, Any]] | None
-        ] | None = None
-        self._reminder_self_id_cache: dict[str, str | None] | None = None
+        # 面板展示缓存与任务批次分离；并行调度任务各用自己的实时名单。
+        self._panel_query_cache = OneBotQueryCache(ttl=60)
+        self._onebot_batch_cache: ContextVar[OneBotQueryCache | None] = ContextVar(
+            "supercore_onebot_batch", default=None
+        )
         self._log_buffer = PluginLogBuffer()
         self._log_buffer_attached = attach_log_buffer(logger, self._log_buffer)
         binding.consent_pending = self._consent_pending
@@ -518,6 +536,7 @@ class SupercoreCheckin(Star):
         for key in list(self._delete_sessions):
             self._cancel_delete(key)
         self._member_cache.clear()
+        await self._panel_query_cache.close()
         registered = getattr(self.context, "registered_web_apis", None)
         if isinstance(registered, list):
             registered[:] = [
@@ -562,6 +581,7 @@ class SupercoreCheckin(Star):
         value = settings.get("fallback_claim_time") or ""
         return timeutil.next_fire(now, [value]) if value else None
 
+    @_onebot_query_batch
     async def _run_fallback_claims(self) -> None:
         """每天静默补领一次；不探测未知身份，也不调用任何通知入口。"""
         now_dt = timeutil.now()
@@ -854,10 +874,16 @@ class SupercoreCheckin(Star):
         )
 
     def _bind_group(self, platform_id: str, group_id: str) -> bool:
-        return self.store.bind_group(platform_id, group_id)
+        changed = self.store.bind_group(platform_id, group_id)
+        if changed:
+            self._panel_query_cache.clear()
+        return changed
 
     def _unbind_group(self, platform_id: str, group_id: str) -> bool:
-        return self.store.unbind_group(platform_id, group_id)
+        changed = self.store.unbind_group(platform_id, group_id)
+        if changed:
+            self._panel_query_cache.clear()
+        return changed
     def _team_for(self, umo: str, qq: str) -> dict[str, Any] | None:
         return self.store.team_of_member(umo, qq)
 
@@ -3535,49 +3561,52 @@ class SupercoreCheckin(Star):
 
     # ---------------------------------------------------------------- 提醒
 
+    @_onebot_query_batch
     async def _run_reminders(self) -> None:
         now_dt = timeutil.now()
         settings = self._activity_settings(now_dt)
         if not self._activity_active(now_dt, settings):
             return
-        # 同一次提醒里，登记群与各订阅群可能重复查同一份成员名单，只拉一次。
-        self._reminder_member_cache = {}
-        self._reminder_self_id_cache = {}
-        try:
-            for binding_item in self.store.settings_snapshot().get("bindings", []):
-                platform_id = binding_item["platform_id"]
-                group_id = binding_item["group_id"]
-                umo = f"{platform_id}:GroupMessage:{group_id}"
-                members = await self._cached_group_members(platform_id, group_id)
-                self_id = await self._cached_self_id(platform_id)
-                for team in self.store.teams(umo):
-                    await self._remind_team(team, members, self_id, now_dt, settings)
-        finally:
-            self._reminder_member_cache = None
-            self._reminder_self_id_cache = None
+        for binding_item in self.store.settings_snapshot().get("bindings", []):
+            platform_id = binding_item["platform_id"]
+            group_id = binding_item["group_id"]
+            umo = f"{platform_id}:GroupMessage:{group_id}"
+            teams = self.store.teams(umo)
+            if not teams:
+                continue
+            members = await self._cached_group_members(platform_id, group_id)
+            self_id = await self._cached_self_id(platform_id)
+            for team in teams:
+                await self._remind_team(team, members, self_id, now_dt, settings)
+        # 补发与本轮提醒共用名单，不使用面板展示缓存。
         await self._flush_pending_personal_failure_notices(now_dt)
         await self._flush_pending_supercore_failure_notices(now_dt)
+
+    def _onebot_query_key(self, platform_id: str, action: str, group_id: str = "") -> tuple:
+        platform = self.context.get_platform_inst(platform_id)
+        return (str(platform_id), id(getattr(platform, "bot", None)), action, str(group_id))
 
     async def _cached_group_members(
         self, platform_id: str, group_id: str
     ) -> list[dict[str, Any]] | None:
-        cache = getattr(self, "_reminder_member_cache", None)
+        cache = self._onebot_batch_cache.get()
         if cache is None:
             return await group_members(self.context, platform_id, group_id)
-        key = (str(platform_id), str(group_id))
-        if key not in cache:
-            cache[key] = await group_members(self.context, platform_id, group_id)
-        return cache[key]
+        return await cache.get(
+            self._onebot_query_key(platform_id, "get_group_member_list", group_id),
+            lambda: group_members(self.context, platform_id, group_id),
+        )
 
     async def _cached_self_id(self, platform_id: str) -> str | None:
-        cache = getattr(self, "_reminder_self_id_cache", None)
+        cache = self._onebot_batch_cache.get()
         if cache is None:
             return await bot_self_id(self.context, platform_id)
-        key = str(platform_id)
-        if key not in cache:
-            cache[key] = await bot_self_id(self.context, platform_id)
-        return cache[key]
+        return await cache.get(
+            self._onebot_query_key(platform_id, "get_login_info"),
+            lambda: bot_self_id(self.context, platform_id),
+        )
 
+    @_onebot_query_batch
     async def _run_claims(self) -> None:
         """按人区分执行自动领取：已登记小队走小队路径，其余可用凭证按个人路径领取。"""
         now_dt = timeutil.now()
@@ -3647,6 +3676,7 @@ class SupercoreCheckin(Star):
                             registered, members, owner_qq=new_owner
                         )
                         await self._refresh_gifts(team)
+    @_onebot_query_batch
     async def _run_team_claims(self, slot: str, today: str) -> None:
         """小队路径：遍历已绑定群内的已登记服务器小队，共用所有者时刻去重台账。"""
         for team in self.store.teams():
@@ -3668,11 +3698,12 @@ class SupercoreCheckin(Star):
                 continue
             self.store.mark_claim_slot(team["team_id"], slot, today)
             if any(result["status"] == "claimed" for result in results):
-                members = await group_members(
-                    self.context, team["platform_id"], team["group_id"]
+                members = await self._cached_group_members(
+                    team["platform_id"], team["group_id"]
                 )
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team, reuse_today_claim=True)
+    @_onebot_query_batch
     async def _run_team_rewards(self, slot: str, today: str) -> None:
         """小队路径：领完每日签到积分后，再领小队成行礼与已达成的档位礼包。
 
@@ -3710,8 +3741,8 @@ class SupercoreCheckin(Star):
             # 记下真正由本插件代领成功的成员，供下一次提醒回执「已代为领取」。
             self._record_auto_claimed(team, results, today)
             if any(result.get("status") == "claimed" for result in results):
-                members = await group_members(
-                    self.context, team["platform_id"], team["group_id"]
+                members = await self._cached_group_members(
+                    team["platform_id"], team["group_id"]
                 )
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team, reuse_today_claim=True)
@@ -3752,6 +3783,7 @@ class SupercoreCheckin(Star):
         raw_rows: list[dict[str, Any]],
         *,
         member_ids_by_pair: dict[tuple[str, str], set[str]] | None = None,
+        panel: bool = False,
     ) -> dict[str, dict[str, Any]]:
         """每次领取或面板查询时动态计算每份凭证的领取方式、投递群与失败提醒状态。
 
@@ -3783,7 +3815,10 @@ class SupercoreCheckin(Star):
 
         async def members_in_group(pair: tuple[str, str]) -> set[str]:
             if pair not in cached_members:
-                raw_members = await group_members(self.context, *pair)
+                raw_members = await (
+                    self._panel_group_members(*pair) if panel
+                    else self._cached_group_members(*pair)
+                )
                 cached_members[pair] = {
                     str(member["user_id"])
                     for member in (raw_members or [])
@@ -4315,6 +4350,7 @@ class SupercoreCheckin(Star):
                     summary.setdefault(str(owner), {})[str(tid)] = {"status": str(st)}
         return summary
 
+    @_onebot_query_batch
     async def _run_paid_checkin(self, *, slot: str | None = None) -> None:
         """仅当兜底领取被清空且当前为当天最后一个领取时刻时，为开启了消费签到的队员请求一次。"""
         now_dt = timeutil.now()
@@ -4368,8 +4404,8 @@ class SupercoreCheckin(Star):
                         getattr(error, "code", "team_conflict"),
                     )
             if claimed_any:
-                members = await group_members(
-                    self.context, team["platform_id"], team["group_id"]
+                members = await self._cached_group_members(
+                    team["platform_id"], team["group_id"]
                 )
                 refreshed, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(refreshed, reuse_today_claim=True)
@@ -4444,6 +4480,7 @@ class SupercoreCheckin(Star):
             )
         return None, None, initiator
 
+    @_onebot_query_batch
     async def _run_supercore_rewards(self) -> None:
         """独立执行到点的超核专属奖励，不依赖每日签到结果。"""
         now_dt = timeutil.now()
@@ -5260,6 +5297,7 @@ class SupercoreCheckin(Star):
                 self.store.mark_reward_notices_sent(
                     team["team_id"], tier_unconfirmed, today
                 )
+    @_onebot_query_batch
     async def _run_monthly_summary(self) -> None:
         for team in self.store.teams():
             if (
@@ -5269,10 +5307,10 @@ class SupercoreCheckin(Star):
                 or not self._notify_enabled("monthly_summary", str(team["platform_id"]), str(team["group_id"]))
             ):
                 continue
-            members = await group_members(
-                self.context, team["platform_id"], team["group_id"]
+            members = await self._cached_group_members(
+                team["platform_id"], team["group_id"]
             )
-            self_id = await bot_self_id(self.context, team["platform_id"])
+            self_id = await self._cached_self_id(team["platform_id"])
             if not membership_check(members, self_id, team)[0]:
                 continue
             team, _ = await self._refresh_team(team, members)
@@ -5336,39 +5374,61 @@ class SupercoreCheckin(Star):
             }
             for item in self.store.settings_snapshot()["bindings"]
         ]
-    async def _group_names(self, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
-        """先按平台调 get_group_list，未拿到群名的群再单独调 get_group_info。"""
-        names: dict[tuple[str, str], str] = {}
-        platforms = self._platforms()
-        for platform_id in sorted({platform_id for platform_id, _ in pairs}):
-            inst = platforms.get(platform_id)
-            if inst is None:
-                continue
+    @staticmethod
+    def _panel_refresh_requested() -> bool:
+        return str(request.query.get("refresh", "")).lower() in {"true", "1"}
+
+    async def _panel_group_members(
+        self, platform_id: str, group_id: str
+    ) -> list[dict[str, Any]] | None:
+        return await self._panel_query_cache.get(
+            self._onebot_query_key(platform_id, "get_group_member_list", group_id),
+            lambda: group_members(self.context, platform_id, group_id),
+            refresh=self._panel_refresh_requested(),
+        )
+
+    async def _panel_onebot_action(
+        self, platform_id: str, action: str, group_id: str = ""
+    ) -> Any:
+        inst = self._platforms().get(platform_id)
+        if inst is None:
+            return None
+
+        async def load():
             try:
-                groups = await asyncio.wait_for(inst.bot.call_action("get_group_list"), timeout=10)
+                kwargs = {"group_id": int(group_id)} if group_id else {}
+                data = await asyncio.wait_for(
+                    inst.bot.call_action(action, **kwargs),
+                    timeout=10 if action == "get_group_list" else 5,
+                )
+                if isinstance(data, dict) and "data" in data:
+                    data = data["data"]
+                expected = list if action == "get_group_list" else dict
+                return data if isinstance(data, expected) else None
             except Exception:
-                logger.debug("[超核签到] panel_group_names_failed")
-                continue
-            if isinstance(groups, dict):
-                groups = groups.get("data")
-            for group in groups if isinstance(groups, list) else []:
+                logger.debug("[超核签到] panel_onebot_failed action=%s", action)
+                return None
+
+        return await self._panel_query_cache.get(
+            self._onebot_query_key(platform_id, action, group_id), load,
+            ttl=300, refresh=self._panel_refresh_requested(),
+        )
+
+    async def _group_names(self, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """面板共用群列表；未拿到群名的群再查询详情。"""
+        names: dict[tuple[str, str], str] = {}
+        for platform_id in sorted({platform_id for platform_id, _ in pairs}):
+            groups = await self._panel_onebot_action(platform_id, "get_group_list")
+            for group in groups or []:
                 if isinstance(group, dict) and group.get("group_id") is not None:
                     name = str(group.get("group_name") or "").strip()
                     if name:
                         names[(platform_id, str(group["group_id"]))] = name
         for platform_id, group_id in sorted(pairs):
-            if names.get((platform_id, group_id)) or platform_id not in platforms:
+            if names.get((platform_id, group_id)):
                 continue
-            try:
-                info = await asyncio.wait_for(
-                    platforms[platform_id].bot.call_action("get_group_info", group_id=int(group_id)),
-                    timeout=5,
-                )
-            except Exception:
-                continue
-            if isinstance(info, dict) and "data" in info:
-                info = info.get("data")
-            if isinstance(info, dict):
+            info = await self._panel_onebot_action(platform_id, "get_group_info", group_id)
+            if info:
                 name = str(info.get("group_name") or "").strip()
                 if name:
                     names[(platform_id, group_id)] = name
@@ -5380,7 +5440,7 @@ class SupercoreCheckin(Star):
         """按群读取真实成员 QQ 集合；`None` 表示读取失败（未知），区别于空群。"""
         ids: dict[tuple[str, str], set[str] | None] = {}
         for pair in sorted(pairs):
-            members = await group_members(self.context, *pair)
+            members = await self._panel_group_members(*pair)
             if members is None:
                 ids[pair] = None
                 continue
@@ -5410,8 +5470,14 @@ class SupercoreCheckin(Star):
             | {(team["platform_id"], team["group_id"]) for team in all_teams}
         )
         labels: dict[tuple[str, str], dict[str, str]] = {}
+        member_ids_by_pair: dict[tuple[str, str], set[str]] = {}
         for pair in {(team["platform_id"], team["group_id"]) for team in all_teams}:
-            labels[pair] = self._member_labels(await group_members(self.context, *pair))
+            members = await self._panel_group_members(*pair)
+            labels[pair] = self._member_labels(members)
+            member_ids_by_pair[pair] = {
+                str(member["user_id"]) for member in members or []
+                if member.get("user_id") is not None
+            }
         teams = []
         for team in all_teams:
             if team.get("server_team_id") is not None and self.store.is_bound(
@@ -5541,7 +5607,9 @@ class SupercoreCheckin(Star):
                 }
             )
         credential_rows = self.credentials.rows()
-        routing = await self._resolve_credential_routing(credential_rows)
+        routing = await self._resolve_credential_routing(
+            credential_rows, member_ids_by_pair=member_ids_by_pair, panel=True
+        )
         today_claims = self.store.owner_claims_today(today)
         personal_by_pair: dict[tuple[str, str], list[dict]] = {}
         for row in credential_rows:
@@ -5625,15 +5693,10 @@ class SupercoreCheckin(Star):
         for platform_id, inst in self._platforms().items():
             row = {"platform_id": platform_id, "status": str(inst.status.value),
                    "self_id": None, "nickname": None}
-            try:
-                info = await asyncio.wait_for(inst.bot.call_action("get_login_info"), timeout=5)
-                if isinstance(info, dict) and "data" in info:
-                    info = info["data"]
-                if isinstance(info, dict):
-                    row["self_id"] = str(info["user_id"]) if info.get("user_id") is not None else None
-                    row["nickname"] = str(info["nickname"]) if info.get("nickname") is not None else None
-            except Exception:
-                logger.debug("[超核签到] panel_login_info_failed")
+            info = await self._panel_onebot_action(platform_id, "get_login_info")
+            if info:
+                row["self_id"] = str(info["user_id"]) if info.get("user_id") is not None else None
+                row["nickname"] = str(info["nickname"]) if info.get("nickname") is not None else None
             bots.append(row)
         return json_response({"bots": bots})
 
@@ -5646,9 +5709,7 @@ class SupercoreCheckin(Star):
         if inst is None:
             return error_response("Bot 不存在", status_code=404)
         try:
-            groups = await asyncio.wait_for(inst.bot.call_action("get_group_list"), timeout=10)
-            if isinstance(groups, dict):
-                groups = groups.get("data")
+            groups = await self._panel_onebot_action(platform_id, "get_group_list")
             if not isinstance(groups, list):
                 raise ValueError("invalid group list")
             rows = [
@@ -5688,6 +5749,8 @@ class SupercoreCheckin(Star):
         before_set = set(before)
         after_set = set(after)
         removed = before_set - after_set
+        if before_set != after_set:
+            self._panel_query_cache.clear()
         logins = list(self._login_sessions.items())
         for key in list(self._delete_sessions):
             if key[:2] in removed:
@@ -6831,14 +6894,14 @@ class SupercoreCheckin(Star):
             return error_response("凭证存储不可用", status_code=503)
         all_teams = self.store.teams()
         bindings = self.store.settings_snapshot().get("bindings") or []
-        pairs = {(item["platform_id"], item["group_id"]) for item in bindings} | {
+        pairs = ({(item["platform_id"], item["group_id"]) for item in bindings} | {
             (team["platform_id"], team["group_id"]) for team in all_teams
-        }
+        }) if raw_rows else set()
         group_names = await self._group_names(pairs)
         labels_by_pair: dict[tuple[str, str], dict[str, str]] = {}
         member_ids_by_pair: dict[tuple[str, str], set[str]] = {}
         for pair in sorted(pairs):
-            members = await group_members(self.context, *pair)
+            members = await self._panel_group_members(*pair)
             labels_by_pair[pair] = {
                 str(member["user_id"]): str(member.get("card") or member.get("nickname") or "").strip()
                 for member in members or []

@@ -3,9 +3,70 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import time
+from copy import deepcopy
+from typing import Any, Awaitable, Callable
 
 from astrbot.api import logger
+
+
+class OneBotQueryCache:
+    """复用只读查询并合并同键并发请求；ttl=None 仅用于单次任务批次。"""
+
+    def __init__(self, ttl: float | None = None, failure_ttl: float = 5) -> None:
+        self.ttl = ttl
+        self.failure_ttl = failure_ttl
+        self._values: dict[tuple, tuple[float | None, Any]] = {}
+        self._pending: dict[tuple, asyncio.Task] = {}
+        self._generation = 0
+
+    async def get(
+        self,
+        key: tuple,
+        load: Callable[[], Awaitable[Any]],
+        *,
+        ttl: float | None = None,
+        refresh: bool = False,
+    ) -> Any:
+        cached = self._values.get(key)
+        if not refresh and cached is not None:
+            expires, value = cached
+            if expires is None or expires > time.monotonic():
+                return deepcopy(value)
+            self._values.pop(key, None)
+        pending_key = (self._generation, key)
+        task = self._pending.get(pending_key)
+        if task is None:
+            task = asyncio.create_task(self._load(pending_key, load, ttl))
+            # 一个面板请求取消后，其他等待者仍可复用查询；无人等待的异常也要回收。
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            self._pending[pending_key] = task
+        return deepcopy(await asyncio.shield(task))
+
+    async def _load(self, pending_key: tuple, load, ttl: float | None) -> Any:
+        generation, key = pending_key
+        try:
+            value = await load()
+            if generation == self._generation:
+                lifetime = self.ttl if ttl is None else ttl
+                if value is None and lifetime is not None:
+                    lifetime = self.failure_ttl
+                expires = None if lifetime is None else time.monotonic() + lifetime
+                self._values[key] = (expires, deepcopy(value))
+            return value
+        finally:
+            self._pending.pop(pending_key, None)
+
+    def clear(self) -> None:
+        self._generation += 1
+        self._values.clear()
+
+    async def close(self) -> None:
+        self.clear()
+        tasks = list(self._pending.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _call_action(context: Any, platform_id: str):
