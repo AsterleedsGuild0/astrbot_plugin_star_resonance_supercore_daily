@@ -3526,6 +3526,7 @@ h1 {
 .select-option {
   display: flex;
   align-items: center;
+  gap: 6px;
   width: 100%;
   min-height: 34px;
   padding: 7px 10px;
@@ -3548,6 +3549,28 @@ h1 {
   content: "✓";
   margin-left: auto;
   color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.select-option:disabled,
+.select-option:disabled:hover {
+  background: transparent;
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+
+.select-option.is-selected:disabled::after {
+  content: none;
+}
+
+.select-option-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -4316,6 +4339,31 @@ h1 {
 .schedule-controls .time-add > .btn {
   flex: none;
   height: 36px;
+}
+
+.schedule-field-heading,
+.schedule-source-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.schedule-source-heading {
+  justify-content: space-between;
+}
+
+.schedule-source-warning {
+  color: var(--bad);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.schedule-card .select-trigger[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.schedule-card .select-trigger[aria-invalid="true"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--bad-soft);
 }
 
 .schedule-controls .switch-list .switch {

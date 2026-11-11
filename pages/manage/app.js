@@ -2789,16 +2789,22 @@ function enhanceSelect(select) {
   const render = () => {
     const selected = select.options[select.selectedIndex];
     const label = select.getAttribute("aria-label");
+    const description = select.getAttribute("aria-describedby");
     trigger.disabled = select.disabled;
     if (label) trigger.setAttribute("aria-label", `${label}：${selected?.textContent || "请选择"}`);
+    if (description) trigger.setAttribute("aria-describedby", description);
+    trigger.setAttribute("aria-invalid", String(select.getAttribute("aria-invalid") === "true"));
     trigger.innerHTML = `<span>${esc(selected?.textContent || "请选择")}</span><span class="select-chevron" aria-hidden="true"></span>`;
-    menu.innerHTML = [...select.options].map((option) => `<button type="button" class="select-option${option.selected ? " is-selected" : ""}" role="option" aria-selected="${option.selected}" data-value="${esc(option.value)}">${esc(option.textContent)}</button>`).join("");
+    menu.innerHTML = [...select.options].map((option) => {
+      const badge = option.disabled && option.dataset?.disabledBadge;
+      return `<button type="button" class="select-option${option.selected ? " is-selected" : ""}" role="option" aria-selected="${option.selected}" data-value="${esc(option.value)}"${option.disabled ? ' disabled aria-disabled="true"' : ""}><span>${esc(option.textContent)}</span>${badge ? `<span class="select-option-badge">${esc(badge)}</span>` : ""}</button>`;
+    }).join("");
   };
   const setOpen = (open) => {
     if (open) closePickerMenus(menu);
     menu.hidden = !open;
     trigger.setAttribute("aria-expanded", String(open));
-    if (open) menu.querySelector(".is-selected")?.focus();
+    if (open) (menu.querySelector(".is-selected:not(:disabled)") || menu.querySelector(".select-option:not(:disabled)"))?.focus();
   };
   trigger.addEventListener("click", () => setOpen(menu.hidden));
   trigger.addEventListener("keydown", (event) => {
@@ -2809,7 +2815,7 @@ function enhanceSelect(select) {
   });
   menu.addEventListener("click", (event) => {
     const option = event.target.closest(".select-option");
-    if (!option) return;
+    if (!option || option.disabled) return;
     select.value = option.dataset.value;
     dispatchPickerChange(select);
     render();
@@ -2817,7 +2823,7 @@ function enhanceSelect(select) {
     trigger.focus();
   });
   menu.addEventListener("keydown", (event) => {
-    const options = [...menu.querySelectorAll(".select-option")];
+    const options = [...menu.querySelectorAll(".select-option:not(:disabled)")];
     const index = options.indexOf(document.activeElement);
     if (event.key === "Escape") {
       event.preventDefault();
@@ -2825,6 +2831,7 @@ function enhanceSelect(select) {
       trigger.focus();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      if (!options.length) return;
       options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length]?.focus();
     } else if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
@@ -3184,7 +3191,6 @@ function fillSchedule() {
     syncClaimSaveButton(kind);
     const source = settings[`${kind}_time_source`] === "custom" ? "custom" : "derive";
     $(`${kind}-time-source`).value = source;
-    $(`${kind}-time-source`)._syncPicker?.();
     state[`${kind}Times`] = [...(settings[`${kind}_times`] || [])].sort();
     applyClaimTimeSource(source, kind);
     renderClaimTimes(kind);
@@ -3270,10 +3276,24 @@ function syncClaimSaveButton(kind = "claim") {
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
 }
 
-/** 领取时刻变动后重绘共用的时刻区域，并刷新保存按钮状态。 */
+/** 没有提醒时刻时保留原选择，但禁止再次选择跟随模式。 */
+function syncClaimSourceAvailability(kind) {
+  const source = $(`${kind}-time-source`);
+  const noReminders = !state.times.length;
+  const follow = source.querySelector?.('option[value="derive"]');
+  if (follow) follow.disabled = noReminders;
+  const invalid = noReminders && source.value === "derive";
+  source.setAttribute("aria-invalid", String(invalid));
+  $(`${kind}-source-warning`).hidden = !invalid;
+  source._syncPicker?.();
+}
+
+/** 领取时刻变动后重绘共用的时刻区域，并刷新来源选项。 */
 function updateClaimPreview() {
-  renderClaimTimes();
-  renderClaimTimes("supercore");
+  for (const kind of ["claim", "supercore"]) {
+    syncClaimSourceAvailability(kind);
+    renderClaimTimes(kind);
+  }
 }
 
 function renderFlowMap(flowMap, actId) {
@@ -3771,6 +3791,12 @@ $("picker-save").addEventListener("click", () => {
 for (const kind of ["claim", "supercore"]) {
   $(`${kind}-time-source`).addEventListener("change", async (event) => {
     const source = event.target.value;
+    if (source === "derive" && !state.times.length) {
+      $(`${kind}-time-source`).value = state.overview.settings[`${kind}_time_source`] === "custom" ? "custom" : "derive";
+      syncClaimSourceAvailability(kind);
+      return;
+    }
+    syncClaimSourceAvailability(kind);
     // 首次切到独立时刻，用当前推算结果作为初始列表，单次请求原子保存。
     if (source === "custom" && !(state.overview.settings[`${kind}_times`] || []).length) {
       $(`${kind}-time-source`).value = "derive";

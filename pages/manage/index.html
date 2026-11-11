@@ -106,7 +106,16 @@
                   <p class="section-note">按北京时间提醒已绑定群里当天尚未签到的队员。未设置时刻就不会提醒。</p>
                   <div class="schedule-controls">
                     <div class="time-add">
-                      <label class="field"><span>新增提醒时刻</span><input type="time" id="time-input" step="60" /></label>
+                      <div class="field">
+                        <div class="schedule-field-heading">
+                          <label for="time-input">新增提醒时刻</label>
+                          <span class="notify-help">
+                            <button class="notify-help-button" type="button" data-schedule-help aria-label="提醒时刻说明" aria-expanded="false" aria-controls="reminder-time-help" aria-describedby="reminder-time-help">?</button>
+                            <span class="notify-help-popover" id="reminder-time-help" role="tooltip" hidden>若全部删除，跟随提醒的定时签到和超核领取将停止；已开启的兜底仍会在兜底时刻尝试执行。请添加提醒时刻或改用独立时刻。按群关闭所有群的通知，不影响定时签到、超核领取及兜底。</span>
+                          </span>
+                        </div>
+                        <input type="time" id="time-input" step="60" />
+                      </div>
                       <button class="btn btn-quiet" type="button" id="time-add">添加</button>
                     </div>
                   </div>
@@ -132,10 +141,13 @@
                       </button>
                     </div>
                     <div class="field-row claim-source">
-                      <label class="field"><span>领取时刻来源</span><select id="claim-time-source">
-                        <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
-                        <option value="custom">使用独立领取时刻</option>
-                      </select></label>
+                      <label class="field">
+                        <span class="schedule-source-heading"><span>领取时刻来源</span><span class="schedule-source-warning" id="claim-source-warning" aria-live="polite" hidden>请重新选择</span></span>
+                        <select id="claim-time-source" aria-label="普通自动签到领取时刻来源" aria-describedby="claim-source-warning">
+                          <option value="derive" data-disabled-badge="无提醒时刻">跟随提醒时刻（提前 N 分钟）</option>
+                          <option value="custom">使用独立领取时刻</option>
+                        </select>
+                      </label>
                       <div class="inline-field" id="claim-before-row">
                         <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="claim-before-minutes" min="0" max="720" step="1" /></label>
                         <button class="btn btn-primary" type="button" id="claim-before-save">保存</button>
@@ -172,10 +184,13 @@
                       <button class="btn btn-quiet btn-small" type="button" data-goto="credentials">查看个人奖励时刻</button>
                     </div>
                     <div class="field-row claim-source">
-                      <label class="field"><span>领取时刻来源</span><select id="supercore-time-source">
-                        <option value="derive">跟随提醒时刻（提前 N 分钟）</option>
-                        <option value="custom">使用独立领取时刻</option>
-                      </select></label>
+                      <label class="field">
+                        <span class="schedule-source-heading"><span>领取时刻来源</span><span class="schedule-source-warning" id="supercore-source-warning" aria-live="polite" hidden>请重新选择</span></span>
+                        <select id="supercore-time-source" aria-label="超核专属奖励领取时刻来源" aria-describedby="supercore-source-warning">
+                          <option value="derive" data-disabled-badge="无提醒时刻">跟随提醒时刻（提前 N 分钟）</option>
+                          <option value="custom">使用独立领取时刻</option>
+                        </select>
+                      </label>
                       <div class="inline-field" id="supercore-before-row">
                         <label class="field schedule-number"><span>提前尝试分钟数</span><input type="number" id="supercore-before-minutes" min="0" max="720" step="1" /></label>
                         <button class="btn btn-primary" type="button" id="supercore-before-save">保存</button>
@@ -228,7 +243,7 @@
                           <button class="notify-help-button" type="button" id="fallback-supercore-help-button" data-schedule-help aria-label="超核兜底领取说明" aria-expanded="false" aria-controls="fallback-supercore-help" aria-describedby="fallback-supercore-help">?</button>
                           <span class="notify-help-popover" id="fallback-supercore-help" role="tooltip" hidden>
                             <span class="notify-help-warning" id="fallback-supercore-help-warning" hidden></span>
-                            <span>超核兜底：仅补领已确认超核成员本人已开启、已到点的项目，全程不发送群消息。<br /><br />
+                            <span>超核兜底：仅补领已确认超核成员本人已开启、已到点的项目；跟随提醒但未设置提醒时刻时，跟随全局的开启项目仍会兜底。全程不发送群消息。<br /><br />
                               关闭此开关只停止超核兜底，不影响常规超核领取或普通兜底。<br /><br />
                               关闭「启用超核专属奖励」会暂停此项，开关显示关闭且不可修改；原设置保留，重新启用后恢复。<br /><br />
                               默认 23:30，留空关闭；已领、已确认无资格和本人关闭的项目跳过。不得晚于 23:45，且必须早于月末失效解散时刻。两类自动领取都关闭时，兜底时刻也不可修改。</span>

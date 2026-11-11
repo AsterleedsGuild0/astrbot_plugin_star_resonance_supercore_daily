@@ -63,7 +63,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.27.1"
+PLUGIN_VERSION = "v0.27.2"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -626,13 +626,28 @@ class SupercoreCheckin(Star):
                     tasks.append("paid_checkin")
                 if settings.get("auto_team_rewards"):
                     tasks.extend(AUTOMATIC_REWARD_TASKS)
-            if settings["fallback_supercore_enabled"] and self.store.supercore_identity(plat, owner)["status"] == "supercore":
+            supercore_settings = self.store.settings_snapshot()
+            if (
+                supercore_settings["supercore_rewards_enabled"]
+                and supercore_settings["fallback_supercore_enabled"]
+                and supercore_settings["fallback_claim_time"]
+                and current_hhmm >= supercore_settings["fallback_claim_time"]
+                and self.store.supercore_identity(plat, owner)["status"] == "supercore"
+            ):
                 effective = self.store.effective_supercore_reward_schedules(plat, owner)
+                empty_supercore_follow = (
+                    supercore_settings["supercore_time_source"] == "derive"
+                    and not supercore_settings["reminder_times"]
+                )
+                preferences = (
+                    self.store.supercore_reward_times(plat, owner) if empty_supercore_follow else {}
+                )
                 for task in SUPERCORE_REWARD_TASKS:
                     task_id = task["id"]
+                    # 没有提醒时刻只停止常规定时，跟随全局的开启项目仍可兜底。
+                    due = any(slot <= current_hhmm for slot in effective.get(task_id, []))
                     if (
-                        effective.get(task_id)
-                        and any(slot <= current_hhmm for slot in effective[task_id])
+                        (due or preferences.get(task_id) == "global")
                         and not self._is_supercore_task_settled(owner, task_id, today)
                     ):
                         tasks.append(task_id)
