@@ -823,7 +823,7 @@ assert.equal(groupCollapsed(context.defaultHTML), 1);
 assert.equal(teamCollapsed(context.defaultHTML), 2);
 assert(/<article class="team[^"]*"[^>]*data-team="t1"/.test(context.defaultHTML));
 assert(!/is-collapsed[^"]*"[^>]*data-team="t1"/.test(context.defaultHTML));
-// 群和小队各自都有右上角折叠按钮，且都绑定到自己的内容容器。
+// 群整卡和小队标题均为折叠按钮，且都绑定到自己的内容容器。
 assert.equal((context.defaultHTML.match(/data-action="toggle-group"/g) || []).length, 2);
 assert.equal((context.defaultHTML.match(/data-action="toggle-team"/g) || []).length, 3);
 assert.equal((context.defaultHTML.match(/class="group-collapse" id="[^"]+"/g) || []).length, 2);
@@ -831,8 +831,8 @@ assert.equal((context.defaultHTML.match(/class="team-collapse" id="[^"]+"/g) || 
 assert.equal((context.defaultHTML.match(/aria-controls="group-body-[^"]+"/g) || []).length, 2);
 assert.equal((context.defaultHTML.match(/aria-controls="team-body-[^"]+"/g) || []).length, 3);
 // 折叠状态通过 aria-expanded 表达，折叠的正文加 hidden。
-assert.equal((context.defaultHTML.match(/class="collapse-toggle"[^>]*aria-expanded="false"/g) || []).length, 3);
-assert.equal((context.defaultHTML.match(/class="collapse-toggle"[^>]*aria-expanded="true"/g) || []).length, 2);
+assert.equal((context.defaultHTML.match(/class="card-toggle [^"]+"[^>]*aria-expanded="false"/g) || []).length, 3);
+assert.equal((context.defaultHTML.match(/class="card-toggle [^"]+"[^>]*aria-expanded="true"/g) || []).length, 2);
 assert.equal((context.defaultHTML.match(/class="group-collapse" id="[^"]+" hidden/g) || []).length, 1);
 assert.equal((context.defaultHTML.match(/class="team-collapse" id="[^"]+" hidden/g) || []).length, 2);
 // 一键折叠/展开覆盖所有群和小队。
@@ -869,8 +869,8 @@ assert.equal((context.lateHTML.match(/data-action="toggle-group"/g) || []).lengt
     not shutil.which("node"),
     reason="Node.js is needed to exercise the shipped static UI",
 )
-def test_group_header_is_a_card_with_stats_next_to_the_collapse_toggle():
-    """群头部是卡片：统计信息与折叠按钮同排，避免按钮孤零零贴在最右边。"""
+def test_group_header_is_a_clickable_card_with_stats():
+    """群头部整卡可点击，统计与折叠指示保持在卡内。"""
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"
     script = r"""
 const fs = require("fs");
@@ -917,9 +917,10 @@ const html = context.html;
 const head = html.match(/<header class="group-head">[\s\S]*?<\/header>/)[0];
 // 去掉标签后把连续空白压成一个空格，避免内联 span 之间残留空档影响断言。
 const visible = head.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-// 统计在群头部卡片内，并且排在折叠按钮之前。
+// 群名、统计和折叠指示都包含在整卡按钮中。
+assert(head.includes('class="card-toggle group-toggle"'));
 assert(head.includes('class="group-stats"'));
-assert(head.indexOf('class="group-stats"') < head.indexOf('class="collapse-toggle"'));
+assert(head.indexOf('class="group-stats"') < head.indexOf('class="collapse-indicator"'));
 assert(visible.includes("2 支小队"));
 assert(/今日 3\s*\/\s*4 人已签/.test(visible));
 // 全员已签时统计用已签色强调。
@@ -936,10 +937,9 @@ state.overview.teams.push({...team("t9", "九队", "g9", 0, 1), bound: false});
 renderTeams();
 this.orphanHTML = $("teams-content").innerHTML;
 `, context);
-const orphanHead = context.orphanHTML.match(/<header class="group-head">[\s\S]*?<\/header>(?=[\s\S]*group-orphans)/)
-  || context.orphanHTML.match(/<section class="group group-orphans[\s\S]*?<\/header>/);
-assert(/class="group-stats"/.test(context.orphanHTML));
-assert(/class="collapse-toggle"/.test(context.orphanHTML));
+const orphanHead = context.orphanHTML.match(/<section class="group group-orphans[\s\S]*?<\/header>/)[0];
+assert(/class="group-stats"/.test(orphanHead));
+assert(/class="card-toggle group-toggle"/.test(orphanHead));
 """
     subprocess.run(
         [shutil.which("node"), "-e", script, str(app)],

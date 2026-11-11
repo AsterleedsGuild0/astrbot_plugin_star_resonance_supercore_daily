@@ -84,6 +84,9 @@ assert(html.includes('无可用凭证') && html.includes('disabled>代领'));
 assert(!html.includes('nk=' + context.owner));
 assert(html.includes('nk=20001'));
 assert.equal(vm.runInContext('state.collapsed.groups.size', context), 0);
+assert.equal(vm.runInContext('state.collapsed.personal.has(personalKey(groupKey("bot", "100"), this.owner))', context), false);
+assert.equal(vm.runInContext('state.collapsed.personal.has(personalKey(groupKey("bot", "100"), "30001"))', context), true);
+assert(html.includes('aria-label="收起&lt;玩家&amp;&quot;一&gt;的个人领取"'));
 vm.runInContext('async function loadOverview() {} function renderAll() { renderTeams(); }', context);
 vm.runInContext(events, context);
 const event = (action, task, owner = context.owner) => ({target: {
