@@ -415,7 +415,9 @@ class ActivityService:
         client=None,
         clock=timeutil.now,
         sleep=asyncio.sleep,
+        on_credential_invalid=None,
     ):
+        self.on_credential_invalid = on_credential_invalid
         self.store = store
         self.credentials = credentials
         self.client = client
@@ -710,6 +712,8 @@ class ActivityService:
                 status = claim_outcome(
                     payload, flow_id=flow_id, daily_flow_id=daily_flow_id
                 )
+        if status == "invalid_credential":
+            await self._invalidate_credential(record, team_id)
         self._record_supercore_identity_from_payload(
             record, flow_id, payload, scope=scope, team_id=team_id
         )
@@ -718,6 +722,35 @@ class ActivityService:
                 str(record["owner_qq"]), int(flow_id), claim_day, status
             )
         return status
+
+    async def _invalidate_credential(
+        self, record: dict, team_id: str | None = None
+    ) -> bool:
+        owner = record["owner_qq"]
+        try:
+            current = self.credentials.get(owner)
+            if current and current.get("invalid") and current["headers"] == record["headers"]:
+                return True
+            invalidated = self.credentials.mark_invalid(
+                owner, expected_headers=record["headers"]
+            )
+            if not invalidated:
+                return False
+            for team in self.store.teams():
+                if team["team_id"] == team_id or any(
+                    mate.get("uid") == owner
+                    for mate in (team.get("activity_members") or {}).values()
+                ):
+                    self.store.mark_credential_invalid(team["team_id"], owner)
+        except (CredentialError, OSError, TeamError):
+            raise ActivityError("storage") from None
+        if callable(self.on_credential_invalid):
+            try:
+                await self.on_credential_invalid(owner)
+            except Exception:
+                # 通知不可用不改变接口结果，待通知记录保留给定时逻辑补发。
+                logger.info("[超核签到] stage=invalid_credential_notice success=false")
+        return True
 
     async def _claim_role(
         self, record: dict, role: dict | None = None, team_id: str | None = None
@@ -737,11 +770,7 @@ class ActivityService:
                     error = retry_error
             if error.reason == "invalid_credential":
                 try:
-                    invalidated = self.credentials.mark_invalid(
-                        record["owner_qq"], expected_headers=record["headers"]
-                    )
-                    if invalidated and team_id is not None:
-                        self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                    await self._invalidate_credential(record, team_id)
                 except (CredentialError, OSError, TeamError):
                     raise ActivityError("storage") from None
                 raise ActivityError("invalid_credential") from None
@@ -809,11 +838,7 @@ class ActivityService:
                     error = retry_error
                 if error.code == "invalid_credential":
                     try:
-                        invalidated = self.credentials.mark_invalid(
-                            record["owner_qq"], expected_headers=record["headers"]
-                        )
-                        if invalidated and team_id is not None:
-                            self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                        await self._invalidate_credential(record, team_id)
                     except (CredentialError, OSError):
                         raise ActivityError("storage") from None
             raise
@@ -881,11 +906,7 @@ class ActivityService:
                         if error.code == "invalid_credential" and record:
                             invalidated_here = True
                             try:
-                                invalidated = self.credentials.mark_invalid(
-                                    record["owner_qq"], expected_headers=record["headers"]
-                                )
-                                if invalidated:
-                                    self.store.mark_credential_invalid(team_id, record["owner_qq"])
+                                await self._invalidate_credential(record, team_id)
                             except (CredentialError, OSError, TeamError):
                                 record = None
                                 result["status"] = "storage"
@@ -1012,9 +1033,7 @@ class ActivityService:
                 status = await self._write_outcome(record, flow_id)
                 if status == "invalid_credential":
                     try:
-                        self.credentials.mark_invalid(
-                            actual_owner, expected_headers=record["headers"]
-                        )
+                        await self._invalidate_credential(record)
                     except (CredentialError, OSError):
                         raise ActivityError("storage") from None
                     raise ActivityError("invalid_credential")
@@ -1523,11 +1542,7 @@ class ActivityService:
                                     )
                                     if result["status"] == "invalid_credential":
                                         try:
-                                            invalidated = self.credentials.mark_invalid(
-                                                owner, expected_headers=record["headers"]
-                                            )
-                                            if invalidated:
-                                                self.store.mark_credential_invalid(team_id, owner)
+                                            await self._invalidate_credential(record, team_id)
                                         except (CredentialError, OSError, TeamError):
                                             raise ActivityError("storage") from None
                                         raise ActivityError("invalid_credential")
@@ -2169,7 +2184,7 @@ class ActivityService:
             return "not_logged_in", quota
         status = await send_write(record, flow, daily_flow_id=flow)
         if status == "invalid_credential":
-            self._panel_invalidate(record, team_id)
+            await self._invalidate_credential(record, team_id)
             raise ActivityError("invalid_credential")
         if status not in {"claimed", "already"}:
             return status, quota
@@ -2205,13 +2220,13 @@ class ActivityService:
         if share_left > 0:
             outcome = await send_write(record, share_flow)
             if outcome == "invalid_credential":
-                self._panel_invalidate(record, team_id)
+                await self._invalidate_credential(record, team_id)
                 raise ActivityError("invalid_credential")
             if outcome not in {"claimed", "already"}:
                 return outcome, quota
         outcome = await send_write(record, claim_flow)
         if outcome == "invalid_credential":
-            self._panel_invalidate(record, team_id)
+            await self._invalidate_credential(record, team_id)
             raise ActivityError("invalid_credential")
         if outcome not in {"claimed", "already"}:
             return outcome, quota
@@ -2269,7 +2284,7 @@ class ActivityService:
                 try:
                     outcomes[flow] = await send_write(record, flow)
                     if outcomes[flow] == "invalid_credential":
-                        self._panel_invalidate(record, team_id)
+                        await self._invalidate_credential(record, team_id)
                         raise ActivityError("invalid_credential")
                 except (ActivityError, CredentialError):
                     for previous in sent:
@@ -2338,16 +2353,6 @@ class ActivityService:
             if kind in statuses:
                 return kind, quota
         return next(status for status in statuses if status != "already"), quota
-
-    def _panel_invalidate(self, record: dict, team_id: str | None) -> None:
-        try:
-            invalidated = self.credentials.mark_invalid(
-                record["owner_qq"], expected_headers=record["headers"]
-            )
-            if invalidated and team_id is not None:
-                self.store.mark_credential_invalid(team_id, record["owner_qq"])
-        except (CredentialError, OSError, TeamError):
-            raise ActivityError("storage") from None
 
     def _panel_claimed_receipts(
         self,

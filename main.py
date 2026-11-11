@@ -409,7 +409,11 @@ class SupercoreCheckin(Star):
         self.credentials = CredentialStore(
             data_dir, on_verified_save=self.store.clear_invalid_owner
         )
-        self.activity = ActivityService(self.store, self.credentials)
+        self.activity = ActivityService(
+            self.store, self.credentials,
+            on_credential_invalid=self._notify_invalid_credential,
+        )
+        self._invalid_notice_lock = asyncio.Lock()
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -1261,10 +1265,12 @@ class SupercoreCheckin(Star):
         event: AstrMessageEvent,
         session: dict[str, Any],
         chain: list[Any],
+        *,
+        qr_image: bool = False,
     ) -> None:
         group_id = session.get("group_id", "")
-        if group_id:
-            prefix = [Comp.At(qq=session["initiator_qq"]), Comp.Plain(" ")]
+        if group_id or qr_image:
+            prefix = [Comp.At(qq=session["initiator_qq"]), Comp.Plain(" ")] if group_id else []
             full_chain = prefix + list(chain)
             platform = self.context.get_platform_inst(session["platform_id"])
             bot = getattr(platform, "bot", None) if platform else None
@@ -1300,10 +1306,13 @@ class SupercoreCheckin(Star):
                             }
                         )
                 try:
+                    target = {"group_id": int(group_id)} if group_id else {
+                        "user_id": int(session.get("initiator_qq") or event.get_sender_id())
+                    }
                     resp = await action(
-                        "send_group_msg",
-                        group_id=int(group_id),
+                        "send_group_msg" if group_id else "send_private_msg",
                         message=segments,
+                        **target,
                     )
                     if isinstance(resp, dict) and "data" in resp and isinstance(
                         resp["data"], dict
@@ -1315,18 +1324,44 @@ class SupercoreCheckin(Star):
                         else None
                     )
                     if msg_id is not None and str(msg_id).strip():
-                        session.setdefault("message_ids", set()).add(
-                            str(msg_id).strip()
-                        )
-                        return
+                        session.setdefault("message_ids", set()).add(str(msg_id).strip())
+                        if qr_image:
+                            session.setdefault("qr_message_ids", set()).add(str(msg_id).strip())
+                    return
                 except AssertionError:
                     pass
-            await event.send(event.chain_result(full_chain))
+            resp = await event.send(event.chain_result(full_chain))
+            if isinstance(resp, dict):
+                data = resp.get("data", resp)
+                msg_id = data.get("message_id") if isinstance(data, dict) else None
+                if msg_id is not None and str(msg_id).strip():
+                    session.setdefault("message_ids", set()).add(str(msg_id).strip())
+                    if qr_image:
+                        session.setdefault("qr_message_ids", set()).add(str(msg_id).strip())
             return
         if len(chain) == 1 and isinstance(chain[0], Comp.Plain):
             await event.send(event.plain_result(chain[0].text))
         else:
             await event.send(event.chain_result(chain))
+
+    async def _recall_login_qr(self, session: dict[str, Any]) -> None:
+        message_ids = session.pop("qr_message_ids", set())
+        if not message_ids:
+            return
+        try:
+            platform = self.context.get_platform_inst(session["platform_id"])
+            action = getattr(getattr(platform, "bot", None), "call_action", None)
+            if not callable(action):
+                return
+            for message_id in message_ids:
+                try:
+                    await asyncio.wait_for(
+                        action("delete_msg", message_id=int(message_id)), timeout=5
+                    )
+                except Exception:
+                    logger.debug("[超核签到] credential_stage=qr_recall success=false")
+        except Exception:
+            logger.debug("[超核签到] credential_stage=qr_recall success=false")
 
     async def _login_allowed(self, event) -> bool:
         if event.get_group_id():
@@ -1376,6 +1411,7 @@ class SupercoreCheckin(Star):
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await self._recall_login_qr(session)
 
     async def _cancel_disabled_credential_sessions(self, settings: dict[str, Any]) -> None:
         logins = list(self._login_sessions.items())
@@ -1665,6 +1701,7 @@ class SupercoreCheckin(Star):
                         current_event,
                         session,
                         [Comp.Image.fromBytes(png), Comp.Plain(qr_prompt)],
+                        qr_image=True,
                     )
                     del png
                     finish_task = asyncio.create_task(login.finish(owner, scope=scope))
@@ -1679,6 +1716,7 @@ class SupercoreCheckin(Star):
                             if not task.done():
                                 task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
+                        await self._recall_login_qr(session)
                     if refresh_wait in done and refresh_event.is_set():
                         continue
                     headers, metadata = finish_task.result()
@@ -1834,6 +1872,7 @@ class SupercoreCheckin(Star):
                 session=session,
             )
         finally:
+            await self._recall_login_qr(session)
             if session.get("task") is not None:
                 expiry = session.get("expiry")
                 if expiry is not None:
@@ -4102,8 +4141,63 @@ class SupercoreCheckin(Star):
         hhmm = now_dt.astimezone(timeutil.TZ).strftime("%H:%M")
         return first_claim <= hhmm <= last_reminder
 
+    async def _notify_invalid_credential(self, owner: str) -> None:
+        """接口确认凭证失效后立即投递，只处理该凭证，不触发签到卡片等其他通知。"""
+        now_dt = timeutil.now()
+        teams = [
+            team for team in self.store.teams()
+            if owner in (team.get("pending_invalid_owners") or [])
+            and self.store.is_bound(team["platform_id"], team["group_id"])
+        ]
+        for team in teams:
+            async with self._invalid_notice_lock:
+                current = self.store.get_team(team["team_id"])
+                if not current or owner not in (current.get("pending_invalid_owners") or []):
+                    continue
+                if self.credentials.usable(owner) is not None:
+                    self.store.acknowledge_invalid_owners(team["team_id"], [owner])
+                    continue
+                platform_id = str(current["platform_id"])
+                queue = self._reminder_queue(current)
+                groups = [str(current["group_id"])] + self._subscription_groups(
+                    current, queue, exclude=str(current["group_id"])
+                )
+                for group_id in groups:
+                    if not self._notify_enabled("invalid_credential", platform_id, group_id):
+                        continue
+                    members = await self._cached_group_members(platform_id, group_id)
+                    self_id = await self._cached_self_id(platform_id)
+                    present = {str(item.get("user_id")) for item in members or []}
+                    if not self_id or self_id not in present:
+                        continue
+                    current = self.store.get_team(team["team_id"])
+                    record = self.credentials.get(owner)
+                    if (not current or owner not in (current.get("pending_invalid_owners") or [])
+                            or not record or not record.get("invalid")):
+                        break
+                    if not self.store.is_bound(platform_id, group_id):
+                        continue
+                    queue = self._reminder_queue(current)
+                    allow = self._group_mention_filter(
+                        current, queue, group_id, now_dt, respect_windows=False
+                    )
+                    targets = self._invalid_owner_targets(current, [owner], present, allow)
+                    targets = [qq for qq in targets if self._notify_enabled(
+                        "invalid_credential", platform_id, group_id, qq
+                    )]
+                    if not targets:
+                        continue
+                    umo = f"{platform_id}:GroupMessage:{group_id}"
+                    text = "活动凭证已失效。" + self._login_prompt(umo, relogin=True)
+                    if await self._send_chain(umo, [
+                        Comp.At(qq=targets[0]), Comp.Plain(f" {text}")
+                    ]):
+                        self.store.acknowledge_invalid_owners(team["team_id"], [owner])
+                        break
+        await self._notify_pending_invalid_personal_credentials(now_dt, owner=owner)
+
     async def _notify_pending_invalid_personal_credentials(
-        self, now_dt: datetime, *, daytime_only: bool = False
+        self, now_dt: datetime, *, daytime_only: bool = False, owner: str | None = None
     ) -> None:
         """检查按个人领取且处于失效状态、尚未发过失效提醒的凭证并 @ 本人一次。"""
         if daytime_only and not self._is_daytime_for_invalid_notice(now_dt):
@@ -4114,6 +4208,7 @@ class SupercoreCheckin(Star):
                 for row in self.credentials.rows()
                 if row.get("verified")
                 and row.get("invalid")
+                and (owner is None or str(row.get("owner_qq") or "") == owner)
                 and not self.store.notice_sent_ever(
                     str(row.get("owner_qq") or ""), "invalid_credential"
                 )
@@ -4337,6 +4432,17 @@ class SupercoreCheckin(Star):
         return self.store.can_mention_user(platform_id, qq, now_dt)
 
     async def _notify_personal_failure(
+        self, owner: str, notify_qq: str, kind: str, platform_id: str,
+        group_id: str, today: str, *, now_dt: datetime | None = None,
+    ) -> None:
+        args = (owner, notify_qq, kind, platform_id, group_id, today)
+        if kind == "invalid_credential":
+            async with self._invalid_notice_lock:
+                await self._deliver_personal_failure(*args, now_dt=now_dt)
+        else:
+            await self._deliver_personal_failure(*args, now_dt=now_dt)
+
+    async def _deliver_personal_failure(
         self,
         owner: str,
         notify_qq: str,
@@ -4352,6 +4458,10 @@ class SupercoreCheckin(Star):
             return
         if kind not in CLAIM_MESSAGES:
             return
+        if kind == "invalid_credential":
+            record = self.credentials.get(owner)
+            if not record or not record.get("invalid"):
+                return
         check_dt = now_dt or timeutil.now()
         notify_kind = "invalid_credential" if kind == "invalid_credential" else "failure"
         if not self._notify_enabled(notify_kind, platform_id, group_id, notify_qq):
@@ -5181,6 +5291,16 @@ class SupercoreCheckin(Star):
         )
 
     async def _deliver_team_reminder_group(
+        self, team, group_id, members, rows, queue, points, today, now_dt,
+        settings, baseline_early, *, registered,
+    ) -> None:
+        async with self._invalid_notice_lock:
+            await self._deliver_team_reminder_group_locked(
+                team, group_id, members, rows, queue, points, today, now_dt,
+                settings, baseline_early, registered=registered,
+            )
+
+    async def _deliver_team_reminder_group_locked(
         self, team, group_id, members, rows, queue, points, today, now_dt,
         settings, baseline_early, *, registered,
     ) -> None:
