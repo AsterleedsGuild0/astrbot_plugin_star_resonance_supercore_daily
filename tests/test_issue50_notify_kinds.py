@@ -283,17 +283,20 @@ def test_supercore_failure_retries_in_other_subscribed_group(tmp_path, monkeypat
         subscribe(plugin, OWNER, GROUP_A, GROUP_B)
         for group in (GROUP_A, GROUP_B):
             plugin.store.set_notify_muted(PLATFORM, group, "supercore_failure", True)
+        plugin.store.begin_supercore_reward(
+            OWNER, "daily_task", day="2026-11-09", schedule_slot="20:51"
+        )
         plugin.store.finish_supercore_reward(OWNER, "daily_task", "failed", day="2026-11-09")
         context.sent.clear()
         await plugin._flush_pending_supercore_failure_notices(now)
         assert not context.sent
-        assert not plugin.store.notice_sent(OWNER, "supercore:daily_task:failed", day="2026-11-09")
+        assert not plugin.store.notice_sent(OWNER, "supercore:slot:20:51", day="2026-11-09")
         plugin.store.set_notify_muted(PLATFORM, GROUP_B, "supercore_failure", False)
         await plugin._flush_pending_supercore_failure_notices(now)
         assert not sent_to(context, GROUP_A)
         assert len(sent_to(context, GROUP_B)) == 1
         assert OWNER in mentions(module, sent_to(context, GROUP_B)[0])
-        assert plugin.store.notice_sent(OWNER, "supercore:daily_task:failed", day="2026-11-09")
+        assert plugin.store.notice_sent(OWNER, "supercore:slot:20:51", day="2026-11-09")
         await plugin._flush_pending_supercore_failure_notices(now)
         assert len(sent_to(context, GROUP_B)) == 1
 
