@@ -170,6 +170,51 @@ def test_panel_notifications_group_view_lists_member_subscription_state(
     asyncio.run(scenario())
 
 
+def test_panel_notifications_labels_people_with_group_card_for_search(
+    tmp_path, monkeypatch
+):
+    """管理页要能按昵称搜人，所以每个人都要带上可读的显示名。
+
+    显示名优先用群名片（setup 里给的「示例群松果」），读不到群名片时回落到
+    凭证里的昵称，最后才回落到 QQ 本身。
+    """
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)
+    bind(plugin, GROUP_A, GROUP_B)
+    module.request.username = "admin"
+
+    async def scenario():
+        await create(plugin)
+        payload = (await plugin.panel_notifications())[1]
+
+        owner = people_by_qq(payload, OWNER)
+        assert owner["label"] == "示例群松果"
+
+        # 只有个人凭证、不在任何绑定群里的成员：用凭证昵称，不再只有一串 QQ。
+        plugin.credentials.save(
+            "990000707",
+            {
+                "T-OPENID": "fictional-openid-personal",
+                "T-ACCESS-TOKEN": "fictional-token-personal",
+                "T-APPID": "101813972",
+                "T-ACCOUNT-TYPE": "qc",
+            },
+            verified=True,
+            consent_at="2026-11-01T00:00:00+08:00",
+            team_id=9999,
+            team_name="独立小队",
+            initiator_qq="990000707",
+            origin_platform_id=PLATFORM,
+            origin_group_id=GROUP_A,
+            nickname="个人昵称",
+        )
+        payload = (await plugin.panel_notifications())[1]
+        personal = people_by_qq(payload, "990000707")
+        assert personal["source"] == "personal"
+        assert personal["label"] == "个人昵称"
+
+    asyncio.run(scenario())
+
+
 def test_panel_notification_queue_toggles_group_subscription(tmp_path, monkeypatch):
     """群视图的勾选走 target=group，与「在此通知 / 此处不通知」同一份存储。"""
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=9)

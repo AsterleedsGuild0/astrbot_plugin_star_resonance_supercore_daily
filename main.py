@@ -5844,13 +5844,22 @@ class SupercoreCheckin(Star):
                     names[(platform_id, group_id)] = name
         return names
 
-    async def _group_member_ids(
+    async def _group_member_index(
         self, pairs: set[tuple[str, str]]
-    ) -> dict[tuple[str, str], set[str] | None]:
-        """按群读取真实成员 QQ 集合；`None` 表示读取失败（未知），区别于空群。"""
+    ) -> tuple[
+        dict[tuple[str, str], set[str] | None],
+        dict[tuple[str, str], dict[str, str]],
+    ]:
+        """按群读取一次成员名单，同时给出 QQ 集合与群名片。
+
+        成员集合用 `None` 表示读取失败（未知），区别于空群；名片表在失败时为空。
+        两者共用同一次查询，强制刷新时也不会重复请求。
+        """
         ids: dict[tuple[str, str], set[str] | None] = {}
+        labels: dict[tuple[str, str], dict[str, str]] = {}
         for pair in sorted(pairs):
             members = await self._panel_group_members(*pair)
+            labels[pair] = self._member_labels(members)
             if members is None:
                 ids[pair] = None
                 continue
@@ -5859,7 +5868,34 @@ class SupercoreCheckin(Star):
                 for member in members
                 if isinstance(member, dict) and member.get("user_id") is not None
             }
-        return ids
+        return ids, labels
+
+    @staticmethod
+    def _flatten_member_labels(
+        member_labels: dict[tuple[str, str], dict[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """把「按群」的群名片表压平成「按平台 + QQ」的显示名。
+
+        同一个人在不同群可能有不同群名片；按群号排序取第一个非空值，
+        保证每次渲染的结果一致（搜索框不该在刷新后换名字）。
+        """
+        flat: dict[tuple[str, str], str] = {}
+        for (platform_id, _), labels in sorted(member_labels.items()):
+            for qq, name in labels.items():
+                if name:
+                    flat.setdefault((platform_id, qq), name)
+        return flat
+
+    @staticmethod
+    def _person_label(
+        platform_id: str,
+        qq: str,
+        member_labels: dict[tuple[str, str], str],
+        personal_labels: dict[str, str],
+    ) -> str:
+        """按成员搜索用的显示名：优先群名片/昵称，其次凭证昵称，最后回落 QQ。"""
+        name = str(member_labels.get((platform_id, qq)) or "").strip()
+        return name or str(personal_labels.get(qq) or "").strip() or qq
 
     async def panel_overview(self):
         denied = self._panel_denied()
@@ -6633,8 +6669,11 @@ class SupercoreCheckin(Star):
         names = await self._group_names(bound_pairs)
         # #43：群视图只列「真的在这个群里」的人，所以必须先读一次真实成员名单。
         # 读取失败的群记为 None（未知），不能当成空群，也不能当成「谁都在」。
-        member_ids = await self._group_member_ids(bound_pairs)
+        # 同一份名单也给出群名片，供按成员搜索使用；不额外发请求。
+        member_ids, member_labels = await self._group_member_index(bound_pairs)
         member_lists = sorted(member_ids.items())
+        # 同一个人可能在多个群，显示名按平台 + QQ 压平后统一取一个。
+        person_labels = self._flatten_member_labels(member_labels)
 
         # 按「小队 + 队员」收集提醒队列语境：in_queue 与 opted_out 都要能一眼看出。
         team_context: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -6666,6 +6705,8 @@ class SupercoreCheckin(Star):
             and self.store.is_bound(str(team["platform_id"]), str(team["group_id"]))
         }
         personal_owners: dict[tuple[str, str], str] = {}
+        # 凭证里的昵称作为群名片读不到时的备用显示名。
+        personal_labels: dict[str, str] = {}
         for row in self._usable_credential_rows():
             owner = str(row.get("owner_qq") or "")
             if not owner:
@@ -6678,6 +6719,9 @@ class SupercoreCheckin(Star):
             notify_qq = str(row.get("initiator_qq") or owner).strip()
             if not re.fullmatch(r"[1-9]\d{4,11}", notify_qq):
                 continue
+            nickname = str(row.get("nickname") or "").strip()
+            if nickname:
+                personal_labels.setdefault(notify_qq, nickname)
             for platform_id, _ in (
                 (item["platform_id"], item["group_id"]) for item in bindings
             ):
@@ -6713,6 +6757,10 @@ class SupercoreCheckin(Star):
                     "platform_id": platform_id,
                     "qq": qq,
                     "source": source,
+                    # 按成员搜索用的显示名：优先群名片/昵称，其次凭证里的昵称。
+                    "label": self._person_label(
+                        platform_id, qq, person_labels, personal_labels
+                    ),
                     "teams": teams,
                     # 个人通知类型预览只使用已确认在群的绑定群；未知名单不猜测。
                     "member_group_ids": [

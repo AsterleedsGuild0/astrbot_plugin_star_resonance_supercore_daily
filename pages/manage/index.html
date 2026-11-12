@@ -59,6 +59,13 @@
 
       <main>
         <section class="panel" id="panel-teams" role="tabpanel" aria-labelledby="tab-teams">
+          <div class="search-bar" id="teams-search-bar" hidden>
+            <label class="search">
+              <span class="visually-hidden">搜索群名或群号</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+              <input type="search" id="teams-search" placeholder="搜索群名或群号" autocomplete="off" />
+            </label>
+          </div>
           <div class="loading" id="teams-loading">
             <div class="skeleton skeleton-head"></div>
             <div class="skeleton skeleton-card"></div>
@@ -402,6 +409,13 @@
             <button class="btn btn-primary" type="button" id="credentials-open" aria-expanded="false" aria-controls="credential-form" disabled>录入凭证</button>
           </div>
           <p id="credentials-status" class="section-note" role="status" aria-live="polite"></p>
+          <div class="search-bar" id="credentials-search-bar" hidden>
+            <label class="search">
+              <span class="visually-hidden">搜索用户名或 QQ/微信号</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+              <input type="search" id="credentials-search" placeholder="搜索用户名或 QQ/微信号" autocomplete="off" spellcheck="false" />
+            </label>
+          </div>
           <form class="settings credential-form" id="credential-form" autocomplete="off" novalidate hidden>
             <fieldset class="field-group" id="credential-fields">
               <legend>备用录入</legend>
@@ -441,6 +455,13 @@
           </div>
           <p id="notify-status" class="section-note" role="status" aria-live="polite"></p>
           <div id="notify-global"></div>
+          <div class="search-bar" id="notify-search-bar" hidden>
+            <label class="search">
+              <span class="visually-hidden" id="notify-search-label">搜索群名或群号</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+              <input type="search" id="notify-search" placeholder="搜索群名或群号" autocomplete="off" spellcheck="false" />
+            </label>
+          </div>
           <div id="notify-content" aria-busy="false"></div>
         </section>
 

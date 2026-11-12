@@ -1,0 +1,339 @@
+"""管理页搜索框与通知成员卡片折叠：小队、凭证、通知三个页面的筛选行为。
+
+搜索都在浏览器里按已加载的数据过滤，不新增后端参数；这里用 Node 跑真实的
+渲染函数，确认输入关键词后只剩匹配的卡片，并给出「没有匹配」的空态。
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "pages/manage/app.js"
+INDEX = ROOT / "pages/manage/index.html"
+CSS = ROOT / "pages/manage/style.css"
+
+HARNESS = r'''
+const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
+const full = fs.readFileSync(process.argv[1], "utf8");
+const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const credentialPart = full.split("/* ------------------------------------------------------------------ 凭证 */")[1]
+  .split("async function loadCredentials(")[0];
+const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
+  .split("/* ------------------------------------------------------------------ 设置控件 */")[0];
+const elements = {}, listeners = {}, focused = [];
+function element(id) {
+  return elements[id] ||= {
+    id, value: "", innerHTML: "", hidden: false, textContent: "", disabled: false,
+    dataset: {},
+    setAttribute() {}, getAttribute() { return null; },
+    querySelector(selector) {
+      return selector === "[data-action]" ? null : {focus() { focused.push(selector); }};
+    },
+    querySelectorAll() { return []; },
+    addEventListener(type, fn) { listeners[`${id}:${type}`] = fn; },
+    contains() { return false; },
+  };
+}
+const context = vm.createContext({
+  window: {AstrBotPluginPage: {}, matchMedia: () => ({matches: false}), addEventListener() {}},
+  document: {
+    documentElement: {dataset: {scheme: "light"}},
+    addEventListener() {},
+    activeElement: null,
+    getElementById: element,
+    querySelectorAll: () => [], querySelector: () => null,
+  },
+  Intl, Date, Set, Map, URL, console, encodeURIComponent,
+});
+vm.runInContext(prefix + "\n" + credentialPart + "\n" + notifyPart, context);
+// 测试主体在 vm 里执行，所以断言与取元素的快捷方式要一起注入。
+Object.assign(context, {
+  assert,
+  $: (id) => elements[id] || element(id),
+  focused,
+  // 卡片头部按钮的点击：模拟真实的 closest("[data-action]") 委托。
+  clickToggle: (qq, platform = "bot") => listeners["panel-notifications:click"]({
+    target: {closest: (selector) => selector === "[data-action]"
+      ? {dataset: {action: "notify-edit-person", qq, platform}} : null},
+    detail: 1,
+  }),
+});
+'''
+
+
+def run_node(body):
+    script = HARNESS + "vm.runInContext(" + repr_js(body) + ", context);"
+    result = subprocess.run(
+        [shutil.which("node") or "node", "-e", script, str(APP)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def repr_js(body):
+    """把测试主体包成一个 JS 字符串字面量，交给 vm.runInContext 执行。
+
+    主体里要用 `notifications` / `state` 这些在 vm 上下文里定义的变量，
+    所以不能用普通字符串拼接，也不能依赖宿主作用域。
+    """
+    return "`" + body.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${") + "`"
+
+
+def test_search_bars_reuse_the_binding_page_control():
+    """三处搜索框都用绑定页那套 `.search` 控件，并各自带说明文字。"""
+    index = INDEX.read_text(encoding="utf-8")
+    for input_id, label in [
+        ("teams-search", "搜索群名或群号"),
+        ("credentials-search", "搜索用户名或 QQ/微信号"),
+        ("notify-search", "搜索群名或群号"),
+    ]:
+        assert f'id="{input_id}"' in index
+        # 每个输入框都在 .search 里，且带可读的标签，不只靠 placeholder。
+        block = index.split(f'id="{input_id}"')[0].rsplit('<label class="search">', 1)[1]
+        assert label in block
+        assert '<svg viewBox="0 0 24 24" aria-hidden="true">' in block
+    # 搜索条初始隐藏，等有数据再显示，避免空页面出现无用输入框。
+    for bar_id in ("teams-search-bar", "credentials-search-bar", "notify-search-bar"):
+        # 取整个 <div ...> 开标签，id 与 hidden 的先后顺序不影响判断。
+        before, after = index.split(f'id="{bar_id}"', 1)
+        tag = before.rsplit("<div", 1)[1] + after.split(">", 1)[0]
+        assert "hidden" in tag
+
+    css = CSS.read_text(encoding="utf-8")
+    bar = css.split(".search-bar {", 1)[1].split("}", 1)[0]
+    assert "justify-content: flex-end" in bar
+    # 复用同一套 .search 尺寸，窄屏铺满。
+    assert "width: min(320px, 100%)" in css.split(".search-bar .search {", 1)[1].split("}", 1)[0]
+    assert "@media (max-width: 720px)" in css
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_teams_page_filters_group_cards_by_name_or_group_id():
+    run_node(r'''
+const team = (id, group) => ({team_id: id, name: id, group_id: group, platform_id: "bot",
+  server_team_id: id, bound: true, day_index: 2, points: 1, done_today: 0, member_count: 0,
+  members: [], rewards: [], gifts: []});
+state.overview = {
+  activity: {active: true, days_left: 20}, schedule: {}, settings: {},
+  bindings: [
+    {platform_id: "bot", group_id: "g1", group_name: "示例一群"},
+    {platform_id: "bot", group_id: "g2", group_name: "示例二群"},
+  ],
+  teams: [team("t1", "g1"), team("t2", "g2")],
+};
+const cards = () => ($("teams-content").innerHTML.match(/data-action="toggle-group"/g) || []).length;
+renderTeams();
+assert.equal(cards(), 2);
+assert.equal($("teams-search-bar").hidden, false);
+state.teamSearch = "二群";
+renderTeams();
+assert.equal(cards(), 1);
+assert($("teams-content").innerHTML.includes("示例二群"));
+assert(!$("teams-content").innerHTML.includes("示例一群"));
+// 群号也能搜，不用记住群名。
+state.teamSearch = "g1";
+renderTeams();
+assert.equal(cards(), 1);
+assert($("teams-content").innerHTML.includes("示例一群"));
+// 搜索时提示命中数量，但仍然显示总群数。
+state.teamSearch = "二群";
+renderTeams();
+assert($("teams-content").innerHTML.includes('匹配 <span class="num">1</span>/<span class="num">2</span> 个群'));
+state.teamSearch = "没有这个群";
+renderTeams();
+assert.equal(cards(), 0);
+assert($("teams-content").innerHTML.includes("没有匹配“没有这个群”的群"));
+// 清空后恢复全部卡片。
+state.teamSearch = "";
+renderTeams();
+assert.equal(cards(), 2);
+// 没有任何绑定时不显示搜索框。
+state.overview.bindings = [];
+renderTeams();
+assert.equal($("teams-search-bar").hidden, true);
+''')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_credentials_page_filters_by_nickname_qq_or_wechat_id():
+    run_node(r'''
+const row = (owner, nickname, extra = {}) => ({owner_qq: owner, initiator_qq: owner,
+  nickname, team_id: "t1", team_name: "示例小队", initiator_label: nickname,
+  verified: true, invalid: false, ...extra});
+credentials.consent = "说明";
+credentials.rows = [
+  row("1001", "甲账号"),
+  row("1002", "乙账号"),
+  // 微信凭证：owner 是 UID，扫码人另有 QQ。
+  row("wx_uid_0001", "丙微信号", {account_type: "wx", initiator_qq: "1003", initiator_label: "群丙"}),
+];
+const rows = () => ($("credentials-list").innerHTML.match(/data-owner-row=/g) || []).length;
+renderCredentials();
+assert.equal(rows(), 3);
+assert.equal($("credentials-search-bar").hidden, false);
+credentials.search = "乙账号";
+renderCredentials();
+assert.equal(rows(), 1);
+assert($("credentials-list").innerHTML.includes('data-owner-row="1002"'));
+// QQ 号与微信号都能搜。
+credentials.search = "1001";
+renderCredentials();
+assert.equal(rows(), 1);
+credentials.search = "wx_uid";
+renderCredentials();
+assert.equal(rows(), 1);
+assert($("credentials-list").innerHTML.includes('data-owner-row="wx_uid_0001"'));
+// 关联群成员的昵称也参与匹配。
+credentials.search = "群丙";
+renderCredentials();
+assert.equal(rows(), 1);
+credentials.search = "不存在";
+renderCredentials();
+assert.equal(rows(), 0);
+assert($("credentials-list").innerHTML.includes("没有匹配“不存在”的凭证"));
+// 没有凭证时不显示搜索框。
+credentials.search = "";
+credentials.rows = [];
+renderCredentials();
+assert.equal($("credentials-search-bar").hidden, true);
+''')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_notification_search_follows_the_active_view():
+    run_node(r'''
+const person = (qq, label, source = "team") => ({platform_id: "bot", qq, label, source,
+  teams: [], member_group_ids: ["111"], notify_groups: null,
+  effective_groups: [{platform_id: "bot", group_id: "111"}],
+  reminder_windows: [], workday_dnd: false, failure_notify: true});
+notifications.data = {
+  switches: {}, person_groups: [], kinds: [],
+  groups: [
+    {platform_id: "bot", group_id: "111", group_name: "示例一群", full_delivery: true,
+     team_count: 1, subscriber_count: 1, card_count: 0, members: [], disabled: []},
+    {platform_id: "bot", group_id: "222", group_name: "示例二群", full_delivery: false,
+     team_count: 0, subscriber_count: 0, card_count: 0, members: [], disabled: []},
+  ],
+  people: [person("1001", "小明"), person("1002", "小红")],
+};
+const groupCards = () => ($("notify-content").innerHTML.match(/notify-group-card/g) || []).length;
+const personCards = () => ($("notify-content").innerHTML.match(/<article class="notify-person/g) || []).length;
+notifications.view = "groups";
+renderNotifications();
+assert.equal($("notify-search-bar").hidden, false);
+assert.equal($("notify-search").placeholder, "搜索群名或群号");
+assert.equal(groupCards(), 2);
+notifications.search.groups = "二群";
+renderNotifications();
+assert.equal(groupCards(), 1);
+assert($("notify-content").innerHTML.includes("示例二群"));
+notifications.search.groups = "111";
+renderNotifications();
+assert.equal(groupCards(), 1);
+notifications.search.groups = "没有这个群";
+renderNotifications();
+assert($("notify-content").innerHTML.includes("没有匹配“没有这个群”的群"));
+// 切换到按成员：placeholder 跟着变，按群的关键词不会串过来。
+notifications.view = "people";
+renderNotifications();
+assert.equal($("notify-search").placeholder, "搜索用户名或 QQ");
+assert.equal(personCards(), 2);
+assert(!$("notify-content").innerHTML.includes("没有匹配"));
+notifications.search.people = "小红";
+renderNotifications();
+assert.equal(personCards(), 1);
+assert($("notify-content").innerHTML.includes("小红") && !$("notify-content").innerHTML.includes("小明"));
+// QQ 号也能搜。
+notifications.search.people = "1001";
+renderNotifications();
+assert.equal(personCards(), 1);
+assert($("notify-content").innerHTML.includes("小明"));
+notifications.search.people = "没有这个人";
+renderNotifications();
+assert.equal(personCards(), 0);
+assert($("notify-content").innerHTML.includes("没有匹配“没有这个人”的成员"));
+// 两个视图各记各的关键词。
+notifications.view = "groups";
+notifications.search.groups = "";
+renderNotifications();
+assert.equal($("notify-search").value, "");
+assert.equal(groupCards(), 2);
+notifications.view = "people";
+renderNotifications();
+assert.equal($("notify-search").value, "没有这个人");
+''')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_notification_person_header_toggles_the_editor():
+    """成员卡片不再有独立「编辑」按钮：点头部整行展开/收起，与小队卡片一致。"""
+    run_node(r'''
+const person = (qq, label) => ({platform_id: "bot", qq, label, source: "team",
+  teams: [], member_group_ids: ["111"], notify_groups: null,
+  effective_groups: [{platform_id: "bot", group_id: "111"}],
+  reminder_windows: [], workday_dnd: false, failure_notify: true});
+notifications.data = {
+  switches: {}, person_groups: [], kinds: [],
+  groups: [{platform_id: "bot", group_id: "111", group_name: "示例一群", full_delivery: true,
+    team_count: 1, subscriber_count: 1, card_count: 0, members: [], disabled: []}],
+  people: [person("1001", "小明"), person("1002", "小红")],
+};
+notifications.view = "people";
+renderNotifications();
+const html = () => $("notify-content").innerHTML;
+const toggleTag = (qq) => (html().match(/<button\b[^>]*data-action="notify-edit-person"[^>]*>/g) || [])
+  .find((tag) => tag.includes(`data-qq="${qq}"`));
+const bodyAttrs = (qq) => {
+  const id = toggleTag(qq).match(/aria-controls="([^"]+)"/)[1];
+  assert.equal((html().match(new RegExp(`id="${id}"`, "g")) || []).length, 1, "aria-controls 必须指向唯一元素");
+  return html().split(`id="${id}"`)[1].split(">")[0];
+};
+// 头部整行是折叠按钮，不再有单独的「编辑」按钮。
+assert.equal((html().match(/class="card-toggle notify-person-toggle"/g) || []).length, 2);
+assert(!html().includes(">编辑</button>"));
+assert(!html().includes(">收起</button>"));
+assert(toggleTag("1001").includes('aria-expanded="false"'));
+assert(bodyAttrs("1001").includes("hidden"));
+// 卡片头显示昵称，并把 QQ 作为副标题，两者都能被搜索命中。
+assert(html().includes("小明") && html().includes("1001"));
+// 点击头部展开：正文出现，按钮变成「收起」。
+clickToggle("1001");
+assert(toggleTag("1001").includes('aria-expanded="true"'));
+assert(!bodyAttrs("1001").includes("hidden"));
+assert(html().includes('class="notify-person-form"'));
+// 重绘后焦点回到同一张卡片的头部，键盘可以继续操作。
+assert(focused.at(-1).includes('data-action="notify-edit-person"'));
+assert(focused.at(-1).includes('data-qq="1001"'));
+// 再点一次收起，且不影响另一张卡片。
+clickToggle("1001");
+assert(toggleTag("1001").includes('aria-expanded="false"'));
+assert(bodyAttrs("1001").includes("hidden"));
+assert(!html().includes('class="notify-person-form"'));
+assert(toggleTag("1002").includes('aria-expanded="false"'));
+''')
+
+
+def test_notification_person_toggle_is_bound_and_focusable():
+    """折叠按钮要真的挂在通知页签的点击代理上，并复用小队卡片的折叠样式。"""
+    app = APP.read_text(encoding="utf-8")
+    handler = app.split('if (action === "notify-edit-person") {', 1)[1].split("\n  }", 1)[0]
+    # 点已展开的同一张卡片要收起，点别的卡片要切换过去。
+    assert "const closing = Boolean(editing)" in handler
+    assert "notifications.editing = closing ? null : notifyEditingFor(target)" in handler
+    # 点击后重绘会换掉旧按钮，必须把焦点交回新头部。
+    assert ".focus()" in handler
+
+    css = CSS.read_text(encoding="utf-8")
+    # 卡片自身不再有内边距，改由头部按钮与正文分别控制。
+    person = css.split(".notify-person {", 1)[1].split("}", 1)[0]
+    assert "padding: 0" in person
+    toggle = css.split(".notify-person-toggle {", 1)[1].split("}", 1)[0]
+    assert "padding: 12px 14px" in toggle
+    body = css.split(".notify-person-body {", 1)[1].split("}", 1)[0]
+    assert "padding: 0 16px 14px" in body

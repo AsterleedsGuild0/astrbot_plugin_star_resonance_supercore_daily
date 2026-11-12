@@ -13,6 +13,8 @@ const state = {
   selectedBot: null,
   draft: null,
   search: "",
+  // 小队页按群名或群号过滤群卡片；空字符串表示不过滤。
+  teamSearch: "",
   confirming: null,
   syncing: null,
   refreshing: new Set(),
@@ -1117,6 +1119,16 @@ function groupSections() {
   return sections;
 }
 
+/** 群卡片搜索：已绑定群按群名或群号匹配；已解绑群没有群号，退回按小队名匹配。 */
+function groupMatchesSearch(section, keyword) {
+  if (!keyword) return true;
+  if (section.orphan) {
+    return section.teams.some((team) => String(team.name || "").toLowerCase().includes(keyword));
+  }
+  return [section.name, section.group_id]
+    .some((value) => String(value ?? "").toLowerCase().includes(keyword));
+}
+
 /** 首次展开第一个有内容的群及其首张卡片，新出现的群和卡片默认收起。 */
 function syncCollapse() {
   if (!state.overview) return;
@@ -1164,6 +1176,8 @@ function renderTeams() {
   const container = $("teams-content");
   $("teams-loading").hidden = true;
   container.hidden = false;
+  const searchBar = $("teams-search-bar");
+  if (searchBar) searchBar.hidden = !ov.bindings.length;
   if (!ov.bindings.length) {
     container.innerHTML = `<div class="empty">
       <h2>还没有绑定任何群</h2>
@@ -1183,8 +1197,10 @@ function renderTeams() {
     : gOn ? "先在群里发送“超核凭证 登录”"
     : pOn ? "先私聊 Bot 发送“超核凭证 登录”"
     : "先在管理页面录入凭证";
+  const keyword = state.teamSearch.trim().toLowerCase();
   const groups = groupSections();
-  const sections = groups.map((section) => {
+  const matched = groups.filter((section) => groupMatchesSearch(section, keyword));
+  const sections = matched.map((section) => {
     const collapsed = state.collapsed.groups.has(section.key);
     const bodyId = domId("group-body", section.key);
     if (section.orphan) {
@@ -1211,6 +1227,13 @@ function renderTeams() {
   const allCollapsed = groups.every((section) => state.collapsed.groups.has(section.key))
     && allTeams.every((team) => state.collapsed.teams.has(team.team_id))
     && allPersonal.every((key) => state.collapsed.personal.has(key));
+  // 搜索时提示命中数量，否则只写总群数；两种情况下都不改一键展开/折叠的范围。
+  const hint = keyword
+    ? `匹配 <span class="num">${matched.length}</span>/<span class="num">${groupCount}</span> 个群（按群名或群号搜索），点击群卡片或小队、个人卡片的标题即可展开或收起。`
+    : `共 <span class="num">${groupCount}</span> 个群，点击群卡片或小队、个人卡片的标题即可展开或收起。`;
+  const body = matched.length
+    ? sections.join("")
+    : `<p class="list-empty">没有匹配“${esc(state.teamSearch.trim())}”的群。</p>`;
   container.innerHTML = `<div class="teams-bar">
     <p class="summary">${personalCount ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队${personalCount ? ` · <span class="num">${personalCount}</span> 人按个人领取` : ""}</p>
     <div class="collapse-actions" role="group" aria-label="群、小队与个人卡片折叠">
@@ -1218,7 +1241,7 @@ function renderTeams() {
       <button class="btn btn-quiet btn-small" type="button" data-action="collapse-all"${allCollapsed ? " disabled" : ""}>一键折叠全部</button>
     </div>
   </div>
-  <p class="collapse-hint">共 <span class="num">${groupCount}</span> 个群，点击群卡片或小队、个人卡片的标题即可展开或收起。</p>${sections.join("")}`;
+  <p class="collapse-hint">${hint}</p>${body}`;
 }
 
 /* ------------------------------------------------------------------ 绑定 */
@@ -1377,6 +1400,8 @@ const credentials = {
   saving: false,
   deleting: false,
   relogging: false,
+  // 按用户名或 QQ/微信号过滤凭证列表。
+  search: "",
   savingRewards: new Set(),
   rewardErrors: new Map(),
 };
@@ -1577,9 +1602,20 @@ async function saveCredentialReward(input) {
   }
 }
 
+/** 凭证搜索：扫码账号的昵称/UID，以及关联群成员的昵称/QQ 都参与匹配。 */
+function credentialMatchesSearch(row, keyword) {
+  if (!keyword) return true;
+  const owner = String(row.owner_qq || "");
+  const initiator = String(row.initiator_qq || owner);
+  return [row.nickname, owner, row.initiator_label, initiator]
+    .some((value) => String(value ?? "").toLowerCase().includes(keyword));
+}
+
 function renderCredentials() {
   const list = $("credentials-list");
   list.setAttribute("aria-busy", String(credentials.loading));
+  const searchBar = $("credentials-search-bar");
+  if (searchBar) searchBar.hidden = !(credentials.rows || []).length;
   if (credentials.rows === null) {
     list.innerHTML = credentials.loading
       ? '<p class="list-empty">正在加载凭证与提交说明…</p>' : "";
@@ -1589,8 +1625,14 @@ function renderCredentials() {
     list.innerHTML = '<p class="list-empty">还没有保存凭证。队员可在群里或私聊 Bot 发送“超核凭证 登录”；扫码不可用时，管理员可在此录入。</p>';
     return;
   }
+  const keyword = credentials.search.trim().toLowerCase();
+  const visibleRows = credentials.rows.filter((row) => credentialMatchesSearch(row, keyword));
+  if (!visibleRows.length) {
+    list.innerHTML = `<p class="list-empty">没有匹配“${esc(credentials.search.trim())}”的凭证。</p>`;
+    return;
+  }
   const groups = new Map();
-  for (const row of credentials.rows) {
+  for (const row of visibleRows) {
     const key = row.team_id == null || row.team_id === "" ? null : String(row.team_id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
@@ -1997,9 +2039,17 @@ const notifications = {
   loading: false,
   saving: new Set(),
   view: "groups",
+  // 两种视图各自记住搜索词，切换维度时不丢输入。
+  search: { groups: "", people: "" },
   editing: null,
   error: "",
 };
+
+/** 通知搜索：按群视图匹配群名/群号，按成员视图匹配昵称/QQ。 */
+function notifyMatchesSearch(values, keyword) {
+  if (!keyword) return true;
+  return values.some((value) => String(value ?? "").toLowerCase().includes(keyword));
+}
 
 async function loadNotifications({ initial = false, force = false } = {}) {
   if (notifications.loading) return;
@@ -2250,7 +2300,14 @@ function notifyGroupsHTML(data) {
       <p class="list-empty">还没有绑定任何群。先在「绑定」页添加群，通知才会生效。</p>
     </section>`;
   }
-  return groups.map((group) => {
+  const keyword = notifications.search.groups.trim().toLowerCase();
+  const matched = groups.filter((group) => notifyMatchesSearch([group.group_name, group.group_id], keyword));
+  if (!matched.length) {
+    return `<section class="notify-block">
+      <p class="list-empty">没有匹配“${esc(notifications.search.groups.trim())}”的群。</p>
+    </section>`;
+  }
+  return matched.map((group) => {
     const name = group.group_name
       ? `${esc(group.group_name)}<span class="cell-sub num">${esc(group.group_id)}</span>`
       : `<span class="num">${esc(group.group_id)}</span>`;
@@ -2459,7 +2516,9 @@ function notifyPeopleHTML(data) {
       <p class="list-empty">还没有成员被对应到小队，也没有保存任何个人通知设置。</p>
     </section>`;
   }
-  const cards = people.map((person) => {
+  const keyword = notifications.search.people.trim().toLowerCase();
+  const matched = people.filter((person) => notifyMatchesSearch([person.label, person.qq], keyword));
+  const cards = matched.map((person) => {
     const key = `${person.platform_id}:${person.qq}`;
     const editing = notifications.editing?.qq === person.qq
       && notifications.editing?.platform === person.platform_id;
@@ -2468,32 +2527,58 @@ function notifyPeopleHTML(data) {
     const groupText = groups.length
       ? groups.map((pair) => notifyPairLabel(pair, data)).join("、")
       : "一个都不订阅";
-    return `<article class="notify-person${editing ? " is-editing" : ""}" data-person="${esc(key)}">
-      <header class="notify-person-head">
-        ${avatar(qqAvatar(person.qq), person.qq, "avatar-small")}
-        <div class="notify-person-id">
-          <span class="cell-title num">${esc(person.qq)}</span>
-          <span class="status">${esc(NOTIFY_SOURCE_LABEL[person.source] || person.source)}</span>
-        </div>
+    const name = String(person.label || "").trim();
+    const bodyId = domId("notify-person-body", key);
+    // 卡片头部整行就是折叠按钮：与小队卡片一致，点标题展开或收起编辑器。
+    const header = `${avatar(qqAvatar(person.qq), name || person.qq, "avatar-small")}
+      <span class="notify-person-id">
+        <span class="cell-title">${name ? esc(name) : `<span class="num">${esc(person.qq)}</span>`}</span>
+        ${name ? `<span class="cell-sub num">${esc(person.qq)}</span>` : ""}
+      </span>
+      <span class="notify-person-side">
+        <span class="status">${esc(NOTIFY_SOURCE_LABEL[person.source] || person.source)}</span>
         <span class="notify-verdict is-${esc(verdict.tone)}">${esc(verdict.text)}</span>
-        <button class="btn btn-quiet btn-small" type="button"
-          data-action="notify-edit-person" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}"
-          aria-expanded="${editing ? "true" : "false"}">${editing ? "收起" : "编辑"}</button>
-      </header>
+      </span>`;
+    return `<article class="notify-person${editing ? " is-editing" : ""}" data-person="${esc(key)}">
+      <header class="notify-person-head"><h3 class="card-heading"><button class="card-toggle notify-person-toggle" type="button"
+        data-action="notify-edit-person" data-qq="${esc(person.qq)}" data-platform="${esc(person.platform_id)}"
+        aria-expanded="${editing ? "true" : "false"}" aria-controls="${esc(bodyId)}"
+        aria-label="${editing ? "收起" : "展开"}${esc(name || person.qq)}的通知设置">${header}<span class="collapse-indicator" aria-hidden="true"><span class="collapse-toggle-text">${editing ? "收起" : "展开"}</span><svg class="collapse-chevron" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></svg></span></button></h3></header>
+      <div class="notify-person-body" id="${esc(bodyId)}"${editing ? "" : " hidden"}>
       <dl class="notify-person-facts">
         <div><dt>通知群</dt><dd>${esc(groupText)}</dd></div>
         <div><dt>个人设置</dt><dd class="notify-tags">${notifySummaryChips(person)}</dd></div>
       </dl>
       ${editing ? notifyPersonEditorHTML(person, data) : ""}
+      </div>
     </article>`;
   }).join("");
+  const body = matched.length
+    ? cards
+    : `<p class="list-empty">没有匹配“${esc(notifications.search.people.trim())}”的成员。</p>`;
   return `<section class="notify-block notify-people">
-    <p class="section-note">每个开关都与群内命令写同一份数据。展开「编辑」后按分类修改，保存后立即生效。</p>
-    ${cards}
+    <p class="section-note">每个开关都与群内命令写同一份数据。点击成员卡片的标题展开后按分类修改，保存后立即生效。</p>
+    ${body}
   </section>`;
 }
 
 /* ---------------------------------------------------------------- 命令对照 */
+
+/** 搜索框随视图切换：按群搜群名/群号，按成员搜昵称/QQ。 */
+function syncNotifySearchControl() {
+  const bar = $("notify-search-bar");
+  const input = $("notify-search");
+  if (!bar || !input) return;
+  const peopleView = notifications.view === "people";
+  const placeholder = peopleView ? "搜索用户名或 QQ" : "搜索群名或群号";
+  bar.hidden = !notifications.data;
+  input.placeholder = placeholder;
+  const label = $("notify-search-label");
+  if (label) label.textContent = placeholder;
+  // 重绘时保留输入框里的内容与光标，避免打字时被替换掉。
+  const value = notifications.search[notifications.view];
+  if (input.value !== value) input.value = value;
+}
 
 function renderNotifications() {
   const container = $("notify-content");
@@ -2505,6 +2590,7 @@ function renderNotifications() {
       ? '<div class="loading"><div class="skeleton skeleton-head"></div><div class="skeleton skeleton-card"></div></div>'
       : "";
     if (globalSlot) globalSlot.innerHTML = "";
+    syncNotifySearchControl();
     return;
   }
   // 全局开关固定在页签顶部，不随「按群 / 按成员」切换而重绘位置。
@@ -2513,6 +2599,7 @@ function renderNotifications() {
     ? notifyPeopleHTML(data)
     : notifyGroupsHTML(data);
   container.innerHTML = [notifyViewTabsHTML(data), body].join("");
+  syncNotifySearchControl();
   // 单测只取通知段时会缺设置控件与定时模块的函数，这里按需调用。
   if (typeof enhanceSelect === "function") enhanceSelect(container.querySelector?.('[data-action="notify-preview-group"]'));
   if (typeof renderCheckinMutedNote === "function") renderCheckinMutedNote();
@@ -2763,12 +2850,15 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
   if (action === "notify-edit-person") {
     if (notifications.editing?.saving) return;
     const editing = notifications.editing;
-    if (editing && editing.qq === target.dataset.qq && editing.platform === target.dataset.platform) {
-      notifications.editing = null;
-    } else {
-      notifications.editing = notifyEditingFor(target);
-    }
+    const closing = Boolean(editing)
+      && editing.qq === target.dataset.qq
+      && editing.platform === target.dataset.platform;
+    notifications.editing = closing ? null : notifyEditingFor(target);
     renderNotifications();
+    // 重绘后旧按钮已移除，把焦点交回同一张卡片的新头部，键盘可以继续操作。
+    $("notify-content")?.querySelector(
+      `[data-action="notify-edit-person"][data-qq="${cssAttr(target.dataset.qq)}"][data-platform="${cssAttr(target.dataset.platform)}"]`,
+    )?.focus();
     return;
   }
   if (action === "notify-cancel-person") {
@@ -4075,6 +4165,21 @@ $("group-list").addEventListener("change", (event) => {
 $("group-search").addEventListener("input", (event) => {
   state.search = event.target.value;
   renderGroups();
+});
+
+$("teams-search")?.addEventListener("input", (event) => {
+  state.teamSearch = event.target.value;
+  renderTeams();
+});
+
+$("credentials-search")?.addEventListener("input", (event) => {
+  credentials.search = event.target.value;
+  renderCredentials();
+});
+
+$("notify-search")?.addEventListener("input", (event) => {
+  notifications.search[notifications.view] = event.target.value;
+  renderNotifications();
 });
 
 $("picker-reset").addEventListener("click", () => {
