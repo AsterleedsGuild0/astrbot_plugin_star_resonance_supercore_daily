@@ -1179,6 +1179,8 @@ function renderTeams() {
   const searchBar = $("teams-search-bar");
   if (searchBar) searchBar.hidden = !ov.bindings.length;
   if (!ov.bindings.length) {
+    $("teams-bar").hidden = true;
+    $("teams-hint").hidden = true;
     container.innerHTML = `<div class="empty">
       <h2>还没有绑定任何群</h2>
       <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核凭证 登录”“超核小队 建队”等命令和提醒，Bot 管理员也可在群内发送“超核功能 开启 / 超核功能 关闭”绑定或解除绑定。</p>
@@ -1234,14 +1236,14 @@ function renderTeams() {
   const body = matched.length
     ? sections.join("")
     : `<p class="list-empty">没有匹配“${esc(state.teamSearch.trim())}”的群。</p>`;
-  container.innerHTML = `<div class="teams-bar">
-    <p class="summary">${personalCount ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队${personalCount ? ` · <span class="num">${personalCount}</span> 人按个人领取` : ""}</p>
-    <div class="collapse-actions" role="group" aria-label="群、小队与个人卡片折叠">
-      <button class="btn btn-quiet btn-small" type="button" data-action="expand-all"${allExpanded ? " disabled" : ""}>一键展开全部</button>
-      <button class="btn btn-quiet btn-small" type="button" data-action="collapse-all"${allCollapsed ? " disabled" : ""}>一键折叠全部</button>
-    </div>
-  </div>
-  <p class="collapse-hint">${hint}</p>${body}`;
+  // 顶部统计、折叠按钮与搜索框是固定节点，只更新内容，避免输入时被整段替换掉。
+  $("teams-summary").innerHTML = `${personalCount ? "小队" : ""}今日 <span class="num">${signed}</span>/<span class="num">${total}</span> 人已签 · <span class="num">${teamCount}</span> 支小队${personalCount ? ` · <span class="num">${personalCount}</span> 人按个人领取` : ""}`;
+  $("teams-expand-all").disabled = allExpanded;
+  $("teams-collapse-all").disabled = allCollapsed;
+  $("teams-bar").hidden = false;
+  $("teams-hint").innerHTML = hint;
+  $("teams-hint").hidden = false;
+  container.innerHTML = body;
 }
 
 /* ------------------------------------------------------------------ 绑定 */
@@ -2221,7 +2223,16 @@ function notifyViewTabsHTML(data) {
       ${tab("groups", "按群", groups, "个群", "管理群通知", ICONS.people)}
       ${tab("people", "按成员", people, "人", "管理个人通知", ICONS.person)}
     </div>
-    <p class="notify-view-priority"><strong>群设置优先：</strong>群关闭某项通知后，该群内对应的个人通知也会关闭。个人原设置不变，群重新开启后按原设置生效。</p>
+    <div class="notify-view-priority-row">
+      <p class="notify-view-priority"><strong>群设置优先：</strong>群关闭某项通知后，该群内对应的个人通知也会关闭。个人原设置不变，群重新开启后按原设置生效。</p>
+      <div class="search-bar notify-search-bar" id="notify-search-bar" hidden>
+        <label class="search">
+          <span class="visually-hidden" id="notify-search-label">搜索群名或群号</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+          <input type="search" id="notify-search" placeholder="搜索群名或群号" autocomplete="off" spellcheck="false" />
+        </label>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -2571,6 +2582,7 @@ function syncNotifySearchControl() {
   if (!bar || !input) return;
   const peopleView = notifications.view === "people";
   const placeholder = peopleView ? "搜索用户名或 QQ" : "搜索群名或群号";
+  // 搜索框跟着「群设置优先」那一行渲染，数据没到时不显示空输入框。
   bar.hidden = !notifications.data;
   input.placeholder = placeholder;
   const label = $("notify-search-label");
@@ -2932,6 +2944,12 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
 });
 
 $("notify-content")?.addEventListener("input", (event) => {
+  // 搜索框跟着视图重绘，必须用委托，不能直接绑在输入框上。
+  if (event.target.id === "notify-search") {
+    notifications.search[notifications.view] = event.target.value;
+    renderNotifications();
+    return;
+  }
   if (event.target.matches('.notify-person-form input[name="raw_windows"]') && notifications.editing) {
     notifications.editing.rawWindows = event.target.value;
   }
@@ -4175,11 +4193,6 @@ $("teams-search")?.addEventListener("input", (event) => {
 $("credentials-search")?.addEventListener("input", (event) => {
   credentials.search = event.target.value;
   renderCredentials();
-});
-
-$("notify-search")?.addEventListener("input", (event) => {
-  notifications.search[notifications.view] = event.target.value;
-  renderNotifications();
 });
 
 $("picker-reset").addEventListener("click", () => {

@@ -695,6 +695,20 @@ h1 {
   margin-bottom: 0;
 }
 
+/* 折叠按钮与搜索框同一行靠右，搜索框排在一键展开/折叠之后。 */
+.teams-bar-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.teams-bar-tools .search-bar {
+  margin: 0;
+}
+
 .collapse-actions {
   display: inline-flex;
   flex-wrap: wrap;
@@ -2289,6 +2303,40 @@ h1 {
 
 .notify-view-priority strong {
   color: var(--accent-strong);
+}
+
+/* 「群设置优先」说明与搜索框同一行：说明占满剩余宽度，搜索框贴右对齐。 */
+.notify-view-priority-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.notify-view-priority-row .notify-view-priority {
+  flex: 1 1 260px;
+  margin-top: 0;
+}
+
+.notify-view-priority-row .notify-search-bar {
+  flex: none;
+  margin: 0;
+}
+
+.notify-view-priority-row .notify-search-bar .search {
+  width: min(260px, 100%);
+}
+
+@media (max-width: 720px) {
+  /* 窄屏时说明独占一行，搜索框回到下方铺满。 */
+  .notify-view-priority-row .notify-search-bar {
+    flex: 1 1 100%;
+  }
+
+  .notify-view-priority-row .notify-search-bar .search {
+    width: 100%;
+  }
 }
 
 .notify-view-tab {
