@@ -622,16 +622,33 @@ def test_credential_check_settings_default_and_validation(tmp_path):
     settings = store.settings_snapshot()
     assert settings["credential_check_enabled"] is False
     assert settings["credential_check_interval_minutes"] == 60
+    assert settings["credential_check_jitter_minutes"] == 20
 
     saved = store.update_settings({
         "credential_check_enabled": False,
         "credential_check_interval_minutes": "45",
+        "credential_check_jitter_minutes": "10",
     })
     assert saved["credential_check_enabled"] is False
     assert saved["credential_check_interval_minutes"] == 45
+    assert saved["credential_check_jitter_minutes"] == 10
+
+    # 波动为 0 表示固定间隔，是合法值。
+    assert store.update_settings({"credential_check_jitter_minutes": 0})[
+        "credential_check_jitter_minutes"
+    ] == 0
 
     for bad in (0, 1441, 30.5, True, "not-a-number"):
         with pytest.raises(SettingsError):
             store.update_settings({"credential_check_interval_minutes": bad})
+    for bad in (-1, 1441, 30.5, True, "not-a-number"):
+        with pytest.raises(SettingsError):
+            store.update_settings({"credential_check_jitter_minutes": bad})
+    # 波动不能吃掉整个间隔。
+    with pytest.raises(SettingsError):
+        store.update_settings({
+            "credential_check_interval_minutes": 30,
+            "credential_check_jitter_minutes": 30,
+        })
     with pytest.raises(SettingsError):
         store.update_settings({"credential_check_enabled": "false"})

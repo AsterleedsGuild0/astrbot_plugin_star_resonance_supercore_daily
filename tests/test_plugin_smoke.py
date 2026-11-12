@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1305,13 +1305,38 @@ def test_credential_check_schedule_defaults_and_interval(tmp_path):
     # 默认关闭：未开启时调度器不排期。
     assert plugin._next_credential_check(now) is None
 
-    plugin.store.update_settings({"credential_check_enabled": True})
+    # 波动设为 0 时是严格固定间隔。
+    plugin.store.update_settings({
+        "credential_check_enabled": True,
+        "credential_check_jitter_minutes": 0,
+    })
     assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 11, 0, tzinfo=TZ)
 
     plugin.store.update_settings({"credential_check_interval_minutes": 45})
     assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 10, 45, tzinfo=TZ)
     plugin.store.update_settings({"credential_check_enabled": False})
     assert plugin._next_credential_check(now) is None
+
+
+def test_credential_check_jitter_stays_within_interval_bounds(tmp_path, monkeypatch):
+    module, plugin, _ = load_plugin(tmp_path)
+    now = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
+    plugin.store.update_settings({
+        "credential_check_enabled": True,
+        "credential_check_interval_minutes": 60,
+        "credential_check_jitter_minutes": 20,
+    })
+    # 固定随机值以断言边界：偏移量落在 [interval - jitter, interval + jitter]。
+    for draw, expected_minutes in ((20, 80), (-20, 40), (0, 60)):
+        monkeypatch.setattr(module.random, "randint", lambda a, b, _d=draw: _d)
+        assert plugin._next_credential_check(now) == now + timedelta(
+            minutes=expected_minutes
+        )
+
+    # 波动大于等于间隔会被设置校验拒绝，调度层仍保证结果为正。
+    plugin.store.update_settings({"credential_check_jitter_minutes": 0})
+    monkeypatch.setattr(module.random, "randint", lambda a, b: -60)
+    assert plugin._next_credential_check(now) == now + timedelta(minutes=60)
 
 
 def test_activity_link_check_times_default_and_validation(tmp_path):

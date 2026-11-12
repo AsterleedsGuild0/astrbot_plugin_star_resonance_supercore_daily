@@ -82,7 +82,14 @@ def test_credential_check_card_is_sixth_and_keeps_controls_inline():
     assert interval.get("min") == "1"
     assert interval.get("max") == "1440"
     assert row.find(".//*[@id='credential-check-save']") is not None
+    jitter = row.find(".//*[@id='credential-check-jitter']")
+    assert jitter is not None
+    assert jitter.get("type") == "number"
+    assert jitter.get("min") == "0"
+    assert jitter.get("max") == "1440"
+    assert row.find(".//*[@id='credential-check-jitter-save']") is not None
     assert credential[1][2].find(".//*[@id='credential-check-interval']") is None
+    assert credential[1][2].find(".//*[@id='credential-check-jitter']") is None
     assert credential[1][2].find(".//*[@id='credential-check-note']") is not None
     css = (ROOT / "style.css").read_text(encoding="utf-8")
     row = re.search(r"\.credential-check-row\s*\{([^}]+)\}", css)

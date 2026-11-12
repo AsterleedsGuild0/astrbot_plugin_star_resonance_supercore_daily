@@ -20,6 +20,7 @@ const elements = {}, listeners = {}, posted = [];
 let fail = false;
 const saved = {daily_claim_enabled: true, supercore_rewards_enabled: true, fallback_daily_enabled: true, fallback_supercore_enabled: false,
   credential_check_enabled: false, credential_check_interval_minutes: 60,
+  credential_check_jitter_minutes: 20,
   reminder_times: ["10:00", "17:00", "21:00"], claim_time_source: "derive", claim_before_minutes: 10, claim_times: [],
   supercore_time_source: "derive", supercore_before_minutes: 9, supercore_times: []};
 const el = id => elements[id] ||= {
@@ -67,6 +68,30 @@ const click = async (id, keyboard = false, track = true) => {
   assert.equal(el("credential-check-interval").value, "90");
   assert.equal(el("credential-check-save").disabled, false);
   fail = false;
+  posted.length = 0;
+
+  // 随机波动：默认 20，独立保存，且必须小于巡检间隔。
+  assert.equal(el("credential-check-jitter").value, 20);
+  assert.equal(el("credential-check-jitter-save").disabled, true);
+  el("credential-check-jitter").value = "10";
+  listeners["credential-check-jitter:input"]({target: el("credential-check-jitter")});
+  assert.equal(el("credential-check-jitter-save").disabled, false);
+  await listeners["credential-check-jitter-save:click"]();
+  assert.equal(saved.credential_check_jitter_minutes, 10);
+  assert.equal(el("credential-check-jitter-save").disabled, true);
+  assert(!el("credential-check-jitter").dataset.dirty);
+  // 波动不得大于等于间隔：本地拦下，不发请求。
+  el("credential-check-jitter").value = "45";
+  listeners["credential-check-jitter:input"]({target: el("credential-check-jitter")});
+  const blockedCount = posted.length;
+  await listeners["credential-check-jitter-save:click"]();
+  assert.equal(posted.length, blockedCount, "jitter >= interval must not save");
+  assert(el("schedule-error").textContent.includes("必须小于巡检间隔"));
+  // 0 表示固定间隔，允许保存。
+  el("credential-check-jitter").value = "0";
+  listeners["credential-check-jitter:input"]({target: el("credential-check-jitter")});
+  await listeners["credential-check-jitter-save:click"]();
+  assert.equal(saved.credential_check_jitter_minutes, 0);
   posted.length = 0;
 
   for (const daily of [false, true]) for (const supercore of [false, true]) {
