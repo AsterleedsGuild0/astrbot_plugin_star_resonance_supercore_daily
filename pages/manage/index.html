@@ -280,7 +280,32 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">06</span>活动地址巡检</legend>
+                <legend><span class="schedule-index">06</span>凭证巡检</legend>
+                <div class="schedule-card-content">
+                  <p class="section-note">按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。</p>
+                  <div class="schedule-controls">
+                    <div class="schedule-enable-row credential-check-row">
+                      <div class="switch-list">
+                        <button class="switch" type="button" id="credential-check-enabled" role="switch" aria-checked="true" data-schedule-switch="credential_check_enabled">
+                          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          <span class="switch-label">启用凭证巡检</span>
+                        </button>
+                      </div>
+                      <div class="inline-field">
+                        <label class="field schedule-number"><span>巡检间隔（分钟）</span><input type="number" id="credential-check-interval" min="1" max="1440" step="1" inputmode="numeric" /></label>
+                        <button class="btn btn-primary" type="button" id="credential-check-save">保存</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="schedule-footer">
+                    <small class="field-note">默认每 30 分钟巡检一次；关闭开关会暂停巡检，间隔设置保留。</small>
+                    <p class="notify-warn" id="credential-check-note" hidden></p>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="schedule-card">
+                <legend><span class="schedule-index">07</span>活动地址巡检</legend>
                 <div class="schedule-card-content">
                   <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
                   <div class="schedule-controls">

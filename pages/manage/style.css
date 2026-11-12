@@ -4327,7 +4327,7 @@ h1 {
   box-shadow: var(--shadow);
 }
 
-/* 六张卡片共用说明、控制、结果与提示结构；等高由网格决定，不固定像素高度。 */
+/* 七张卡片共用说明、控制、结果与提示结构；等高由网格决定，不固定像素高度。 */
 .schedule-card-content {
   display: flex;
   flex: 1;
@@ -4357,6 +4357,25 @@ h1 {
 
 .schedule-enable-row > .btn {
   flex: none;
+}
+
+/* 凭证巡检分成两行：第一行开关，第二行是“间隔 + 保存”。 */
+.credential-check-row {
+  align-items: stretch;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.credential-check-row > .switch-list {
+  flex: none;
+  width: 100%;
+}
+
+/* 第二行的输入 + 保存宽度与自动签到卡的“提前尝试分钟数”列一致。 */
+.credential-check-row > .inline-field {
+  flex: none;
+  width: calc(50% - 8px);
+  max-width: none;
 }
 
 .schedule-controls .field-row,
@@ -4769,6 +4788,10 @@ h1 {
   /* 极窄屏放不下并排的两列，退回单列，避免输入框被挤到不可用。 */
   .claim-source {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .credential-check-row > .inline-field {
+    width: 100%;
   }
 }
 

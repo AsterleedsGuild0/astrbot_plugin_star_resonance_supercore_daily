@@ -3161,6 +3161,7 @@ const SCHEDULE_SWITCH_FIELDS = {
   "supercore-rewards-enabled": "supercore_rewards_enabled",
   "fallback-daily-enabled": "fallback_daily_enabled",
   "fallback-supercore-enabled": "fallback_supercore_enabled",
+  "credential-check-enabled": "credential_check_enabled",
 };
 
 const FALLBACK_SWITCH_PARENTS = {
@@ -3196,6 +3197,11 @@ function fillSchedule() {
   renderTimes();
   state.linkChecks = [...(settings.activity_link_check_times || [])].sort();
   renderLinkChecks();
+  const credentialInterval = $("credential-check-interval");
+  if (credentialInterval && !credentialInterval.dataset.dirty) {
+    credentialInterval.value = settings.credential_check_interval_minutes ?? 30;
+  }
+  syncCredentialCheckSaveButton();
   for (const kind of ["claim", "supercore"]) {
     // 未点“保存”的提前分钟数不能被其它设置的实时保存回滚。
     const before = $(`${kind}-before-minutes`);
@@ -3286,6 +3292,34 @@ function syncClaimSaveButton(kind = "claim") {
   if (!button || !input) return;
   const saved = state.overview?.settings?.[`${kind}_before_minutes`] ?? (kind === "claim" ? 10 : 9);
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
+}
+
+/** 凭证巡检间隔只有点右侧“保存”才提交。 */
+function syncCredentialCheckSaveButton() {
+  const button = $("credential-check-save");
+  const input = $("credential-check-interval");
+  if (!button || !input) return;
+  const saved = state.overview?.settings?.credential_check_interval_minutes ?? 30;
+  button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
+}
+
+async function saveCredentialCheckInterval() {
+  const button = $("credential-check-save");
+  const input = $("credential-check-interval");
+  const value = Number(input.value);
+  if (!Number.isInteger(value) || value < 1 || value > 1440) {
+    $("schedule-error").textContent = "凭证巡检间隔必须是 1 到 1440 分钟的整数";
+    return;
+  }
+  button.disabled = true;
+  $("schedule-error").textContent = "";
+  const saved = await patchSchedule("credential_check_interval_minutes", value);
+  // 保存失败时保留未保存标记：输入框继续显示待保存的值，保存按钮保持可用。
+  if (saved) {
+    delete input.dataset.dirty;
+    showToast(`凭证巡检间隔已保存为 ${value} 分钟`);
+  }
+  syncCredentialCheckSaveButton();
 }
 
 /** 没有提醒时刻时保留原选择，但禁止再次选择跟随模式。 */
@@ -3872,6 +3906,13 @@ for (const kind of ["claim", "supercore"]) {
   });
   $(`${kind}-before-save`).addEventListener("click", () => saveClaimBeforeMinutes(kind));
 }
+
+$("credential-check-interval").addEventListener("input", (event) => {
+  event.target.dataset.dirty = "true";
+  $("schedule-error").textContent = "";
+  syncCredentialCheckSaveButton();
+});
+$("credential-check-save").addEventListener("click", saveCredentialCheckInterval);
 
 $("time-add").addEventListener("click", () => {
   const value = $("time-input").value;

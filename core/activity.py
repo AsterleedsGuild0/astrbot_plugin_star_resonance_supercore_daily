@@ -780,6 +780,19 @@ class ActivityService:
                 "network" if error.category == "network" else "activity"
             ) from None
 
+    async def check_credential(self, owner_qq: str) -> bool:
+        """Read the team-info flow once to verify a stored credential.
+
+        This deliberately uses the team-level read path so credentials without a
+        team or role can be checked too. `_query` owns the existing WeChat
+        refresh and invalidation behavior for an explicit 7001 response.
+        """
+        record = self.credentials.usable(owner_qq)
+        if record is None:
+            return False
+        await self._query(record, "team_info")
+        return True
+
     async def _query(
         self,
         record: dict,

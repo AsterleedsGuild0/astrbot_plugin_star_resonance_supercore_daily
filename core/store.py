@@ -43,6 +43,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
+    "credential_check_enabled": True,
+    "credential_check_interval_minutes": 30,
     "activity_start": "",
     "activity_end": "",
     "activity_url": DEFAULT_ACTIVITY_URL,
@@ -532,6 +534,25 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     if len(normalized_checks) > 24:
         raise SettingsError("链接巡检时刻最多设置 24 个")
     merged["activity_link_check_times"] = normalized_checks
+
+    credential_check_enabled = merged.get("credential_check_enabled", True)
+    if type(credential_check_enabled) is not bool:
+        raise SettingsError("凭证巡检开关必须是布尔值")
+    credential_check_interval = merged.get("credential_check_interval_minutes", 30)
+    if type(credential_check_interval) is int:
+        normalized_credential_interval = credential_check_interval
+    elif isinstance(credential_check_interval, str) and re.fullmatch(
+        r"[+-]?\d+", credential_check_interval.strip()
+    ):
+        normalized_credential_interval = int(credential_check_interval.strip())
+    else:
+        raise SettingsError("凭证巡检间隔必须是整数")
+    credential_check_interval = normalized_credential_interval
+    if not 1 <= credential_check_interval <= 1440:
+        raise SettingsError("凭证巡检间隔必须在 1 到 1440 分钟之间")
+    merged["credential_check_enabled"] = credential_check_enabled
+    merged["credential_check_interval_minutes"] = credential_check_interval
+
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
         if not isinstance(value, str) or (value and timeutil.parse_datetime(value) is None):
@@ -587,6 +608,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "supercore_rewards_enabled",
         "fallback_daily_enabled",
         "fallback_supercore_enabled",
+        "credential_check_enabled",
         "notify_link_missing",
     ):
         if type(merged.get(key)) is not bool:

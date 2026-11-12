@@ -6,7 +6,7 @@ import secrets
 import time
 import unicodedata
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -65,7 +65,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.28.2"
+PLUGIN_VERSION = "v0.28.3"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -473,6 +473,11 @@ class SupercoreCheckin(Star):
                     self._run_month_end_reset,
                 ),
                 ScheduledTask(
+                    "credential_check",
+                    self._next_credential_check,
+                    self._run_credential_check,
+                ),
+                ScheduledTask(
                     "activity_link_check",
                     lambda now: timeutil.next_fire(
                         now, self._link_check_times()
@@ -773,6 +778,13 @@ class SupercoreCheckin(Star):
     def _link_check_times(self) -> list[str]:
         value = self.store.settings_snapshot().get("activity_link_check_times")
         return [item for item in value or [] if item]
+
+    def _next_credential_check(self, now: datetime) -> datetime | None:
+        settings = self.store.settings_snapshot()
+        if settings.get("credential_check_enabled") is False:
+            return None
+        interval = int(settings.get("credential_check_interval_minutes") or 30)
+        return now + timedelta(minutes=interval)
 
     def _next_month_end_reset(self, now: datetime) -> datetime | None:
         value = self.store.settings_snapshot().get("month_end_reset_time") or ""
@@ -4907,6 +4919,36 @@ class SupercoreCheckin(Star):
         self.store.clear_activity_url()
         logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
 
+    async def _run_credential_check(self) -> None:
+        """按间隔读取所有当前可用凭证，复用活动接口的失效处理。"""
+        settings = self.store.settings_snapshot()
+        flow_map = settings.get("activity_flow_map") or {}
+        if not (
+            str(settings.get("activity_url") or "").strip()
+            and settings.get("act_id")
+            and flow_map.get("team_info")
+        ):
+            # 活动尚未配置时不发送请求，也不把配置缺失误判为凭证失效。
+            return
+        for row in self._usable_credential_rows():
+            owner = str(row.get("owner_qq") or "").strip()
+            if not owner:
+                continue
+            try:
+                await self.activity.check_credential(owner)
+            except ActivityError as error:
+                logger.info(
+                    "[超核签到] credential_check owner=%s success=false code=%s",
+                    owner,
+                    error.code,
+                )
+            except Exception as error:  # noqa: BLE001 - 单个凭证失败不应中断整批巡检
+                logger.warning(
+                    "[超核签到] credential_check owner=%s success=false error=%s",
+                    owner,
+                    type(error).__name__,
+                )
+
     async def _run_activity_link_check(self) -> None:
         """链接为空时私聊 Bot 管理员，避免月末清空后无人察觉。
 
@@ -6019,6 +6061,7 @@ class SupercoreCheckin(Star):
             "fallback_claim": {"fallback_claim_time", "fallback_daily_enabled", "fallback_supercore_enabled", "daily_claim_enabled", "supercore_rewards_enabled"},
             "monthly_summary": {"monthly_summary_time"},
             "month_end_reset": {"month_end_reset_time"},
+            "credential_check": {"credential_check_enabled", "credential_check_interval_minutes"},
             "activity_link_check": {"activity_link_check_times"},
         }
         self._scheduler.reschedule({name for name, keys in schedules.items() if keys & payload.keys()})
