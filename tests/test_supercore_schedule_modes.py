@@ -361,6 +361,8 @@ def test_command_and_panel_can_restore_global_without_touching_other_settings(tm
     ({"supercore_before_minutes": 8}, {"supercore_rewards"}),
     ({"supercore_time_source": "custom", "supercore_times": ["22:00"]}, {"supercore_rewards"}),
     ({"reminder_times": ["11:00"]}, {"supercore_rewards", "reminder", "daily_claim", "paid_checkin"}),
+    ({"credential_check_enabled": False}, {"credential_check"}),
+    ({"credential_check_interval_minutes": 45}, {"credential_check"}),
 ])
 def test_supercore_mode_changes_wake_only_affected_jobs(tmp_path, monkeypatch, patch, expected):
     module, plugin, _ = prepare(tmp_path, monkeypatch)

@@ -19,6 +19,7 @@ const handler = full.slice(full.indexOf('$("schedule-form").addEventListener("ch
 const elements = {}, listeners = {}, posted = [];
 let fail = false;
 const saved = {daily_claim_enabled: true, supercore_rewards_enabled: true, fallback_daily_enabled: true, fallback_supercore_enabled: false,
+  credential_check_enabled: true, credential_check_interval_minutes: 30,
   reminder_times: ["10:00", "17:00", "21:00"], claim_time_source: "derive", claim_before_minutes: 10, claim_times: [],
   supercore_time_source: "derive", supercore_before_minutes: 9, supercore_times: []};
 const el = id => elements[id] ||= {
@@ -50,6 +51,24 @@ const click = async (id, keyboard = false, track = true) => {
   await listeners["schedule-form:click"]({detail: keyboard ? 0 : 1, target: {closest: selector => selector === "[data-schedule-switch]" ? button : selector === ".switch-track" && track ? {} : null}});
 };
 (async () => {
+  assert.equal(el("credential-check-interval").value, 30);
+  assert.equal(el("credential-check-save").disabled, true);
+  el("credential-check-interval").value = "45";
+  listeners["credential-check-interval:input"]({target: el("credential-check-interval")});
+  assert.equal(el("credential-check-save").disabled, false);
+  await listeners["credential-check-save:click"]();
+  assert.equal(saved.credential_check_interval_minutes, 45);
+  assert.equal(el("credential-check-save").disabled, true);
+  assert(!el("credential-check-interval").dataset.dirty);
+  el("credential-check-interval").value = "60";
+  listeners["credential-check-interval:input"]({target: el("credential-check-interval")});
+  fail = true;
+  await listeners["credential-check-save:click"]();
+  assert.equal(el("credential-check-interval").value, "60");
+  assert.equal(el("credential-check-save").disabled, false);
+  fail = false;
+  posted.length = 0;
+
   for (const daily of [false, true]) for (const supercore of [false, true]) {
     for (const dailyFallback of [true, false]) for (const supercoreFallback of [true, false]) {
       Object.assign(saved, {daily_claim_enabled: daily, supercore_rewards_enabled: supercore,

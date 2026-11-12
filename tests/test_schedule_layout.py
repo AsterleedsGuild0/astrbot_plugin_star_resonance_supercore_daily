@@ -47,7 +47,7 @@ def schedule_cards():
 
 def test_all_schedule_cards_share_description_controls_and_footer_structure():
     cards = schedule_cards()
-    assert len(cards) == 6
+    assert len(cards) == 7
     for card in cards:
         assert [node.tag for node in card] == ["legend", "div"]
         body = card[1]
@@ -64,11 +64,40 @@ def test_all_schedule_cards_share_description_controls_and_footer_structure():
             assert "hidden" in notes[0].attrib
 
 
+def test_credential_check_card_is_sixth_and_keeps_controls_inline():
+    source = (ROOT / "index.html").read_text(encoding="utf-8")
+    cards = schedule_cards()
+    assert re.findall(r'<span class="schedule-index">(\d{2})</span>', source) == [
+        "01", "02", "03", "04", "05", "06", "07"
+    ]
+    credential = cards[5]
+    assert '<legend><span class="schedule-index">06</span>凭证巡检</legend>' in source
+    controls = credential[1][1]
+    row = controls[0]
+    assert has_class(row, "schedule-enable-row")
+    assert row.find(".//*[@id='credential-check-enabled']") is not None
+    interval = row.find(".//*[@id='credential-check-interval']")
+    assert interval is not None
+    assert interval.get("type") == "number"
+    assert interval.get("min") == "1"
+    assert interval.get("max") == "1440"
+    assert row.find(".//*[@id='credential-check-save']") is not None
+    assert credential[1][2].find(".//*[@id='credential-check-interval']") is None
+    assert credential[1][2].find(".//*[@id='credential-check-note']") is not None
+    css = (ROOT / "style.css").read_text(encoding="utf-8")
+    row = re.search(r"\.credential-check-row\s*\{([^}]+)\}", css)
+    assert row is not None
+    assert "flex-direction: column;" in row.group(1)
+    interval_row = re.search(r"\.credential-check-row > \.inline-field\s*\{([^}]+)\}", css)
+    assert interval_row is not None
+    assert "width: calc(50% - 8px);" in interval_row.group(1)
+
+
 @pytest.mark.parametrize("card_index,input_id,list_id", [
     (0, "time-input", "time-list"),
     (1, "claim-time-input", "claim-time-list"),
     (2, "supercore-time-input", "supercore-time-list"),
-    (5, "link-check-input", "link-check-list"),
+    (6, "link-check-input", "link-check-list"),
 ])
 def test_saved_times_follow_the_picker_in_the_footer(card_index, input_id, list_id):
     body = schedule_cards()[card_index][1]

@@ -615,3 +615,23 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
     # 只保留传入的键：代码里没有内置编号，不再自动补齐其它流程。
     assert set(saved["activity_flow_map"]) == {"paid_checkin"}
     assert saved["web_theme"] == "dark"
+
+
+def test_credential_check_settings_default_and_validation(tmp_path):
+    store, _ = make_store(tmp_path)
+    settings = store.settings_snapshot()
+    assert settings["credential_check_enabled"] is True
+    assert settings["credential_check_interval_minutes"] == 30
+
+    saved = store.update_settings({
+        "credential_check_enabled": False,
+        "credential_check_interval_minutes": "45",
+    })
+    assert saved["credential_check_enabled"] is False
+    assert saved["credential_check_interval_minutes"] == 45
+
+    for bad in (0, 1441, 30.5, True, "not-a-number"):
+        with pytest.raises(SettingsError):
+            store.update_settings({"credential_check_interval_minutes": bad})
+    with pytest.raises(SettingsError):
+        store.update_settings({"credential_check_enabled": "false"})

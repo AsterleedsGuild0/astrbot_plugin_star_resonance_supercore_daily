@@ -1297,6 +1297,17 @@ def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path
             )
 
 
+def test_credential_check_schedule_defaults_and_interval(tmp_path):
+    module, plugin, _ = load_plugin(tmp_path)
+    now = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
+    assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 10, 30, tzinfo=TZ)
+
+    plugin.store.update_settings({"credential_check_interval_minutes": 45})
+    assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 10, 45, tzinfo=TZ)
+    plugin.store.update_settings({"credential_check_enabled": False})
+    assert plugin._next_credential_check(now) is None
+
+
 def test_activity_link_check_times_default_and_validation(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     assert plugin.store.settings_snapshot()["activity_link_check_times"] == ["12:00", "18:00"]

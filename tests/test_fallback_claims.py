@@ -275,9 +275,9 @@ def test_fallback_has_its_own_schedule_card_and_scope_description():
     root = Path(__file__).resolve().parents[1]
     html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
     cards = [part.split("</fieldset>", 1)[0] for part in html.split('<fieldset class="schedule-card">')[1:]]
-    assert len(cards) == 6
+    assert len(cards) == 7
     for number, (card, title) in enumerate(zip(cards, (
-        "签到提醒", "普通自动签到", "超核专属奖励", "兜底领取", "月末总结", "活动地址巡检",
+        "签到提醒", "普通自动签到", "超核专属奖励", "兜底领取", "月末总结", "凭证巡检", "活动地址巡检",
     )), 1):
         legend = card.split("</legend>", 1)[0]
         assert f'<span class="schedule-index">{number:02d}</span>{title}' in legend

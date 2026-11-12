@@ -64,6 +64,37 @@ def test_interface_invalidation_notifies_before_return_even_at_night(tmp_path, m
     asyncio.run(scenario())
 
 
+def test_scheduled_credential_check_reads_all_usable_credentials(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch)
+    save(plugin, OWNER)
+    save(plugin, GAME_OTHER)
+
+    async def scenario():
+        await plugin._run_credential_check()
+
+    asyncio.run(scenario())
+    assert http.calls == [(522109, OWNER), (522109, GAME_OTHER)]
+    assert plugin.credentials.usable(OWNER)
+    assert plugin.credentials.usable(GAME_OTHER)
+
+
+def test_scheduled_credential_check_reuses_invalidation_for_7001(tmp_path, monkeypatch):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch)
+    save(plugin, OWNER)
+    plugin.activity.on_credential_invalid = plugin._notify_invalid_credential
+    http.fail = 7001
+
+    async def scenario():
+        await plugin._run_credential_check()
+
+    asyncio.run(scenario())
+    assert plugin.credentials.get(OWNER)["invalid"] is True
+    notices = sent_to(context, GROUP_A)
+    assert len(notices) == 1
+    assert mentions(module, notices[0]) == [OWNER]
+    assert "活动凭证已失效" in texts(module, notices[0])
+
+
 @pytest.mark.parametrize("gate", ["group", "user", "queue", "subscription", "absent", "bot_absent", "delivery"])
 def test_blocked_team_notice_keeps_pending_and_can_be_retried(tmp_path, monkeypatch, gate):
     module, plugin, context, http, _ = setup(tmp_path, monkeypatch)
