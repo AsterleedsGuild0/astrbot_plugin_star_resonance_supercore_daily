@@ -328,7 +328,9 @@ def load_plugin(tmp_path: Path):
     apply_test_activity(plugin.store)
     binding_module.store = plugin.store
     plugin.activity = module.ActivityService(
-        plugin.store, plugin.credentials, clock=lambda: FIXED
+        plugin.store, plugin.credentials,
+        on_credential_invalid=plugin._notify_invalid_credential,
+        clock=lambda: FIXED,
     )
     module.avatars._download = lambda *_: _async(None)
     plugin.html_render = lambda *a, **k: _async("http://example.com/card.png")
@@ -1300,7 +1302,11 @@ def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path
 def test_credential_check_schedule_defaults_and_interval(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     now = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
-    assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 10, 30, tzinfo=TZ)
+    # 默认关闭：未开启时调度器不排期。
+    assert plugin._next_credential_check(now) is None
+
+    plugin.store.update_settings({"credential_check_enabled": True})
+    assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 11, 0, tzinfo=TZ)
 
     plugin.store.update_settings({"credential_check_interval_minutes": 45})
     assert plugin._next_credential_check(now) == datetime(2026, 11, 2, 10, 45, tzinfo=TZ)

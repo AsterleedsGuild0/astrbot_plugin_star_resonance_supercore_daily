@@ -176,7 +176,9 @@ def setup(tmp_path, monkeypatch, day=8):
     plugin.store._clock = lambda: now
     http = ActivityHTTP()
     plugin.activity = module.ActivityService(
-        plugin.store, plugin.credentials, client=http, clock=lambda: now
+        plugin.store, plugin.credentials,
+        on_credential_invalid=plugin._notify_invalid_credential,
+        client=http, clock=lambda: now,
     )
     bot = context.get_platform_inst("aiocqhttp").bot
     bot.members = [
@@ -774,21 +776,36 @@ def test_invalid_credential_notice_only_mentions_invalid_owners_and_deduplicates
 
         http.post = fail_only_game_other
         await plugin._run_reminders()
-        notice = context.sent[-1][1]
-        assert mentions(module, notice) == [CROSS]
-        assert CAPTAIN not in mentions(module, notice)
-        assert OWNER not in mentions(module, notice)
+        # 失效在接口返回时立即投递，因此它是本轮的第一条消息；提醒消息在其后。
+        notices = [
+            msg for _, msg in context.sent if "活动凭证已失效" in texts(module, msg)
+        ]
+        assert len(notices) == 1
+        assert mentions(module, notices[0]) == [CROSS]
+        assert CAPTAIN not in mentions(module, notices[0])
+        assert OWNER not in mentions(module, notices[0])
         assert plugin.credentials.get(GAME_OTHER)["invalid"] is True
 
-        # 2) 多份凭证同时失效时，分别 @ 各自所有者并去重
+        # 2) 多份凭证先后失效时，各自 @ 对应所有者且不重复
         http.post = original_post
         save(plugin, CAPTAIN)
         http.fail = 7001
+        context.sent.clear()
         await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
         await plugin._run_reminders()
-        notice2 = context.sent[-1][1]
-        assert mentions(module, notice2) == [OWNER, CAPTAIN]
-        assert "登录" in texts(module, notice2)
+        invalid_mentions = [
+            qq
+            for _, msg in context.sent
+            if "活动凭证已失效" in texts(module, msg)
+            for qq in mentions(module, msg)
+        ]
+        assert sorted(invalid_mentions) == sorted([OWNER, CAPTAIN])
+        assert len(invalid_mentions) == len(set(invalid_mentions))
+        assert any(
+            "登录" in texts(module, msg)
+            for _, msg in context.sent
+            if "活动凭证已失效" in texts(module, msg)
+        )
         assert plugin.credentials.get(OWNER)["invalid"] is True
         assert plugin.credentials.get(CAPTAIN)["invalid"] is True
         assert not plugin.store.get_team(team["team_id"]).get("pending_invalid_owners")
@@ -2395,12 +2412,12 @@ def test_issue22_recovered_credential_clears_and_skips_invalid_notice(
         team_id = team["team_id"]
         save(plugin, CAPTAIN)
 
-        # 1) 凭证失效 -> mark_credential_invalid 记录到 pending_invalid_owners；
-        #    随后重新扫码或管理页录入通过核对保存新凭证 -> 立即从所有小队的待通知失效列表中移除，下一条提醒不再误报失效
+        # 1) 凭证失效 -> 接口返回时立即通知并从待通知列表移除；
+        #    随后重新扫码或管理页录入通过核对保存新凭证 -> 保持已清除状态，下一条提醒不再误报失效
         http.fail = 7001
         await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
         assert plugin.credentials.usable(OWNER) is None
-        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == [OWNER]
+        assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
 
         http.fail = None
         save(plugin, OWNER)
@@ -2413,7 +2430,8 @@ def test_issue22_recovered_credential_clears_and_skips_invalid_notice(
         assert "活动凭证已失效" not in texts(module, context.sent[-1][1])
 
         # 2) 发提醒前复核：若列表中残留的 owner 当前已有可用凭证，跳过其失效提示并从列表中移除；
-        #    确实失效的 CAPTAIN 仍正常发出失效提示并从列表中移除
+        #    确实失效的 CAPTAIN 仍正常发出失效提示并从列表中移除。
+        #    失效通知是即时投递的，这里只补写待通知记录以覆盖提醒出口的复核逻辑。
         plugin.credentials.mark_invalid(CAPTAIN)
         plugin.store.mark_credential_invalid(team_id, OWNER)
         plugin.store.mark_credential_invalid(team_id, CAPTAIN)
@@ -2422,17 +2440,20 @@ def test_issue22_recovered_credential_clears_and_skips_invalid_notice(
         )
         context.sent.clear()
         await plugin._run_reminders()
-        msg = context.sent[-1][1]
-        assert "活动凭证已失效" in texts(module, msg)
-        assert CAPTAIN in mentions(module, msg)
+        notices = [
+            msg for _, msg in context.sent if "活动凭证已失效" in texts(module, msg)
+        ]
+        assert len(notices) == 1
+        assert CAPTAIN in mentions(module, notices[0])
         assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
 
         # 仅残留有可用凭证的 OWNER 时，不发失效提示，同时清除列表
         plugin.store.mark_credential_invalid(team_id, OWNER)
         context.sent.clear()
         await plugin._run_reminders()
-        msg2 = context.sent[-1][1]
-        assert "活动凭证已失效" not in texts(module, msg2)
+        assert all(
+            "活动凭证已失效" not in texts(module, msg) for _, msg in context.sent
+        )
         assert plugin.store.get_team(team_id)["pending_invalid_owners"] == []
 
     asyncio.run(scenario())

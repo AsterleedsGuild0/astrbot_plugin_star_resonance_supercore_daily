@@ -620,8 +620,8 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
 def test_credential_check_settings_default_and_validation(tmp_path):
     store, _ = make_store(tmp_path)
     settings = store.settings_snapshot()
-    assert settings["credential_check_enabled"] is True
-    assert settings["credential_check_interval_minutes"] == 30
+    assert settings["credential_check_enabled"] is False
+    assert settings["credential_check_interval_minutes"] == 60
 
     saved = store.update_settings({
         "credential_check_enabled": False,

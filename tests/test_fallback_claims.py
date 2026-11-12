@@ -179,13 +179,14 @@ def test_fallback_paid_and_team_rewards_share_prechecks_and_readback(tmp_path, m
     assert "小队积分档位奖励：今日" not in note_already
 
 
-def test_fallback_invalid_credential_is_silent_until_regular_slot(tmp_path, monkeypatch):
+def test_fallback_invalid_credential_notifies_once_and_stays_quiet_afterwards(tmp_path, monkeypatch):
     module, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.client.responses.extend([{"ret": 7001, "data": {}}])
     asyncio.run(plugin._run_fallback_claims())
     assert plugin.credentials.get(PERSONAL_OWNER)["invalid"] is True
-    assert context.sent == []
-    assert not plugin.store.notice_sent_ever(PERSONAL_OWNER, "invalid_credential")
+    # 失效在接口返回时立即通知（含夜间），不等到下一个领取时刻。
+    assert len(context.sent) == 1
+    assert plugin.store.notice_sent_ever(PERSONAL_OWNER, "invalid_credential")
     freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 9, 9, 50, tzinfo=module.timeutil.TZ))
     asyncio.run(plugin._run_claims())
     assert len(context.sent) == 1

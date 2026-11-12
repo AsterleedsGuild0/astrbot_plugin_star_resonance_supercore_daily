@@ -971,7 +971,7 @@ def test_personal_credential_invalidated_in_probe_notifies_once_and_resets_on_re
     )
 
     # 1) 凌晨 01:07 启动补探测时，按个人领取的凭证在 _claim_role 遇到 7001 失效：
-    #    记录 INFO 日志「凭证已失效」（不含响应原文），夜里不立即 @。
+    #    记录 INFO 日志「凭证已失效」（不含响应原文），并在接口返回时立即 @ 一次。
     freeze_clock(
         module,
         plugin,
@@ -1008,9 +1008,13 @@ def test_personal_credential_invalidated_in_probe_notifies_once_and_resets_on_re
         f"owner={UNKNOWN_OWNER}" in line and "凭证已失效" in line
         for line in info_logs
     )
-    assert context.sent == []
+    assert len(context.sent) == 1
+    assert any(
+        getattr(seg, "qq", None) == UNKNOWN_OWNER for seg in context.sent[0][1].chain
+    )
     monkeypatch.setattr(activity_mod, "resolve_claim_role", orig_resolve)
-    # 2) 当天第一个领取时刻（09:50）：补发一次凭证失效 @ 提醒
+    # 2) 当天第一个领取时刻（09:50）：同一次失效已经通知过，不再重复 @
+    context.sent.clear()
     freeze_clock(
         module,
         plugin,
@@ -1018,11 +1022,7 @@ def test_personal_credential_invalidated_in_probe_notifies_once_and_resets_on_re
         datetime(2026, 11, 8, 9, 50, tzinfo=module.timeutil.TZ),
     )
     asyncio.run(plugin._run_claims())
-    assert len(context.sent) == 1
-    umo, msg = context.sent[0]
-    assert umo == f"aiocqhttp:GroupMessage:{GROUP}"
-    assert any(getattr(seg, "qq", None) == UNKNOWN_OWNER for seg in msg.chain)
-    assert any("活动凭证已失效" in getattr(seg, "text", "") for seg in msg.chain)
+    assert context.sent == []
 
     # 3) 当天后续领取时刻（18:50）与第二天（11-09 09:50）：同一次失效不再重复 @
     context.sent.clear()
