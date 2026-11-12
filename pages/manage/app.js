@@ -2217,21 +2217,22 @@ function notifyViewTabsHTML(data) {
       ${selected ? '<span class="notify-view-current" aria-hidden="true">当前</span>' : ""}
     </button>`;
   };
+  // 「群设置优先」一行放在 680px 的 switcher 外面，搜索框才能贴到面板最右侧。
   return `<div class="notify-view-switcher">
     <div class="notify-view-heading"><strong>通知设置方式</strong><span>点击切换维度</span></div>
     <div class="notify-view-tabs" role="tablist" aria-label="通知视图">
       ${tab("groups", "按群", groups, "个群", "管理群通知", ICONS.people)}
       ${tab("people", "按成员", people, "人", "管理个人通知", ICONS.person)}
     </div>
-    <div class="notify-view-priority-row">
-      <p class="notify-view-priority"><strong>群设置优先：</strong>群关闭某项通知后，该群内对应的个人通知也会关闭。个人原设置不变，群重新开启后按原设置生效。</p>
-      <div class="search-bar notify-search-bar" id="notify-search-bar" hidden>
-        <label class="search">
-          <span class="visually-hidden" id="notify-search-label">搜索群名或群号</span>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
-          <input type="search" id="notify-search" placeholder="搜索群名或群号" autocomplete="off" spellcheck="false" />
-        </label>
-      </div>
+  </div>
+  <div class="notify-view-priority-row">
+    <p class="notify-view-priority"><strong>群设置优先：</strong>群关闭某项通知后，该群内对应的个人通知也会关闭。个人原设置不变，群重新开启后按原设置生效。</p>
+    <div class="search-bar notify-search-bar" id="notify-search-bar" hidden>
+      <label class="search">
+        <span class="visually-hidden" id="notify-search-label">搜索群名或群号</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+        <input type="search" id="notify-search" placeholder="搜索群名或群号" autocomplete="off" spellcheck="false" />
+      </label>
     </div>
   </div>`;
 }
