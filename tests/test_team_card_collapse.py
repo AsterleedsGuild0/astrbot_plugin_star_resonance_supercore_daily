@@ -98,13 +98,13 @@ const click = async (action, data = {}) => {
   assert.equal(inState("groups", context.group2), false);
   assert.equal(inState("teams", "t2"), false);
   assert.equal(inState("personal", context.p3), false);
-  assert(/data-action="expand-all" disabled/.test(html()));
+  assert(elements["teams-expand-all"].disabled);
   await click("collapse-all");
   assert.equal(inState("groups", context.group1), true);
   assert.equal(inState("teams", "t1"), true);
   assert.equal(inState("personal", context.p1), true);
   assert.equal(inState("personal", context.p3), true);
-  assert(/data-action="collapse-all" disabled/.test(html()));
+  assert(elements["teams-collapse-all"].disabled);
   vm.runInContext(`state.overview.bindings[0].personal_members.push({owner_qq: 'new', label: '新成员'}); renderTeams();`, context);
   const newKey = vm.runInContext(`personalKey(groupKey('bot', 'g1'), 'new')`, context);
   assert.equal(inState("personal", newKey), true, "new personal cards default to collapsed");

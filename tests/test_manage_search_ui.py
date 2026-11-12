@@ -88,28 +88,38 @@ def repr_js(body):
 def test_search_bars_reuse_the_binding_page_control():
     """三处搜索框都用绑定页那套 `.search` 控件，并各自带说明文字。"""
     index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    # 小队与凭证页的搜索框写在静态 HTML 里。
     for input_id, label in [
         ("teams-search", "搜索群名或群号"),
         ("credentials-search", "搜索用户名或 QQ/微信号"),
-        ("notify-search", "搜索群名或群号"),
     ]:
         assert f'id="{input_id}"' in index
         # 每个输入框都在 .search 里，且带可读的标签，不只靠 placeholder。
         block = index.split(f'id="{input_id}"')[0].rsplit('<label class="search">', 1)[1]
         assert label in block
         assert '<svg viewBox="0 0 24 24" aria-hidden="true">' in block
+    # 通知页的搜索框跟着「群设置优先」那一行一起渲染，同样复用 .search 控件。
+    assert '<div class="search-bar notify-search-bar" id="notify-search-bar" hidden>' in app
+    notify_block = app.split('<div class="search-bar notify-search-bar"', 1)[1].split('id="notify-search"', 1)[0]
+    assert 'class="search"' in notify_block
+    assert "搜索群名或群号" in notify_block
+    assert '<svg viewBox="0 0 24 24" aria-hidden="true">' in notify_block
     # 搜索条初始隐藏，等有数据再显示，避免空页面出现无用输入框。
-    for bar_id in ("teams-search-bar", "credentials-search-bar", "notify-search-bar"):
+    for bar_id in ("teams-search-bar", "credentials-search-bar"):
         # 取整个 <div ...> 开标签，id 与 hidden 的先后顺序不影响判断。
         before, after = index.split(f'id="{bar_id}"', 1)
         tag = before.rsplit("<div", 1)[1] + after.split(">", 1)[0]
         assert "hidden" in tag
+    # 通知页的搜索框跟着「群设置优先」那一行渲染，初始隐藏由 JS 控制。
+    assert 'id="notify-search-bar"' not in index
 
     css = CSS.read_text(encoding="utf-8")
-    bar = css.split(".search-bar {", 1)[1].split("}", 1)[0]
+    # 页面级搜索条仍然靠右；小队页把它塞进工具栏，通知页塞进「群设置优先」那一行。
+    bar = css.split("\n.search-bar {", 1)[1].split("}", 1)[0]
     assert "justify-content: flex-end" in bar
     # 复用同一套 .search 尺寸，窄屏铺满。
-    assert "width: min(320px, 100%)" in css.split(".search-bar .search {", 1)[1].split("}", 1)[0]
+    assert "width: min(320px, 100%)" in css.split("\n.search-bar .search {", 1)[1].split("}", 1)[0]
     assert "@media (max-width: 720px)" in css
 
 
@@ -144,7 +154,7 @@ assert($("teams-content").innerHTML.includes("示例一群"));
 // 搜索时提示命中数量，但仍然显示总群数。
 state.teamSearch = "二群";
 renderTeams();
-assert($("teams-content").innerHTML.includes('匹配 <span class="num">1</span>/<span class="num">2</span> 个群'));
+assert($("teams-hint").innerHTML.includes('匹配 <span class="num">1</span>/<span class="num">2</span> 个群'));
 state.teamSearch = "没有这个群";
 renderTeams();
 assert.equal(cards(), 0);

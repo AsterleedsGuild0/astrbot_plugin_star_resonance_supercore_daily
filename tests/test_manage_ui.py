@@ -780,8 +780,10 @@ const context = vm.createContext({
   document: {
     documentElement: {dataset: {scheme: "light"}},
     addEventListener() {},
-    getElementById: (id) => elements[id]
-      || {hidden: false, textContent: "", innerHTML: "", setAttribute() {}},
+    // 固定节点要复用同一个对象，否则 disabled / hidden 的写入读不回来。
+    getElementById: (id) => elements[id] ||= {
+      hidden: false, textContent: "", innerHTML: "", disabled: false, setAttribute() {},
+    },
   },
   Intl, Date, Set, Map, URL, console,
 });
@@ -809,12 +811,24 @@ state.overview = {
 };
 renderTeams();
 this.defaultHTML = $("teams-content").innerHTML;
+this.defaultBar = {
+  expand: $("teams-expand-all").disabled,
+  collapse: $("teams-collapse-all").disabled,
+};
 setAllCollapsed(true);
 renderTeams();
 this.shutHTML = $("teams-content").innerHTML;
+this.shutBar = {
+  expand: $("teams-expand-all").disabled,
+  collapse: $("teams-collapse-all").disabled,
+};
 setAllCollapsed(false);
 renderTeams();
 this.openHTML = $("teams-content").innerHTML;
+this.openBar = {
+  expand: $("teams-expand-all").disabled,
+  collapse: $("teams-collapse-all").disabled,
+};
 `, context);
 const groupCollapsed = (html) => (html.match(/<section class="group[^"]*is-collapsed/g) || []).length;
 const teamCollapsed = (html) => (html.match(/<article class="team[^"]*is-collapsed/g) || []).length;
@@ -841,10 +855,11 @@ assert.equal(teamCollapsed(context.shutHTML), 3);
 assert.equal(groupCollapsed(context.openHTML), 0);
 assert.equal(teamCollapsed(context.openHTML), 0);
 // 已经全部展开或全部折叠时，对应按钮禁用。
-assert(!/data-action="expand-all" disabled/.test(context.defaultHTML));
-assert(!/data-action="collapse-all" disabled/.test(context.defaultHTML));
-assert(/data-action="expand-all" disabled/.test(context.openHTML));
-assert(/data-action="collapse-all" disabled/.test(context.shutHTML));
+// 工具栏已移到 #teams-content 之外，按钮状态改从固定节点读取。
+assert.equal(context.defaultBar.expand, false);
+assert.equal(context.defaultBar.collapse, false);
+assert.equal(context.openBar.expand, true);
+assert.equal(context.shutBar.collapse, true);
 // 新出现的群默认收起；已解绑群同样可折叠。
 vm.runInContext(`
 state.overview.teams.push({...team("t9", "九队", "g9"), bound: false});
