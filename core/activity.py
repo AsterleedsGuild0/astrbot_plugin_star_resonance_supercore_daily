@@ -25,7 +25,7 @@ from .claims import (
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, _wx_uid,
     activity_scope, refresh_wechat_token, request_activity, resolve_claim_role,
-    role_from_member,
+    role_from_member, verified_fallback_role,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -41,6 +41,7 @@ _MESSAGES = {
     "missing_team": "小队不存在。",
     "storage": "活动数据或凭证保存失败，请联系管理员。",
     "missing_role": "未找到本人游戏角色，请先登录游戏并刷新小队。",
+    "recent_role_unavailable": "角色服务未返回绑定或最近登录的游戏角色，本次未发出领取请求。",
     "missing_member": "活动队员不存在。",
     "invalid_task": "签到任务无效。",
     "not_configured": "尚未设置本期活动链接，请先让管理员设置超核活动链接。",
@@ -89,6 +90,7 @@ _REWARD_STATUS_ORDER = (
     "not_supercore",
     "ineligible",
     "no_role",
+    "recent_role_unavailable",
     "already",
     "failed",
 )
@@ -753,18 +755,34 @@ class ActivityService:
         return True
 
     async def _claim_role(
-        self, record: dict, role: dict | None = None, team_id: str | None = None
+        self,
+        record: dict,
+        role: dict | None = None,
+        team_id: str | None = None,
+        *,
+        has_team_self: bool = False,
     ) -> dict:
+        fallback_role = (
+            verified_fallback_role(record, role) if has_team_self else None
+        )
         try:
             return await resolve_claim_role(
-                record["headers"], role, client=self.client, scope=self.scope()
+                record["headers"],
+                role,
+                client=self.client,
+                scope=self.scope(),
+                fallback_role=fallback_role,
             )
         except CredentialError as error:
             if error.reason == "invalid_credential":
                 try:
                     if await self._try_refresh_credential(record):
                         return await resolve_claim_role(
-                            record["headers"], role, client=self.client, scope=self.scope()
+                            record["headers"],
+                            role,
+                            client=self.client,
+                            scope=self.scope(),
+                            fallback_role=fallback_role,
                         )
                 except CredentialError as retry_error:
                     error = retry_error
@@ -774,6 +792,8 @@ class ActivityService:
                 except (CredentialError, OSError, TeamError):
                     raise ActivityError("storage") from None
                 raise ActivityError("invalid_credential") from None
+            if error.reason == "recent_role_unavailable":
+                raise ActivityError("recent_role_unavailable") from None
             if error.category == "identity":
                 raise ActivityError("missing_role") from None
             raise ActivityError(
@@ -896,10 +916,13 @@ class ActivityService:
                             if identity is None:
                                 raise ActivityError("missing_role")
                             identity["role"] = await self._claim_role(
-                                record, identity["role"], team_id
+                                record, identity["role"], team_id, has_team_self=True
                             )
                             self.credentials.update_identity(
-                                owner, expected_headers=record["headers"], **identity
+                                owner,
+                                expected_headers=record["headers"],
+                                role_app_id_verified=True,
+                                **identity,
                             )
                             record = self.credentials.usable(owner)
                             role_checked = True
@@ -936,11 +959,19 @@ class ActivityService:
 
 
     def _apply_identity_update(
-        self, owner: str, record: dict, identity: dict
+        self,
+        owner: str,
+        record: dict,
+        identity: dict,
+        *,
+        role_app_id_verified: bool | None = None,
     ) -> str:
         new_owner = identity.get("new_owner_qq")
         updated = self.credentials.update_identity(
-            owner, expected_headers=record["headers"], **identity
+            owner,
+            expected_headers=record["headers"],
+            role_app_id_verified=role_app_id_verified,
+            **identity,
         )
         if not updated:
             return owner
@@ -971,14 +1002,19 @@ class ActivityService:
                 identity = snapshot["identity"]
                 if identity is None:
                     raise ActivityError("missing_role")
+                role_verified: bool | None = None
                 try:
                     identity["role"] = await self._claim_role(
-                        record, identity["role"], None
+                        record, identity["role"], None, has_team_self=True
                     )
+                    role_verified = True
                 except ActivityError:
                     pass
                 target_owner = self._apply_identity_update(
-                    actual_owner, record, identity
+                    actual_owner,
+                    record,
+                    identity,
+                    role_app_id_verified=role_verified,
                 )
                 fresh = self.credentials.usable(target_owner)
                 if fresh is not None:
@@ -1018,18 +1054,25 @@ class ActivityService:
                 if record is None:
                     return "unknown"
                 role = record.get("role") or {}
+                has_team_self = False
                 if not role and record.get("team_id") is not None:
                     business = await self._query(record, "team_info", None)
                     identity = _team_snapshot(business, record)["identity"]
                     if identity is None:
                         raise ActivityError("missing_role")
                     role = identity["role"]
+                    has_team_self = True
                     actual_owner = self._apply_identity_update(
                         actual_owner, record, identity
                     )
                     record = self.credentials.usable(actual_owner) or record
-                corrected_role = await self._claim_role(record, role, None)
-                if corrected_role != role:
+                corrected_role = await self._claim_role(
+                    record, role, None, has_team_self=has_team_self
+                )
+                if (
+                    corrected_role != role
+                    or record.get("role_app_id_verified") is not True
+                ):
                     self.credentials.update_identity(
                         actual_owner,
                         expected_headers=record["headers"],
@@ -1038,6 +1081,7 @@ class ActivityService:
                         role=corrected_role,
                         nickname=record.get("nickname", ""),
                         avatar=record.get("avatar", ""),
+                        role_app_id_verified=True,
                     )
                 fresh = self.credentials.usable(actual_owner)
                 if fresh is None:
@@ -1513,10 +1557,13 @@ class ActivityService:
                             if identity is None:
                                 raise ActivityError("missing_role")
                             identity["role"] = await self._claim_role(
-                                record, identity["role"], team_id
+                                record, identity["role"], team_id, has_team_self=True
                             )
                             updated = self.credentials.update_identity(
-                                owner, expected_headers=record["headers"], **identity
+                                owner,
+                                expected_headers=record["headers"],
+                                role_app_id_verified=True,
+                                **identity,
                             )
                             fresh_record = self.credentials.usable(owner)
                             if not updated or fresh_record is None:
@@ -1593,6 +1640,8 @@ class ActivityService:
                         except ActivityError as error:
                             if error.code == "missing_role":
                                 result["status"] = "no_role"
+                            elif error.code == "recent_role_unavailable":
+                                result["status"] = "recent_role_unavailable"
                             elif error.code == "invalid_credential":
                                 result["status"] = "invalid_credential"
                                 state["checkin"] = "unknown"
@@ -1675,6 +1724,7 @@ class ActivityService:
             return {
                 "no_credential": "no_credential",
                 "missing_role": "no_role",
+                "recent_role_unavailable": "recent_role_unavailable",
                 "invalid_credential": "invalid_credential",
             }.get(error.code, "failed")
 
@@ -1932,6 +1982,8 @@ class ActivityService:
                             if error.code == "no_credential"
                             else "no_role"
                             if error.code == "missing_role"
+                            else "recent_role_unavailable"
+                            if error.code == "recent_role_unavailable"
                             else "invalid_credential"
                             if error.code == "invalid_credential"
                             else "failed"
@@ -2037,6 +2089,8 @@ class ActivityService:
                 status = (
                     "no_role"
                     if error.code == "missing_role"
+                    else "recent_role_unavailable"
+                    if error.code == "recent_role_unavailable"
                     else "invalid_credential"
                     if error.code == "invalid_credential"
                     else "failed"
@@ -2093,6 +2147,8 @@ class ActivityService:
                         if error.code == "invalid_credential"
                         else "no_role"
                         if error.code == "missing_role"
+                        else "recent_role_unavailable"
+                        if error.code == "recent_role_unavailable"
                         else "failed"
                     )
                 results.append(self._panel_result(member_id, task, status, at))
@@ -2151,7 +2207,9 @@ class ActivityService:
         """Correct the role once, then read the shared quota table once."""
         owner = str(record["owner_qq"])
         if record.get("team_id") is None and not require_team:
-            role = await self._claim_role(record, record.get("role") or {}, team_id)
+            role = await self._claim_role(
+                record, record.get("role") or {}, team_id, has_team_self=False
+            )
             updated = self.credentials.update_identity(
                 owner,
                 expected_headers=record["headers"],
@@ -2160,6 +2218,7 @@ class ActivityService:
                 role=role,
                 nickname=record.get("nickname", ""),
                 avatar=record.get("avatar", ""),
+                role_app_id_verified=True,
             )
             fresh = self.credentials.usable(owner)
             if not updated or fresh is None:
@@ -2170,8 +2229,12 @@ class ActivityService:
         identity = _team_snapshot(business, record)["identity"]
         if identity is None:
             raise ActivityError("missing_role")
-        identity["role"] = await self._claim_role(record, identity["role"], team_id)
-        target_owner = self._apply_identity_update(owner, record, identity)
+        identity["role"] = await self._claim_role(
+            record, identity["role"], team_id, has_team_self=True
+        )
+        target_owner = self._apply_identity_update(
+            owner, record, identity, role_app_id_verified=True
+        )
         fresh = self.credentials.usable(target_owner)
         if fresh is None:
             raise ActivityError("no_credential")
@@ -2362,7 +2425,7 @@ class ActivityService:
             return "claimed", quota
         if all(status == "already" for status in statuses):
             return "already", quota
-        for kind in ("not_supercore", "no_role", "failed"):
+        for kind in ("not_supercore", "no_role", "recent_role_unavailable", "failed"):
             if kind in statuses:
                 return kind, quota
         return next(status for status in statuses if status != "already"), quota

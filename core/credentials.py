@@ -172,7 +172,78 @@ _REASONS = {
     "mismatch": "扫码账号与活动小队中的本人身份不一致，请重新扫码。",
     "missing_role": "小队中未返回本人角色，请先进入游戏创建角色后再登录。",
     "invalid_credential": "活动凭证已失效，请重新登录。",
+    "recent_role_unavailable": "角色服务未返回绑定或最近登录的游戏角色，本次未发出领取请求。",
 }
+
+IDENTITY_ROLE_FIELDS = (
+    "role_id",
+    "game_open_id",
+    "partition_id",
+    "area_id",
+    "plat_id",
+    "device",
+)
+
+
+def same_role_identity(first: dict, second: dict) -> bool:
+    if not first or not second:
+        return False
+    return all(
+        field in first
+        and field in second
+        and type(first[field]) is type(second[field])
+        and first[field] == second[field]
+        for field in IDENTITY_ROLE_FIELDS
+    )
+
+
+def verified_fallback_role(
+    record: dict | None, member_role: dict | None
+) -> dict | None:
+    """Return a fallback claim role only when member_role matches a stored role
+    whose canonical game_app_id is confirmed to come from GetRecentRoleList."""
+    if not isinstance(record, dict) or not isinstance(member_role, dict):
+        return None
+    try:
+        live_role = _role(member_role)
+        saved_role = _role(record.get("role") or {})
+    except CredentialError:
+        return None
+    if not live_role or not saved_role or not same_role_identity(live_role, saved_role):
+        return None
+    canonical_app_id = saved_role.get("game_app_id")
+    if not isinstance(canonical_app_id, str) or not canonical_app_id:
+        return None
+    explicit = record.get("role_app_id_verified")
+    if explicit is False:
+        return None
+    if explicit is None:
+        # 历史数据无显式标记时，仅当已存 game_app_id 与本次 522109 的 gameGopenid
+        # 不同且不是活动 gid 1488 时才能确认其来自 GetRecentRoleList；无法确认时不回退。
+        if canonical_app_id == live_role.get("game_app_id") or canonical_app_id == "1488":
+            return None
+    elif explicit is not True:
+        return None
+    return {**live_role, "game_app_id": canonical_app_id}
+
+
+def _merge_verified_role(
+    current: dict | None,
+    clean_role: dict,
+    role_app_id_verified: bool | None,
+) -> tuple[dict, bool]:
+    if not clean_role:
+        if role_app_id_verified is True:
+            raise CredentialError("identity")
+        return clean_role, False
+    if role_app_id_verified is True:
+        return clean_role, True
+    if role_app_id_verified is False:
+        return clean_role, False
+    preserved = verified_fallback_role(current, clean_role)
+    if preserved is not None:
+        return preserved, True
+    return clean_role, False
 
 
 class CredentialError(Exception):
@@ -490,6 +561,7 @@ class CredentialStore:
             "origin_group_id",
             "refresh_token",
             "pending_identity",
+            "role_app_id_verified",
         }
         if (
             not _owner_id(owner)
@@ -505,6 +577,12 @@ class CredentialStore:
             "pending_identity" in record
             and record["pending_identity"] is not None
             and type(record["pending_identity"]) is not bool
+        ):
+            raise CredentialError("identity")
+        if (
+            "role_app_id_verified" in record
+            and record["role_app_id_verified"] is not None
+            and type(record["role_app_id_verified"]) is not bool
         ):
             raise CredentialError("identity")
         if (
@@ -531,6 +609,8 @@ class CredentialStore:
             raise CredentialError("identity")
         _headers(record["headers"])
         _role(record["role"])
+        if record.get("role_app_id_verified") is True and not record["role"]:
+            raise CredentialError("identity")
         for field in ("nickname", "avatar"):
             if (
                 not isinstance(record[field], str)
@@ -621,9 +701,13 @@ class CredentialStore:
         refresh_token: str | None = None,
         pending_identity: bool = False,
         replace_related: bool = True,
+        role_app_id_verified: bool | None = None,
     ) -> None:
         previous = self._records.get(owner_qq, {})
         role = role if role is not None else previous.get("role", {})
+        clean_role, verified_app_id = _merge_verified_role(
+            previous, _role(role), role_app_id_verified
+        )
         nickname = nickname if nickname is not None else previous.get("nickname", "")
         avatar = avatar if avatar is not None else previous.get("avatar", "")
         clean_origin_platform = (
@@ -640,7 +724,8 @@ class CredentialStore:
             "consent_at": consent_at,
             "team_id": team_id,
             "team_name": team_name,
-            "role": _role(role),
+            "role": clean_role,
+            "role_app_id_verified": verified_app_id,
             "nickname": nickname,
             "avatar": avatar,
             "origin_platform_id": clean_origin_platform,
@@ -710,6 +795,7 @@ class CredentialStore:
         nickname: str,
         avatar: str,
         new_owner_qq: str | None = None,
+        role_app_id_verified: bool | None = None,
     ) -> bool:
         """Refresh the credential owner's team_info identity (and migrate owner_qq if confirmed)."""
         current = self._records.get(owner_qq)
@@ -718,12 +804,16 @@ class CredentialStore:
         target_owner = str(new_owner_qq or owner_qq).strip()
         if not _owner_id(target_owner):
             raise CredentialError("identity")
+        clean_role, verified_app_id = _merge_verified_role(
+            current, _role(role), role_app_id_verified
+        )
         updated = {
             **copy.deepcopy(current),
             "owner_qq": target_owner,
             "team_id": team_id,
             "team_name": team_name,
-            "role": _role(role),
+            "role": clean_role,
+            "role_app_id_verified": verified_app_id,
             "nickname": nickname,
             "avatar": avatar,
         }
@@ -733,6 +823,7 @@ class CredentialStore:
         changed = (
             target_owner != owner_qq
             or bool(current.get("pending_identity")) != bool(updated.get("pending_identity"))
+            or current.get("role_app_id_verified") is not updated["role_app_id_verified"]
             or any(
                 updated[key] != current[key]
                 for key in ("team_id", "team_name", "role", "nickname", "avatar")
@@ -794,7 +885,14 @@ class CredentialStore:
                 **{
                     key: copy.deepcopy(value)
                     for key, value in record.items()
-                    if key not in {"headers", "role", "revision", "refresh_token"}
+                    if key
+                    not in {
+                        "headers",
+                        "role",
+                        "revision",
+                        "refresh_token",
+                        "role_app_id_verified",
+                    }
                 },
                 "account_type": record["headers"].get("T-ACCOUNT-TYPE", ""),
             }
@@ -1043,16 +1141,28 @@ async def verify_owner(
 
 
 async def resolve_claim_role(
-    headers: dict, role: dict | None = None, *, client=None, scope: dict
+    headers: dict,
+    role: dict | None = None,
+    *,
+    client=None,
+    scope: dict,
+    fallback_role: dict | None = None,
 ) -> dict:
     """Read the canonical role from GetRecentRoleList."""
     headers = _headers(headers)
     role = _role(role)
+    clean_fallback = _role(fallback_role) if fallback_role is not None else {}
     if client is None:
         async with aiohttp.ClientSession(
             cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=20)
         ) as session:
-            return await resolve_claim_role(headers, role, client=session, scope=scope)
+            return await resolve_claim_role(
+                headers,
+                role,
+                client=session,
+                scope=scope,
+                fallback_role=clean_fallback or None,
+            )
     url = "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList"
     request_headers = {
         **headers,
@@ -1091,6 +1201,16 @@ async def resolve_claim_role(
         raise CredentialError("network") from None
     if isinstance(payload, dict) and str(payload.get("ret")) == "7001":
         raise CredentialError("activity", "invalid_credential")
+    if isinstance(payload, dict) and str(payload.get("ret")) == "300015":
+        if (
+            role
+            and clean_fallback
+            and isinstance(clean_fallback.get("game_app_id"), str)
+            and clean_fallback["game_app_id"]
+            and same_role_identity(role, clean_fallback)
+        ):
+            return {**role, "game_app_id": clean_fallback["game_app_id"]}
+        raise CredentialError("activity", "recent_role_unavailable")
     if not isinstance(payload, dict) or not _zero(payload.get("ret")):
         raise CredentialError("activity")
     roles = payload.get("roles")
@@ -1107,11 +1227,9 @@ async def resolve_claim_role(
             except CredentialError:
                 continue
         raise CredentialError("identity", "missing_role")
-    identity_fields = ("role_id", "game_open_id", "partition_id", "area_id", "plat_id", "device")
     matches = [
         candidate for candidate in roles if isinstance(candidate, dict)
-        and all(type(candidate.get(field)) is type(role[field])
-                and candidate.get(field) == role[field] for field in identity_fields)
+        and same_role_identity(candidate, role)
     ]
     if (
         len(matches) != 1

@@ -950,7 +950,7 @@ function personalMemberRow(member, group) {
     ? `尚未加入活动小队${member.pending_identity ? " · 活动身份待确认" : ""}`
     : `活动小队：${member.team_name || member.team_id}`;
   const status = member.has_usable_credential ? claimStatusText(member) : "无可用凭证";
-  const statusClass = !member.has_usable_credential || ["failed", "invalid_credential"].includes(entry?.status)
+  const statusClass = !member.has_usable_credential || ["failed", "invalid_credential", "recent_role_unavailable"].includes(entry?.status)
     ? "chip-warn" : ["claimed", "already"].includes(entry?.status) ? "chip-ok" : "chip-muted";
   const header = `${avatar(member.avatar || qqAvatar(member.notify_qq), name, sc.cls, sc.title)}
     <span class="team-title"><span class="team-name">${esc(name)} · 个人领取</span><span class="team-meta">${esc(teamDesc)}</span></span>
@@ -1444,6 +1444,7 @@ function claimStatusText(rowOrOwner) {
     failed: "失败",
     no_credential: "无可用凭证",
     no_role: "未找到角色",
+    recent_role_unavailable: "角色服务未返回角色",
     ineligible: "不符合条件",
     not_supercore: "仅限超核",
   };
@@ -3987,7 +3988,7 @@ document.addEventListener("click", async (event) => {
       // The toast renders textContent, so multi-line joins would collapse anyway.
       const summary = rows.map((row) => `${label(row.task)}：${row.message}`).join("；");
       const ok = rows.length > 0 && rows.every((row) => row.status === "claimed" || row.status === "already");
-      const failed = !rows.length || rows.some((row) => ["failed", "invalid_credential", "no_credential", "no_role"].includes(row.status));
+      const failed = !rows.length || rows.some((row) => ["failed", "invalid_credential", "no_credential", "no_role", "recent_role_unavailable"].includes(row.status));
       showToast(summary || "操作未完成", ok ? "ok" : failed ? "bad" : "warn");
       if (ok) state.claimTasks.delete(key);
     } catch (error) {

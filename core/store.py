@@ -83,6 +83,7 @@ PERSONAL_FAILURE_KINDS = (
     "unconfirmed",
     "failed",
     "no_role",
+    "recent_role_unavailable",
 )
 SUPERCORE_DEFAULT_ENABLED_TASKS = (
     "daily_login_reward",
@@ -2093,6 +2094,7 @@ class Store:
                 "already",
                 "no_credential",
                 "no_role",
+                "recent_role_unavailable",
                 "not_logged_in",
                 "ineligible",
                 "unconfirmed",

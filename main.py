@@ -67,8 +67,27 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.2"
+PLUGIN_VERSION = "v0.29.3"
 COMMAND_GROUP = "超核"
+SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
+    "failed",
+    "unconfirmed",
+    "no_role",
+    "recent_role_unavailable",
+})
+
+
+def _format_supercore_slot_failure_text(items: list[tuple[str, str]]) -> str:
+    grouped: dict[str, list[str]] = {}
+    for task_id, status in items:
+        reason = PANEL_REWARD_MESSAGES.get(status, "失败")
+        label = SUPERCORE_REWARD_LABELS.get(task_id, task_id)
+        grouped.setdefault(reason, []).append(f"「{label}」")
+    if len(grouped) == 1:
+        reason, labels = next(iter(grouped.items()))
+        return f"超核专属奖励{''.join(labels)}自动领取未完成（{reason}）。"
+    parts = [f"{''.join(labels)}（{reason}）" for reason, labels in grouped.items()]
+    return f"超核专属奖励自动领取未完成：{'；'.join(parts)}。"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
 HANDLER_PRIORITY = 100_000
@@ -4398,12 +4417,41 @@ class SupercoreCheckin(Star):
             platform_id, group_id, notify_qq = self._owner_delivery_context(owner, row, routing)
             if not platform_id or not group_id:
                 continue
-            for task_id, result in (pending.get(owner) or {}).items():
-                status = str(result.get("status") or "") if isinstance(result, dict) else ""
-                if status in {"failed", "unconfirmed", "no_role", "not_supercore"}:
+            owner_entries = pending.get(owner) or {}
+            if not isinstance(owner_entries, dict):
+                continue
+            slot_groups: dict[str, list[tuple[str, str]]] = {}
+            ordered_ids = [
+                *(task["id"] for task in SUPERCORE_REWARD_TASKS),
+                *(
+                    tid
+                    for tid in owner_entries
+                    if tid not in SUPERCORE_REWARD_TASK_IDS
+                ),
+            ]
+            for task_id in ordered_ids:
+                result = owner_entries.get(task_id)
+                if not isinstance(result, dict):
+                    continue
+                status = str(result.get("status") or "")
+                if status == "not_supercore":
                     await self._notify_supercore_reward_failure(
                         owner, notify_qq, task_id, status, platform_id, group_id, today, now_dt
                     )
+                elif status in SUPERCORE_SLOT_FAILURE_STATUSES:
+                    slot_key = str(result.get("schedule_slot") or "default")
+                    slot_groups.setdefault(slot_key, []).append((task_id, status))
+            for slot_key, items in sorted(slot_groups.items()):
+                await self._notify_supercore_slot_failures(
+                    owner,
+                    notify_qq,
+                    slot_key,
+                    items,
+                    platform_id,
+                    group_id,
+                    today,
+                    now_dt,
+                )
 
     async def _notify_personal_rewards(
         self, owner: str, notify_qq: str, platform_id: str,
@@ -4761,11 +4809,18 @@ class SupercoreCheckin(Star):
                 check_plat, owner
             )
             # 延迟唤醒只补本次最近的到点时刻，不在一次运行中连发多个历史时刻。
+            task_order = {
+                task["id"]: idx for idx, task in enumerate(SUPERCORE_REWARD_TASKS)
+            }
             due_tasks = sorted(
-                (max(due), task["id"])
-                for task in SUPERCORE_REWARD_TASKS
-                if (due := [slot for slot in effective[task["id"]] if slot <= current_hhmm])
+                (
+                    (max(due), task["id"])
+                    for task in SUPERCORE_REWARD_TASKS
+                    if (due := [slot for slot in effective[task["id"]] if slot <= current_hhmm])
+                ),
+                key=lambda item: (item[0], task_order[item[1]]),
             )
+            touched_slots: list[str] = []
             for schedule_slot, task_id in due_tasks:
                 # 执行前再次检查身份：若前一项刚被判为 non_supercore，立即停止后续任务
                 if (
@@ -4780,6 +4835,8 @@ class SupercoreCheckin(Star):
                     retry_partial=task_id in {"login_streak_reward", "spend_streak_reward"},
                 ):
                     continue
+                if schedule_slot not in touched_slots:
+                    touched_slots.append(schedule_slot)
                 try:
                     result = await self.activity.claim_one_owner(
                         owner, tasks=[task_id]
@@ -4794,17 +4851,6 @@ class SupercoreCheckin(Star):
                         task_id,
                         error.code,
                     )
-                    if plat and group_id:
-                        await self._notify_supercore_reward_failure(
-                            owner,
-                            notify_qq,
-                            task_id,
-                            "failed",
-                            plat,
-                            group_id,
-                            today,
-                            now_dt,
-                        )
                     continue
                 task_rows = result.get("tasks") or []
                 status = str(
@@ -4834,46 +4880,51 @@ class SupercoreCheckin(Star):
                             now_dt,
                         )
                     break
-                if status in {"failed", "unconfirmed", "no_role", "invalid_credential"}:
+                if status == "invalid_credential":
                     if plat and group_id:
-                        await self._notify_supercore_reward_failure(
+                        await self._notify_personal_failure(
                             owner,
                             notify_qq,
-                            task_id,
-                            status,
+                            "invalid_credential",
+                            plat,
+                            group_id,
+                            today,
+                            now_dt=now_dt,
+                        )
+            if plat and group_id and touched_slots:
+                owner_entries = (
+                    self.store.supercore_rewards_today(today).get(owner) or {}
+                )
+                for slot_key in touched_slots:
+                    items = [
+                        (task["id"], str(entry.get("status") or ""))
+                        for task in SUPERCORE_REWARD_TASKS
+                        if isinstance((entry := owner_entries.get(task["id"])), dict)
+                        and str(entry.get("schedule_slot") or "") == slot_key
+                        and str(entry.get("status") or "") in SUPERCORE_SLOT_FAILURE_STATUSES
+                    ]
+                    if items:
+                        await self._notify_supercore_slot_failures(
+                            owner,
+                            notify_qq,
+                            slot_key,
+                            items,
                             plat,
                             group_id,
                             today,
                             now_dt,
                         )
 
-    async def _notify_supercore_reward_failure(
+    async def _resolve_supercore_failure_group(
         self,
         owner: str,
         notify_qq: str,
-        task_id: str,
-        status: str,
         platform_id: str,
         group_id: str,
-        today: str,
         now_dt: datetime,
-    ) -> None:
-        """超核专属奖励失败反馈：本人开启了失败提醒且在个人提醒时段内时 @ 本人一次。
-        成功、已领、未登录游戏、条件不满足均静默。
-        """
+    ) -> str | None:
         if not self.store.is_bound(platform_id, group_id):
-            return
-        if status == "invalid_credential":
-            await self._notify_personal_failure(
-                owner,
-                notify_qq,
-                "invalid_credential",
-                platform_id,
-                group_id,
-                today,
-                now_dt=now_dt,
-            )
-            return
+            return None
         if not self._notify_enabled("supercore_failure", platform_id, group_id, notify_qq):
             # 登记群关闭不能阻止同 Bot 下其他已订阅群接收。
             fallback_group = None
@@ -4898,7 +4949,7 @@ class SupercoreCheckin(Star):
                 if fallback_group:
                     break
             if fallback_group is None:
-                return
+                return None
             group_id = fallback_group
         notify_prefs = self.store.user_settings(platform_id, notify_qq)
         owner_prefs = self.store.user_settings(platform_id, owner)
@@ -4911,21 +4962,87 @@ class SupercoreCheckin(Star):
             else owner_prefs
         )
         if not timeutil.can_mention_member(now_dt, effective_prefs):
+            return None
+        return group_id
+
+    async def _notify_supercore_slot_failures(
+        self,
+        owner: str,
+        notify_qq: str,
+        schedule_slot: str,
+        items: list[tuple[str, str]],
+        platform_id: str,
+        group_id: str,
+        today: str,
+        now_dt: datetime,
+    ) -> None:
+        """同一 owner 同一时刻的超核专属奖励未完成项合并为一条消息，按 (day, owner, schedule_slot) 去重。"""
+        if not items:
             return
-        notice_key = (
-            "supercore:not_supercore"
-            if status == "not_supercore"
-            else f"supercore:{task_id}:{status}"
+        target_group = await self._resolve_supercore_failure_group(
+            owner, notify_qq, platform_id, group_id, now_dt
         )
+        if target_group is None:
+            return
+        notice_key = f"supercore:slot:{schedule_slot or 'default'}"
+        if self.store.notice_sent(owner, notice_key, day=today):
+            return
+        text = _format_supercore_slot_failure_text(items)
+        umo = f"{platform_id}:GroupMessage:{target_group}"
+        sent = await self._send_chain(
+            umo, [Comp.At(qq=notify_qq), Comp.Plain(f" {text}")]
+        )
+        if sent:
+            self.store.mark_notice_sent(owner, notice_key, day=today)
+
+    async def _notify_supercore_reward_failure(
+        self,
+        owner: str,
+        notify_qq: str,
+        task_id: str,
+        status: str,
+        platform_id: str,
+        group_id: str,
+        today: str,
+        now_dt: datetime,
+    ) -> None:
+        """超核专属奖励特殊状态反馈（not_supercore / invalid_credential / 单项兼容）。"""
+        if status == "invalid_credential":
+            if not self.store.is_bound(platform_id, group_id):
+                return
+            await self._notify_personal_failure(
+                owner,
+                notify_qq,
+                "invalid_credential",
+                platform_id,
+                group_id,
+                today,
+                now_dt=now_dt,
+            )
+            return
+        if status in SUPERCORE_SLOT_FAILURE_STATUSES:
+            await self._notify_supercore_slot_failures(
+                owner,
+                notify_qq,
+                "default",
+                [(task_id, status)],
+                platform_id,
+                group_id,
+                today,
+                now_dt,
+            )
+            return
+        target_group = await self._resolve_supercore_failure_group(
+            owner, notify_qq, platform_id, group_id, now_dt
+        )
+        if target_group is None:
+            return
+        notice_key = "supercore:not_supercore"
         if self.store.notice_sent(owner, notice_key, day=today):
             return
         label = SUPERCORE_REWARD_LABELS.get(task_id, task_id)
-        if status == "not_supercore":
-            text = f"你的账号不是超核玩家，超核专属奖励（{label}）无法领取，已暂停你的超核奖励定时领取。"
-        else:
-            reason = PANEL_REWARD_MESSAGES.get(status, "失败")
-            text = f"超核专属奖励「{label}」自动领取未完成（{reason}）。"
-        umo = f"{platform_id}:GroupMessage:{group_id}"
+        text = f"你的账号不是超核玩家，超核专属奖励（{label}）无法领取，已暂停你的超核奖励定时领取。"
+        umo = f"{platform_id}:GroupMessage:{target_group}"
         sent = await self._send_chain(
             umo, [Comp.At(qq=notify_qq), Comp.Plain(f" {text}")]
         )
