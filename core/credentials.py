@@ -620,6 +620,7 @@ class CredentialStore:
         origin_group_id: str | None = None,
         refresh_token: str | None = None,
         pending_identity: bool = False,
+        replace_related: bool = True,
     ) -> None:
         previous = self._records.get(owner_qq, {})
         role = role if role is not None else previous.get("role", {})
@@ -656,7 +657,8 @@ class CredentialStore:
         records = dict(self._records)
         for existing_owner, existing in list(records.items()):
             if (
-                existing_owner != owner_qq
+                replace_related
+                and existing_owner != owner_qq
                 and existing.get("initiator_qq", existing_owner)
                 == record["initiator_qq"]
                 and existing.get("initiator_qq") != existing_owner

@@ -482,6 +482,31 @@
 
       <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+      <div class="modal" id="credential-login-modal" hidden>
+        <div class="modal-scrim" data-login-dismiss></div>
+        <div class="modal-card credential-login-card" role="dialog" aria-modal="true" aria-labelledby="credential-login-title" aria-describedby="credential-login-text">
+          <h2 id="credential-login-title">重新登录此账号？</h2>
+          <p id="credential-login-text"></p>
+          <details id="credential-login-notice">
+            <summary>凭证使用与保管说明</summary>
+            <div class="credential-consent" id="credential-login-consent"></div>
+          </details>
+          <div class="credential-login-scan" id="credential-login-scan" hidden>
+            <img id="credential-login-qr" alt="登录二维码，请使用原账号扫码" hidden />
+            <p id="credential-login-status" role="status" aria-live="polite"></p>
+          </div>
+          <p class="form-error" id="credential-login-error" role="alert"></p>
+          <div class="modal-actions credential-login-actions">
+            <button class="btn modal-cancel" type="button" id="credential-login-cancel" data-login-dismiss>取消</button>
+            <div class="credential-login-channels" id="credential-login-channels">
+              <button class="btn credential-login-wx" type="button" id="credential-login-wx">微信登录</button>
+              <button class="btn credential-login-qq" type="button" id="credential-login-qq">QQ登录</button>
+            </div>
+            <button class="btn btn-quiet" type="button" id="credential-login-refresh" hidden>刷新二维码</button>
+          </div>
+        </div>
+      </div>
+
       <div class="modal" id="confirm-modal" hidden>
         <div class="modal-scrim" data-modal-dismiss></div>
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">

@@ -1376,6 +1376,7 @@ const credentials = {
   loading: false,
   saving: false,
   deleting: false,
+  relogging: false,
   savingRewards: new Set(),
   rewardErrors: new Map(),
 };
@@ -1496,7 +1497,7 @@ function credentialRewardTimesCell(row) {
       ? String(times[task.id] || "")
       : (status === "supercore" ? String(task.default_time || "") : "");
     const followsGlobal = rawVal === "global";
-    const disabled = busy || isNonSupercore || credentials.loading || !credentials.consent;
+    const disabled = busy || isNonSupercore || credentials.loading || credentials.relogging || !credentials.consent;
     const id = `reward-${encodeURIComponent(owner)}-${task.id}`;
     return `<div class="credential-reward-field${rawVal ? " is-enabled" : ""}">
       <label class="credential-reward-label" for="${esc(id)}">${esc(task.label)}</label>
@@ -1535,7 +1536,7 @@ function syncCredentialRewards(owner, focusId = "") {
 async function saveCredentialReward(input) {
   const { owner, platform, rewardTask } = input.dataset;
   if (!owner || !platform || input.disabled || credentials.savingRewards.has(owner)
-    || credentials.loading || credentials.saving || credentials.deleting || !credentials.consent) return;
+    || credentials.loading || credentials.saving || credentials.deleting || credentials.relogging || !credentials.consent) return;
   const value = input.dataset.rewardMode === "global" ? "global" : String(input.value || "").trim();
   const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
   if (!row) return;
@@ -1618,7 +1619,10 @@ function renderCredentials() {
             <td class="credential-rewards-cell" data-label="超核专属奖励">${credentialRewardTimesCell(row)}</td>
             <td class="credential-last-used" data-label="最近成功使用"><span class="num">${esc(used[0])}</span>${used[1] ? `<span class="cell-sub num">${esc(used[1])}</span>` : ""}</td>
             <td class="credential-validity" data-label="凭证有效">${credentialStatus(row.invalid === true ? "bad" : row.verified === true ? "ok" : "muted", row.invalid === true ? "已失效" : row.verified === true ? "有效" : "待核对", row.invalid === true ? "凭证已失效，请重新登录" : row.verified === true ? "已核对且未被标记失效；实际有效性以服务端下次响应为准" : "尚未核对凭证")}</td>
-            <td class="cell-action credential-actions" data-label="操作"><button class="btn credential-delete btn-small" type="button" data-credential-action="delete" data-owner="${esc(owner)}" aria-label="删除 ${esc(ownerName)} 的凭证" ${credentials.saving || credentials.deleting || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>${ICONS.trash}<span>删除</span></button></td>
+            <td class="cell-action credential-actions" data-label="操作"><div class="credential-action-stack">
+              <button class="btn btn-quiet btn-small credential-relogin" type="button" data-credential-action="relogin" data-owner="${esc(owner)}" aria-label="重新登录 ${esc(ownerName)}" ${credentials.saving || credentials.deleting || credentials.relogging || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>重新登录</button>
+              <button class="btn credential-delete btn-small" type="button" data-credential-action="delete" data-owner="${esc(owner)}" aria-label="删除 ${esc(ownerName)} 的凭证" ${credentials.saving || credentials.deleting || credentials.relogging || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>${ICONS.trash}<span>删除凭证</span></button>
+            </div></td>
           </tr>`;
         }).join("")}</tbody>
       </table></div></section>`;
@@ -1627,7 +1631,7 @@ function renderCredentials() {
 }
 
 async function loadCredentials({ force = false } = {}) {
-  if (credentials.loading || credentials.saving || credentials.deleting || credentials.savingRewards.size) return;
+  if (credentials.loading || credentials.saving || credentials.deleting || credentials.relogging || credentials.savingRewards.size) return;
   closeCredentialForm();
   credentials.loading = true;
   credentials.consent = "";
@@ -1709,7 +1713,7 @@ async function saveCredential(event) {
 }
 
 $("credentials-open").addEventListener("click", () => {
-  if (!credentials.consent || credentials.saving) return;
+  if (!credentials.consent || credentials.saving || credentials.relogging) return;
   closeCredentialForm();
   $("credential-form").hidden = false;
   $("credentials-open").setAttribute("aria-expanded", "true");
@@ -1735,14 +1739,18 @@ $("credentials-list").addEventListener("change", (event) => {
   if (input) saveCredentialReward(input);
 });
 $("credentials-list").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-credential-action='delete']");
-  if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting
+  const button = event.target.closest("[data-credential-action]");
+  if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || credentials.relogging
     || credentials.savingRewards.size || !credentials.consent) return;
   const owner = button.dataset.owner;
   const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
   if (!row) return;
   closeCredentialForm();
   closePickerMenus();
+  if (button.dataset.credentialAction === "relogin") {
+    openCredentialLogin(row);
+    return;
+  }
   openConfirm({
     title: "删除此账号的凭证？",
     text: `将删除「${row.nickname || owner}」在 Bot 中保存的凭证，自动领取将停止。此操作不可恢复，不会撤销 QQ / 微信授权。`,
@@ -1781,6 +1789,205 @@ window.addEventListener("pageshow", clearCredentialInput);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) closeCredentialForm();
 });
+
+/* ------------------------------------------------------------------ 凭证重新登录 */
+
+let credentialLogin = null;
+
+function renderCredentialLogin() {
+  const login = credentialLogin;
+  if (!login) return;
+  const prepared = login.status === "prepared";
+  const saved = login.status === "saved";
+  $("credential-login-title").textContent = prepared ? "重新登录此账号？" : saved ? "凭证已更新" : "重新登录";
+  $("credential-login-text").textContent = prepared
+    ? `选择登录方式后，将清除「${login.row.nickname || login.row.owner_qq}」在 Bot 中保存的旧凭证，并重新扫码获取。\n重新登录完成前，此账号的自动领取将暂停。取消扫码、二维码过期或登录失败后，旧凭证不会自动恢复。此操作不会撤销 QQ／微信授权。\n只更新原账号凭证，不更换账号、不修改群成员绑定。点击登录按钮表示已阅读说明并确认。`
+    : saved ? "原账号凭证已加密保存，原有群成员绑定、来源群和个人设置保持不变。"
+      : login.cleared ? "旧凭证已清除。请使用原账号扫码；取消或失败后旧凭证不会恢复。"
+        : "正在处理登录请求。是否清除旧凭证以服务端返回的状态为准。";
+  $("credential-login-notice").hidden = !prepared;
+  $("credential-login-channels").hidden = !prepared;
+  $("credential-login-scan").hidden = prepared;
+  $("credential-login-status").textContent = login.message || "";
+  $("credential-login-error").textContent = login.error || "";
+  const qr = $("credential-login-qr");
+  const validQR = login.status === "waiting" && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(login.qr || "");
+  qr.hidden = !validQR;
+  if (validQR) qr.src = login.qr;
+  else qr.removeAttribute("src");
+  for (const [channel, account] of [["wx", "wx"], ["qq", "qc"]]) {
+    const button = $(`credential-login-${channel}`);
+    const matches = login.account_type === account;
+    button.disabled = login.busy || !login.session_id || !matches;
+    button.title = matches ? "确认清除旧凭证并重新登录原账号" : "只能使用原账号的登录方式，不能切换账号";
+  }
+  $("credential-login-refresh").hidden = !login.cleared || !["waiting", "failed", "expired"].includes(login.status);
+  $("credential-login-refresh").disabled = login.busy;
+  $("credential-login-cancel").textContent = saved ? "关闭" : "取消";
+  $("credential-login-cancel").disabled = login.cancelling === true;
+}
+
+async function openCredentialLogin(row) {
+  if (credentialLogin || credentials.relogging) return;
+  const login = {
+    row, status: "prepared", account_type: row.account_type, generation: 0,
+    session_id: "", busy: true, cleared: false, qr: "", timer: null, error: "", message: "",
+  };
+  credentialLogin = login;
+  credentials.relogging = true;
+  $("credentials-open").disabled = true;
+  $("credentials-refresh").disabled = true;
+  $("credential-login-consent").textContent = credentials.consent;
+  $("credential-login-notice").open = false;
+  $("credential-login-modal").hidden = false;
+  renderCredentials();
+  renderCredentialLogin();
+  $("credential-login-cancel").focus();
+  try {
+    const data = await bridge.apiPost("panel/credentials/login", { action: "prepare", owner_qq: row.owner_qq });
+    if (!data?.session_id || data.status !== "prepared") throw new Error("未能建立登录会话，请刷新列表后重试。");
+    if (credentialLogin !== login) {
+      await bridge.apiPost("panel/credentials/login", { action: "cancel", session_id: data.session_id });
+      return;
+    }
+    Object.assign(login, data);
+  } catch (error) {
+    if (credentialLogin === login) login.error = error.message || "未能建立登录会话，请刷新列表后重试。";
+  } finally {
+    login.busy = false;
+    if (credentialLogin === login) renderCredentialLogin();
+  }
+}
+
+function scheduleCredentialLoginPoll(login) {
+  clearTimeout(login.timer);
+  if (credentialLogin === login && ["starting", "waiting"].includes(login.status)) {
+    if (Date.now() >= login.deadline) {
+      login.status = "expired";
+      login.qr = "";
+      login.error = "登录状态查询已超时，请刷新列表核实凭证是否已保存。";
+      renderCredentialLogin();
+      return;
+    }
+    login.timer = setTimeout(() => pollCredentialLogin(login), 1500);
+  }
+}
+
+async function pollCredentialLogin(login) {
+  if (credentialLogin !== login || login.cancelling) return;
+  const generation = login.generation;
+  try {
+    const data = await bridge.apiGet("panel/credentials/login-status", { session_id: login.session_id });
+    if (credentialLogin !== login || login.cancelling || login.generation !== generation) return;
+    if (data?.session_id !== login.session_id || !["prepared", "starting", "waiting", "saved", "failed", "expired", "cancelled"].includes(data.status)) {
+      throw new Error("未能确认登录状态，请刷新列表核实。");
+    }
+    Object.assign(login, data, { qr: data.qr || "", error: data.status === "prepared" ? login.error : "" });
+    renderCredentialLogin();
+    if (login.status === "saved") {
+      credentials.relogging = false;
+      showToast("原账号凭证已更新");
+      await loadCredentials();
+    }
+  } catch (error) {
+    if (credentialLogin !== login || login.cancelling || login.generation !== generation) return;
+    login.qr = "";
+    login.error = error.message || "暂时无法查询登录状态，正在重试；请勿另行登录。";
+    renderCredentialLogin();
+  } finally {
+    if (login.generation === generation) scheduleCredentialLoginPoll(login);
+  }
+}
+
+async function startCredentialLogin(channel, refresh = false) {
+  const login = credentialLogin;
+  if (!login || login.busy || login.cancelling || !login.session_id) return;
+  if (!refresh && (login.status !== "prepared" || login.account_type !== (channel === "wx" ? "wx" : "qc"))) return;
+  login.busy = true;
+  login.error = "";
+  login.generation++;
+  login.deadline = Date.now() + 620000;
+  clearTimeout(login.timer);
+  const oldStatus = login.status;
+  login.status = "starting";
+  login.qr = "";
+  renderCredentialLogin();
+  try {
+    const payload = refresh ? { action: "refresh", session_id: login.session_id }
+      : { action: "start", session_id: login.session_id, channel, confirmed: true };
+    const data = await bridge.apiPost("panel/credentials/login", payload);
+    if (credentialLogin !== login || login.cancelling) return;
+    if (data?.session_id !== login.session_id || data.status !== "starting") throw new Error("未能确认登录请求结果。");
+    Object.assign(login, data, { qr: data.qr || "" });
+  } catch (error) {
+    if (credentialLogin !== login || login.cancelling) return;
+    // 请求可能已执行；查询服务端状态，不把网络错误当成“旧凭证未删除”。
+    login.error = error.message || "未能确认登录请求结果，正在查询服务端状态。";
+    if (oldStatus === "prepared") login.status = "starting";
+  } finally {
+    login.busy = false;
+    if (credentialLogin === login && !login.cancelling) {
+      renderCredentialLogin();
+      scheduleCredentialLoginPoll(login);
+    }
+  }
+}
+
+async function closeCredentialLogin({ leaving = false } = {}) {
+  const login = credentialLogin;
+  if (!login || login.cancelling) return;
+  login.cancelling = true;
+  clearTimeout(login.timer);
+  renderCredentialLogin();
+  try {
+    if (login.session_id) {
+      const result = await bridge.apiPost("panel/credentials/login", { action: "cancel", session_id: login.session_id });
+      if (!["cancelled", "saved"].includes(result?.status)) throw new Error("未能确认取消登录。");
+    }
+  } catch (error) {
+    if (!leaving) {
+      login.cancelling = false;
+      login.error = "未能确认取消登录，请重试；扫码仍可能完成，请刷新列表核实。";
+      renderCredentialLogin();
+      scheduleCredentialLoginPoll(login);
+      return;
+    }
+  }
+  if (credentialLogin !== login) return;
+  credentialLogin = null;
+  credentials.relogging = false;
+  $("credential-login-qr").removeAttribute("src");
+  $("credential-login-modal").hidden = true;
+  $("credentials-open").disabled = !credentials.consent;
+  $("credentials-refresh").disabled = false;
+  renderCredentials();
+  if (!leaving) {
+    await loadCredentials();
+    const button = $("credentials-list").querySelector(`[data-credential-action="relogin"][data-owner="${cssAttr(String(login.row.owner_qq))}"]`);
+    (button || $("credentials-refresh")).focus();
+  }
+}
+
+$("credential-login-wx").addEventListener("click", () => startCredentialLogin("wx"));
+$("credential-login-qq").addEventListener("click", () => startCredentialLogin("qq"));
+$("credential-login-refresh").addEventListener("click", () => startCredentialLogin("", true));
+$("credential-login-modal").querySelectorAll("[data-login-dismiss]").forEach((node) => {
+  node.addEventListener("click", () => closeCredentialLogin());
+});
+$("credential-login-modal").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeCredentialLogin();
+  } else if (event.key === "Tab") {
+    const controls = [...$("credential-login-modal").querySelectorAll("button, summary")]
+      .filter((node) => !node.disabled && !node.hidden && node.getClientRects().length);
+    if (!controls.length) return;
+    event.preventDefault();
+    const index = controls.indexOf(document.activeElement);
+    controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
+  }
+});
+window.addEventListener("pagehide", () => closeCredentialLogin({ leaving: true }));
 
 /* ------------------------------------------------------------------ 通知（#40） */
 
@@ -3525,7 +3732,10 @@ const TABS = ["teams", "bindings", "schedule", "notifications", "credentials", "
 
 function selectTab(name, focus = false) {
   state.activeTab = name;
-  if (name !== "credentials") closeCredentialForm();
+  if (name !== "credentials") {
+    closeCredentialForm();
+    closeCredentialLogin({ leaving: true });
+  }
   for (const tab of TABS) {
     const button = $(`tab-${tab}`);
     const active = tab === name;

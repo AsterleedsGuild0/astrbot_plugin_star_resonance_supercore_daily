@@ -3142,6 +3142,10 @@ h1 {
 
 .credential-table .credential-action-head,
 .credential-table .credential-actions { text-align: center; }
+.credential-action-stack { display: inline-flex; flex-direction: column; gap: 8px; }
+.credential-action-stack .btn { width: 100%; white-space: nowrap; }
+.credential-relogin { border-color: #9bd4f2; color: var(--accent-strong); }
+.credential-relogin:hover:not(:disabled) { background: color-mix(in srgb, #9bd4f2 18%, var(--surface)); border-color: #78bde5; color: var(--accent-strong); }
 .credential-delete { display: inline-flex; justify-content: center; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line-neutral)); background: transparent; color: var(--bad); }
 .credential-delete:hover:not(:disabled) { background: var(--bad-soft); border-color: var(--bad); }
 .credential-delete svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -4894,6 +4898,26 @@ h1 {
   border-color: var(--line-strong);
   background: #f1f3f8;
   color: #1b2130;
+}
+
+.credential-login-card { width: min(520px, 100%); max-height: calc(100dvh - 40px); overflow-y: auto; }
+.credential-login-card details { margin-top: 12px; color: var(--ink-2); font-size: 12px; }
+.credential-login-card summary { cursor: pointer; }
+.credential-login-scan { margin-top: 16px; text-align: center; }
+.credential-login-scan img { display: block; width: min(240px, 100%); height: auto; margin: 0 auto 12px; padding: 10px; background: #ffffff; border-radius: 8px; }
+.credential-login-scan img[hidden],
+.credential-login-scan[hidden],
+.credential-login-channels[hidden] { display: none; }
+.credential-login-actions { justify-content: space-between; align-items: center; }
+.credential-login-channels { display: flex; gap: 8px; }
+.credential-login-wx { background: #168444; border-color: #168444; color: #ffffff; }
+.credential-login-qq { background: #3184d0; border-color: #3184d0; color: #ffffff; }
+.credential-login-wx:hover:not(:disabled) { background: #116b36; border-color: #116b36; }
+.credential-login-qq:hover:not(:disabled) { background: #276eaf; border-color: #276eaf; }
+@media (max-width: 380px) {
+  .credential-login-card { padding-inline: 14px; }
+  .credential-login-actions { gap: 6px; }
+  .credential-login-actions .btn { padding-inline: 9px; }
 }
 
 /* ------------------------------------------------------------------ 通知：个人设置控件 */

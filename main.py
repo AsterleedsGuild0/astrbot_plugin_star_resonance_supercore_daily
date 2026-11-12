@@ -58,6 +58,7 @@ from .core.credentials import (
     verify_owner,
 )
 from .core.qr_login import QRLogin, WeChatQRLogin
+from .core.panel_login import PanelCredentialLogin, PanelLoginError
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from .core.onebot import OneBotQueryCache, bot_self_id, friend_ids, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
@@ -65,7 +66,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.28.3"
+PLUGIN_VERSION = "v0.29.0"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -417,6 +418,13 @@ class SupercoreCheckin(Star):
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._panel_login = PanelCredentialLogin(
+            self.credentials, self.store, scope=self._activity_scope,
+            delete=self._delete_credential,
+            mapping=lambda owner, platform: tuple(sorted(self._credential_mappings(platform).get(owner, set()))),
+            refresh=self._refresh_after_login,
+            factories=lambda channel: WeChatQRLogin if channel == "wx" else QRLogin,
+        )
         # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
         self._claim_progress: dict[str, dict[str, Any]] = {}
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
@@ -513,6 +521,8 @@ class SupercoreCheckin(Star):
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
+            ("credentials/login", self.panel_credential_login, "POST"),
+            ("credentials/login-status", self.panel_credential_login_status, "GET"),
             ("user-settings", self.panel_user_settings, "POST"),
             ("notifications", self.panel_notifications, "GET"),
             ("notification-queue", self.panel_notification_queue, "POST"),
@@ -577,6 +587,7 @@ class SupercoreCheckin(Star):
         except SettingsError as exc:
             logger.warning("[超核签到] 补齐流程编号写回失败 error=%s", exc)
     async def terminate(self) -> None:
+        await self._panel_login.close()
         await self._scheduler.stop()
         for owner in list(self._login_sessions):
             await self._cancel_login(owner)
@@ -1979,6 +1990,9 @@ class SupercoreCheckin(Star):
                 f"登录方式只能是 QQ 或 微信（不填默认 QQ）。用法：{usage}"
             )
             return
+        if self._panel_login.busy(owner):
+            yield event.plain_result("管理页面已有进行中的重新登录，请先完成或取消。")
+            return
         if owner in self._login_sessions:
             existing = self._login_sessions[owner]
             where = "原群聊" if existing.get("group_id") else "原私聊"
@@ -2089,10 +2103,10 @@ class SupercoreCheckin(Star):
         else:
             yield event.plain_result(consent_text + "\n\n" + instruction)
 
-    async def _delete_credential(self, owner: str) -> bool:
+    async def _delete_credential(self, owner: str, *, expected_revision: str | None = None) -> bool:
         """管理页面按所选所有者删除一条凭证，不扩展到其他发起人记录。"""
         record = self.credentials.get(owner)
-        if not record:
+        if not record or expected_revision is not None and record["revision"] != expected_revision:
             return False
         platform_id = self._owner_platform(owner)
         mapping = self._credential_mappings(platform_id).get(owner, set())
@@ -7307,6 +7321,51 @@ class SupercoreCheckin(Star):
             }
         )
 
+    async def panel_credential_login(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json(default={})
+            if not isinstance(payload, dict):
+                return error_response("登录请求格式无效", status_code=400)
+            username = request.username
+            action = payload.get("action")
+            if action == "prepare":
+                owner = payload.get("owner_qq")
+                if not isinstance(owner, str):
+                    return error_response("请选择凭证账号", status_code=400)
+                result = self._panel_login.prepare(username, owner, self._owner_platform(owner))
+            elif action == "start":
+                result = self._panel_login.start(
+                    username, payload.get("session_id"), payload.get("channel"), payload.get("confirmed")
+                )
+            elif action == "refresh":
+                result = await self._panel_login.restart(username, payload.get("session_id"))
+            elif action == "cancel":
+                result = await self._panel_login.cancel(username, payload.get("session_id"))
+            else:
+                return error_response("未知的登录操作", status_code=400)
+            return json_response(result)
+        except PanelLoginError as exc:
+            return error_response(str(exc), status_code=exc.status)
+        except ActivityNotConfigured as exc:
+            return error_response(str(exc), status_code=409)
+        except CredentialError:
+            return error_response("凭证存储不可用", status_code=503)
+        except Exception:
+            return error_response("无法处理登录请求，请刷新列表后重试", status_code=502)
+
+    async def panel_credential_login_status(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            session = self._panel_login.get(request.username, request.query.get("session_id"))
+            return json_response(self._panel_login.public(session))
+        except PanelLoginError as exc:
+            return error_response(str(exc), status_code=exc.status)
+
     async def panel_save_credential(self):
         denied = self._panel_denied()
         if denied is not None:
@@ -7320,6 +7379,7 @@ class SupercoreCheckin(Star):
                 return error_response("请填写有效的所有者 QQ", status_code=400)
             headers = parse_headers(content)
             metadata = await verify_owner(headers, owner, scope=self._activity_scope())
+            await self._panel_login.cancel_owner(owner)
             await self._cancel_login(owner)
             self.credentials.save(owner, headers, consent_at=timeutil.now().isoformat(), **metadata)
             headers.clear()
@@ -7341,6 +7401,7 @@ class SupercoreCheckin(Star):
             owner = payload.get("owner_qq") if isinstance(payload, dict) else None
             if not isinstance(owner, str):
                 return error_response("请填写所有者 QQ", status_code=400)
+            await self._panel_login.cancel_owner(owner)
             return json_response({"deleted": await self._delete_credential(owner)})
         except CredentialError:
             return error_response("凭证删除失败", status_code=503)
