@@ -333,7 +333,13 @@ def test_notification_person_toggle_is_bound_and_focusable():
     # 卡片自身不再有内边距，改由头部按钮与正文分别控制。
     person = css.split(".notify-person {", 1)[1].split("}", 1)[0]
     assert "padding: 0" in person
+    # 边框必须画在卡片本体上：头部按钮悬停时会铺自己的背景，
+    # 若只用 inset 阴影描边，悬停时头部那一段边框就会被盖掉。
+    assert "border: 1px solid var(--line)" in person
     toggle = css.split(".notify-person-toggle {", 1)[1].split("}", 1)[0]
     assert "padding: 12px 14px" in toggle
+    # 悬停不能用与卡片同色的实底，否则整块头部连同轮廓一起糊掉。
+    hover = css.split(".notify-person-toggle:hover {", 1)[1].split("}", 1)[0]
+    assert "color-mix" in hover
     body = css.split(".notify-person-body {", 1)[1].split("}", 1)[0]
     assert "padding: 0 16px 14px" in body
