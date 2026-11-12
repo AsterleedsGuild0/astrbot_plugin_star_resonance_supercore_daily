@@ -43,8 +43,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
-    "credential_check_enabled": True,
-    "credential_check_interval_minutes": 30,
+    "credential_check_enabled": False,
+    "credential_check_interval_minutes": 60,
     "activity_start": "",
     "activity_end": "",
     "activity_url": DEFAULT_ACTIVITY_URL,
@@ -535,10 +535,10 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError("链接巡检时刻最多设置 24 个")
     merged["activity_link_check_times"] = normalized_checks
 
-    credential_check_enabled = merged.get("credential_check_enabled", True)
+    credential_check_enabled = merged.get("credential_check_enabled", False)
     if type(credential_check_enabled) is not bool:
         raise SettingsError("凭证巡检开关必须是布尔值")
-    credential_check_interval = merged.get("credential_check_interval_minutes", 30)
+    credential_check_interval = merged.get("credential_check_interval_minutes", 60)
     if type(credential_check_interval) is int:
         normalized_credential_interval = credential_check_interval
     elif isinstance(credential_check_interval, str) and re.fullmatch(

@@ -282,11 +282,11 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">06</span>凭证巡检</legend>
                 <div class="schedule-card-content">
-                  <p class="section-note">按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。</p>
+                  <p class="section-note">默认关闭。开启后按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。巡检会按固定间隔反复请求活动接口，每份凭证每轮一次，请留意请求量与规律性。</p>
                   <div class="schedule-controls">
                     <div class="schedule-enable-row credential-check-row">
                       <div class="switch-list">
-                        <button class="switch" type="button" id="credential-check-enabled" role="switch" aria-checked="true" data-schedule-switch="credential_check_enabled">
+                        <button class="switch" type="button" id="credential-check-enabled" role="switch" aria-checked="false" data-schedule-switch="credential_check_enabled">
                           <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                           <span class="switch-label">启用凭证巡检</span>
                         </button>
@@ -298,7 +298,7 @@
                     </div>
                   </div>
                   <div class="schedule-footer">
-                    <small class="field-note">默认每 30 分钟巡检一次；关闭开关会暂停巡检，间隔设置保留。</small>
+                    <small class="field-note">默认关闭；开启后默认每 60 分钟巡检一次。关闭开关会暂停巡检，间隔设置保留。</small>
                     <p class="notify-warn" id="credential-check-note" hidden></p>
                   </div>
                 </div>

@@ -3406,7 +3406,7 @@ function fillSchedule() {
   renderLinkChecks();
   const credentialInterval = $("credential-check-interval");
   if (credentialInterval && !credentialInterval.dataset.dirty) {
-    credentialInterval.value = settings.credential_check_interval_minutes ?? 30;
+    credentialInterval.value = settings.credential_check_interval_minutes ?? 60;
   }
   syncCredentialCheckSaveButton();
   for (const kind of ["claim", "supercore"]) {
@@ -3506,7 +3506,7 @@ function syncCredentialCheckSaveButton() {
   const button = $("credential-check-save");
   const input = $("credential-check-interval");
   if (!button || !input) return;
-  const saved = state.overview?.settings?.credential_check_interval_minutes ?? 30;
+  const saved = state.overview?.settings?.credential_check_interval_minutes ?? 60;
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
 }
 

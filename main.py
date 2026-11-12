@@ -66,7 +66,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.0"
+PLUGIN_VERSION = "v0.29.1"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -792,9 +792,10 @@ class SupercoreCheckin(Star):
 
     def _next_credential_check(self, now: datetime) -> datetime | None:
         settings = self.store.settings_snapshot()
-        if settings.get("credential_check_enabled") is False:
+        # 默认关闭：巡检会按固定间隔反复请求活动接口，交由管理员显式开启。
+        if not settings.get("credential_check_enabled"):
             return None
-        interval = int(settings.get("credential_check_interval_minutes") or 30)
+        interval = int(settings.get("credential_check_interval_minutes") or 60)
         return now + timedelta(minutes=interval)
 
     def _next_month_end_reset(self, now: datetime) -> datetime | None:
@@ -4510,6 +4511,12 @@ class SupercoreCheckin(Star):
                 return
         if kind == "invalid_credential":
             if self.store.notice_sent_ever(owner, kind):
+                return
+            # 沿用小队出口的成员校验：Bot 或 @ 对象已不在群时不发，也不记成已通知。
+            members = await self._cached_group_members(platform_id, group_id)
+            self_id = await self._cached_self_id(platform_id)
+            present = {str(item.get("user_id")) for item in members or []}
+            if not self_id or self_id not in present or str(notify_qq) not in present:
                 return
         elif self.store.notice_sent(owner, kind, day=today):
             return
