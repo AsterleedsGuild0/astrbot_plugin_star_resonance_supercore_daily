@@ -113,6 +113,13 @@ def test_search_bars_reuse_the_binding_page_control():
         assert "hidden" in tag
     # 通知页的搜索框跟着「群设置优先」那一行渲染，初始隐藏由 JS 控制。
     assert 'id="notify-search-bar"' not in index
+    # 「群设置优先」那一行是 680px switcher 的兄弟节点：先关掉 switcher 再开这一行，
+    # 它才能撑满面板宽度，把搜索框送到屏幕最右侧。若被塞进 switcher 里，开合标签会差 1。
+    switcher_at = app.index('<div class="notify-view-switcher">')
+    priority_at = app.index('<div class="notify-view-priority-row">')
+    assert switcher_at < priority_at
+    segment = app[switcher_at:priority_at]
+    assert segment.count("<div") - segment.count("</div>") == 0
 
     css = CSS.read_text(encoding="utf-8")
     # 页面级搜索条仍然靠右；小队页把它塞进工具栏，通知页塞进「群设置优先」那一行。
