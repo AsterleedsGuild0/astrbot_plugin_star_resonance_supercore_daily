@@ -3408,7 +3408,12 @@ function fillSchedule() {
   if (credentialInterval && !credentialInterval.dataset.dirty) {
     credentialInterval.value = settings.credential_check_interval_minutes ?? 60;
   }
+  const credentialJitter = $("credential-check-jitter");
+  if (credentialJitter && !credentialJitter.dataset.dirty) {
+    credentialJitter.value = settings.credential_check_jitter_minutes ?? 20;
+  }
   syncCredentialCheckSaveButton();
+  syncCredentialCheckJitterSaveButton();
   for (const kind of ["claim", "supercore"]) {
     // 未点“保存”的提前分钟数不能被其它设置的实时保存回滚。
     const before = $(`${kind}-before-minutes`);
@@ -3501,12 +3506,20 @@ function syncClaimSaveButton(kind = "claim") {
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
 }
 
-/** 凭证巡检间隔只有点右侧“保存”才提交。 */
+/** 凭证巡检间隔与随机波动只有点各自右侧“保存”才提交。 */
 function syncCredentialCheckSaveButton() {
   const button = $("credential-check-save");
   const input = $("credential-check-interval");
   if (!button || !input) return;
   const saved = state.overview?.settings?.credential_check_interval_minutes ?? 60;
+  button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
+}
+
+function syncCredentialCheckJitterSaveButton() {
+  const button = $("credential-check-jitter-save");
+  const input = $("credential-check-jitter");
+  if (!button || !input) return;
+  const saved = state.overview?.settings?.credential_check_jitter_minutes ?? 20;
   button.disabled = !input.dataset.dirty || Number(input.value) === Number(saved);
 }
 
@@ -3527,6 +3540,32 @@ async function saveCredentialCheckInterval() {
     showToast(`凭证巡检间隔已保存为 ${value} 分钟`);
   }
   syncCredentialCheckSaveButton();
+}
+
+async function saveCredentialCheckJitter() {
+  const button = $("credential-check-jitter-save");
+  const input = $("credential-check-jitter");
+  const value = Number(input.value);
+  if (!Number.isInteger(value) || value < 0 || value > 1440) {
+    $("schedule-error").textContent = "凭证巡检随机波动必须是 0 到 1440 分钟的整数";
+    return;
+  }
+  // 与服务端同一条约束：波动不能吃掉整个间隔。
+  const interval = state.overview?.settings?.credential_check_interval_minutes ?? 60;
+  if (value >= interval) {
+    $("schedule-error").textContent = `随机波动必须小于巡检间隔（当前 ${interval} 分钟）`;
+    return;
+  }
+  button.disabled = true;
+  $("schedule-error").textContent = "";
+  const saved = await patchSchedule("credential_check_jitter_minutes", value);
+  if (saved) {
+    delete input.dataset.dirty;
+    showToast(
+      value === 0 ? "随机波动已关闭，将按固定间隔巡检" : `随机波动已保存为 ±${value} 分钟`
+    );
+  }
+  syncCredentialCheckJitterSaveButton();
 }
 
 /** 没有提醒时刻时保留原选择，但禁止再次选择跟随模式。 */
@@ -4123,6 +4162,13 @@ $("credential-check-interval").addEventListener("input", (event) => {
   syncCredentialCheckSaveButton();
 });
 $("credential-check-save").addEventListener("click", saveCredentialCheckInterval);
+
+$("credential-check-jitter").addEventListener("input", (event) => {
+  event.target.dataset.dirty = "true";
+  $("schedule-error").textContent = "";
+  syncCredentialCheckJitterSaveButton();
+});
+$("credential-check-jitter-save").addEventListener("click", saveCredentialCheckJitter);
 
 $("time-add").addEventListener("click", () => {
   const value = $("time-input").value;

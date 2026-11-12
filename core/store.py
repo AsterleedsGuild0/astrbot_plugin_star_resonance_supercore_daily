@@ -45,6 +45,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "activity_link_check_times": ["12:00", "18:00"],
     "credential_check_enabled": False,
     "credential_check_interval_minutes": 60,
+    "credential_check_jitter_minutes": 20,
     "activity_start": "",
     "activity_end": "",
     "activity_url": DEFAULT_ACTIVITY_URL,
@@ -552,6 +553,23 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
         raise SettingsError("凭证巡检间隔必须在 1 到 1440 分钟之间")
     merged["credential_check_enabled"] = credential_check_enabled
     merged["credential_check_interval_minutes"] = credential_check_interval
+
+    # 随机波动：每轮在 ±jitter 分钟内随机偏移，避免固定间隔形成自动化特征。
+    credential_check_jitter = merged.get("credential_check_jitter_minutes", 20)
+    if type(credential_check_jitter) is int:
+        normalized_jitter = credential_check_jitter
+    elif isinstance(credential_check_jitter, str) and re.fullmatch(
+        r"[+-]?\d+", credential_check_jitter.strip()
+    ):
+        normalized_jitter = int(credential_check_jitter.strip())
+    else:
+        raise SettingsError("凭证巡检随机波动必须是整数")
+    if not 0 <= normalized_jitter <= 1440:
+        raise SettingsError("凭证巡检随机波动必须在 0 到 1440 分钟之间")
+    # 波动不能吃掉整个间隔，否则间隔失效、退化成无规律请求。
+    if normalized_jitter >= credential_check_interval:
+        raise SettingsError("凭证巡检随机波动必须小于巡检间隔")
+    merged["credential_check_jitter_minutes"] = normalized_jitter
 
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""

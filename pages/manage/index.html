@@ -282,7 +282,7 @@
               <fieldset class="schedule-card">
                 <legend><span class="schedule-index">06</span>凭证巡检</legend>
                 <div class="schedule-card-content">
-                  <p class="section-note">默认关闭。开启后按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。巡检会按固定间隔反复请求活动接口，每份凭证每轮一次，请留意请求量与规律性。</p>
+                  <p class="section-note">默认关闭。开启后按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。每轮会在随机波动范围内偏移，避免固定间隔形成明显的自动化特征，但仍会按凭证数量产生请求，请留意请求量。</p>
                   <div class="schedule-controls">
                     <div class="schedule-enable-row credential-check-row">
                       <div class="switch-list">
@@ -295,10 +295,14 @@
                         <label class="field schedule-number"><span>巡检间隔（分钟）</span><input type="number" id="credential-check-interval" min="1" max="1440" step="1" inputmode="numeric" /></label>
                         <button class="btn btn-primary" type="button" id="credential-check-save">保存</button>
                       </div>
+                      <div class="inline-field">
+                        <label class="field schedule-number"><span>随机波动（±分钟）</span><input type="number" id="credential-check-jitter" min="0" max="1440" step="1" inputmode="numeric" /></label>
+                        <button class="btn btn-primary" type="button" id="credential-check-jitter-save">保存</button>
+                      </div>
                     </div>
                   </div>
                   <div class="schedule-footer">
-                    <small class="field-note">默认关闭；开启后默认每 60 分钟巡检一次。关闭开关会暂停巡检，间隔设置保留。</small>
+                    <small class="field-note">默认关闭；开启后默认每 60 分钟巡检一次，并在 ±20 分钟内随机偏移。波动设为 0 即固定间隔。关闭开关会暂停巡检，间隔与波动设置保留。</small>
                     <p class="notify-warn" id="credential-check-note" hidden></p>
                   </div>
                 </div>

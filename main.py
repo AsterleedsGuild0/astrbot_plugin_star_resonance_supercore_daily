@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import secrets
 import time
@@ -66,7 +67,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.1"
+PLUGIN_VERSION = "v0.29.2"
 COMMAND_GROUP = "超核"
 # 提前执行命令与被动回复；扫码轮询独立任务，不阻塞高优先级事件处理。
 # 凭证交互停止后续传播，防止同意回复被 LLM 或其他插件继续处理。
@@ -796,7 +797,12 @@ class SupercoreCheckin(Star):
         if not settings.get("credential_check_enabled"):
             return None
         interval = int(settings.get("credential_check_interval_minutes") or 60)
-        return now + timedelta(minutes=interval)
+        # 每轮在 ±jitter 分钟内随机偏移，避免固定间隔形成明显的自动化特征。
+        jitter = int(settings.get("credential_check_jitter_minutes") or 0)
+        offset = interval
+        if jitter > 0:
+            offset = max(1, interval + random.randint(-jitter, jitter))
+        return now + timedelta(minutes=offset)
 
     def _next_month_end_reset(self, now: datetime) -> datetime | None:
         value = self.store.settings_snapshot().get("month_end_reset_time") or ""
@@ -6082,7 +6088,7 @@ class SupercoreCheckin(Star):
             "fallback_claim": {"fallback_claim_time", "fallback_daily_enabled", "fallback_supercore_enabled", "daily_claim_enabled", "supercore_rewards_enabled"},
             "monthly_summary": {"monthly_summary_time"},
             "month_end_reset": {"month_end_reset_time"},
-            "credential_check": {"credential_check_enabled", "credential_check_interval_minutes"},
+            "credential_check": {"credential_check_enabled", "credential_check_interval_minutes", "credential_check_jitter_minutes"},
             "activity_link_check": {"activity_link_check_times"},
         }
         self._scheduler.reschedule({name for name, keys in schedules.items() if keys & payload.keys()})
