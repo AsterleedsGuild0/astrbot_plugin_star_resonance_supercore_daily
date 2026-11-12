@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和奖励，在 QQ 群提醒未签到的队员，并生成状态、档位恭喜和月度总结卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.29.3-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.29.4-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
 
 适用平台：`aiocqhttp`（OneBot 11） · AstrBot 版本要求：`>=4.27.2,<5` · 运行时依赖：`aiohttp`、`cryptography>=44.0.3`、`Pillow>=10.0`（见 [`requirements.txt`](requirements.txt)）
 
