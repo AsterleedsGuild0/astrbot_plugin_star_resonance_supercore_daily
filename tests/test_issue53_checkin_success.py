@@ -10,7 +10,7 @@ from core.store import Store
 from test_fallback_claims import full_quota, prepare as fallback_setup
 from test_notify_delivery import GROUP_A, GROUP_B, bind, members, set_bot_members, subscribe
 from test_plugin_smoke import FakeEvent, consume, panel_call
-from test_server_team_flow import CAPTAIN, OWNER, create, mentions, save, setup, texts
+from test_server_team_flow import CAPTAIN, CROSS, OWNER, create, mentions, save, setup, texts
 from test_silent_mode import (
     PERSONAL_OWNER, FakeClient, envelope, group_event, quota, run_claims,
     save_credential, setup as personal_setup, team_info,
@@ -159,6 +159,79 @@ def test_team_and_personal_actual_claims_are_combined_per_group(tmp_path, monkey
         assert CAPTAIN not in mentions(module, message)
         await plugin._run_claims()
         assert len(context.sent) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("personal_first", [False, True])
+@pytest.mark.parametrize("team_left,personal_dnd,expected", [
+    (True, False, True),
+    (False, True, True),
+    (False, False, True),
+    (True, True, False),
+])
+def test_same_qq_uses_any_eligible_success_source(
+    tmp_path, monkeypatch, personal_first, team_left, personal_dnd, expected,
+):
+    module, plugin, context, _, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        if team_left:
+            plugin.store.leave_team(team["team_id"], OWNER)
+        enable(plugin, OWNER)
+        subscribe(plugin, OWNER, GROUP_A)
+        if personal_dnd:
+            plugin.store.update_user_settings(PLATFORM, PERSONAL_OWNER, workday_dnd=True)
+        team_source = (team["team_id"], PLATFORM, GROUP_A, OWNER, OWNER)
+        personal_source = (None, PLATFORM, GROUP_A, PERSONAL_OWNER, OWNER)
+        successes = [personal_source, team_source] if personal_first else [team_source, personal_source]
+        context.sent.clear()
+
+        await plugin._notify_checkin_successes(successes, "2026-11-09")
+        if expected:
+            assert len(context.sent) == 1
+            assert mentions(module, context.sent[0][1]) == [OWNER]
+            assert texts(module, context.sent[0][1]).strip() == "今日签到积分已自动领取。"
+        else:
+            assert context.sent == []
+
+        # 同一天即使解除拦截或重复处理也不补发、不重复 @。
+        plugin.store.update_user_settings(PLATFORM, PERSONAL_OWNER, workday_dnd=False)
+        await plugin._notify_checkin_successes(successes, "2026-11-09")
+        assert len(context.sent) == int(expected)
+
+    asyncio.run(scenario())
+
+
+def test_scheduled_team_and_personal_claims_for_same_qq(tmp_path, monkeypatch):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=8)
+    plugin.store.update_settings({"auto_team_rewards": False})
+
+    async def scenario():
+        team = await create(plugin)
+        plugin.store.map_member(team["team_id"], "11", CROSS, context.get_platform_inst(PLATFORM).bot.members)
+        plugin.store.leave_team(team["team_id"], CROSS)
+        subscribe(plugin, CROSS, GROUP_A)
+        enable(plugin, CROSS)
+        save_credential(plugin, owner=PERSONAL_OWNER, initiator_qq=CROSS, team_id=82002)
+        personal_http = FakeClient()
+        personal_http.responses = [team_info(PERSONAL_OWNER, team_id=82002), quota(1), envelope({"ret": 0}), quota(0)]
+        original_post = http.post
+
+        def post(url, **kwargs):
+            if str(kwargs.get("headers", {}).get("T-OPENID", "")).startswith("SYNTHETIC_OPENID"):
+                return personal_http.post(url, **kwargs)
+            return original_post(url, **kwargs)
+
+        http.post = post
+        context.sent.clear()
+        await plugin._run_claims()
+        assert OWNER in http.daily_done and personal_http.responses == []
+        assert len(context.sent) == 1
+        assert context.sent[0][0] == f"{PLATFORM}:GroupMessage:{GROUP_A}"
+        assert mentions(module, context.sent[0][1]) == [CROSS]
+        assert texts(module, context.sent[0][1]).strip() == "今日签到积分已自动领取。"
 
     asyncio.run(scenario())
 
