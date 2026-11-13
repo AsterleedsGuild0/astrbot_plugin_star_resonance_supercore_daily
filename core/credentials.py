@@ -184,6 +184,24 @@ IDENTITY_ROLE_FIELDS = (
     "device",
 )
 
+# 星痕共鸣（game_code="bpm"、活动 gid="1488"）各游戏渠道在 amp2.RoleSrv/GetRecentRoleList
+# 正常返回（ret=0）时携带的规范 game_app_id 常量：
+# - "qq": QQ 渠道（1112123139，多份 QQ 凭证安卓/iOS 角色列表及成功领取写请求反复观测）；
+# - "wx": 微信渠道（wx5f5e2ad064dcdefc，维护者本人微信绑定角色列表实测返回）。
+# 仅用于本游戏 QQ / 微信两个渠道在 GetRecentRoleList 返回 300015、522109 本人项唯一且六项身份字段
+# 与已存角色一致、但缺少已核验规范 game_app_id 时的临时组包回退；不得混用登录授权服务 appid、
+# 活动 gid=1488 或个人 gameGopenid，也不得将常量回退值标记为 role_app_id_verified=True 或写回凭证。
+GAME_CHANNEL_APP_IDS: dict[str, str] = {
+    "qq": "1112123139",
+    "wx": "wx5f5e2ad064dcdefc",
+}
+_QQ_GAME_OPENID_RE = re.compile(r"^[0-9A-F]{32}$")
+_WX_GAME_OPENID_RE = re.compile(r"^o[A-Za-z0-9_-]{27}$")
+_HEADER_ACCOUNT_CHANNELS: dict[str, str] = {
+    "qc": "qq",
+    "wx": "wx",
+}
+
 
 def same_role_identity(first: dict, second: dict) -> bool:
     if not first or not second:
@@ -195,6 +213,63 @@ def same_role_identity(first: dict, second: dict) -> bool:
         and first[field] == second[field]
         for field in IDENTITY_ROLE_FIELDS
     )
+
+
+def infer_game_channel(
+    role: dict | None, headers: dict | None = None
+) -> str | None:
+    """Determine the game role channel ('qq' or 'wx'), or None when unsupported.
+
+    Priority:
+    1. Game role's own game_open_id SDK OpenID format when unambiguous
+       (QQ Connect 32-char uppercase hex vs WeChat Open Platform 28-char 'o'-prefixed ID),
+       provided headers (when supplied) belong to a supported login type ('qc' / 'wx').
+    2. Credential login header T-ACCOUNT-TYPE ('qc' -> 'qq', 'wx' -> 'wx').
+    Any other channel returns None.
+    """
+    header_channel: str | None = None
+    if headers is not None:
+        if not isinstance(headers, dict):
+            return None
+        if "T-ACCOUNT-TYPE" in headers:
+            raw_type = headers.get("T-ACCOUNT-TYPE")
+            if not isinstance(raw_type, str) or raw_type not in _HEADER_ACCOUNT_CHANNELS:
+                return None
+            header_channel = _HEADER_ACCOUNT_CHANNELS[raw_type]
+    if isinstance(role, dict):
+        game_open_id = role.get("game_open_id")
+        if isinstance(game_open_id, str) and game_open_id:
+            if _QQ_GAME_OPENID_RE.fullmatch(game_open_id):
+                return "qq"
+            if _WX_GAME_OPENID_RE.fullmatch(game_open_id):
+                return "wx"
+    return header_channel
+
+
+def channel_fallback_role(
+    record: dict | None, member_role: dict | None
+) -> tuple[dict, str] | None:
+    """Assemble an unverified claim role from 522109 self_mate + channel constant app ID.
+
+    Requires all six identity fields of member_role to match record['role'], and
+    supports only QQ ('qq') and WeChat ('wx') channels.
+    """
+    if not isinstance(record, dict) or not isinstance(member_role, dict):
+        return None
+    try:
+        live_role = _role(member_role)
+        saved_role = _role(record.get("role") or {})
+    except CredentialError:
+        return None
+    if not live_role or not saved_role or not same_role_identity(live_role, saved_role):
+        return None
+    headers = record.get("headers")
+    if not isinstance(headers, dict):
+        return None
+    channel = infer_game_channel(live_role, headers)
+    if channel not in GAME_CHANNEL_APP_IDS:
+        return None
+    return {**live_role, "game_app_id": GAME_CHANNEL_APP_IDS[channel]}, channel
 
 
 def verified_fallback_role(
@@ -1147,6 +1222,7 @@ async def resolve_claim_role(
     client=None,
     scope: dict,
     fallback_role: dict | None = None,
+    on_fallback=None,
 ) -> dict:
     """Read the canonical role from GetRecentRoleList."""
     headers = _headers(headers)
@@ -1162,6 +1238,7 @@ async def resolve_claim_role(
                 client=session,
                 scope=scope,
                 fallback_role=clean_fallback or None,
+                on_fallback=on_fallback,
             )
     url = "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList"
     request_headers = {
@@ -1209,6 +1286,8 @@ async def resolve_claim_role(
             and clean_fallback["game_app_id"]
             and same_role_identity(role, clean_fallback)
         ):
+            if callable(on_fallback):
+                on_fallback()
             return {**role, "game_app_id": clean_fallback["game_app_id"]}
         raise CredentialError("activity", "recent_role_unavailable")
     if not isinstance(payload, dict) or not _zero(payload.get("ret")):

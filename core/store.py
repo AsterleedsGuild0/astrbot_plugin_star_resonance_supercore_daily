@@ -172,6 +172,8 @@ def _empty_state(month: str) -> dict[str, Any]:
         "probes": {},
         # 个人超核专属奖励按天去重：supercore_rewards[day][owner][task_id] = {...}
         "supercore_rewards": {},
+        # 渠道常量 game_app_id 回退被领取接口拒绝后按天停止常量重试：channel_appid_rejected[day][owner] = at
+        "channel_appid_rejected": {},
     }
 
 
@@ -2412,6 +2414,29 @@ class Store:
             bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
             self._save_state()
 
+    def channel_appid_rejected(self, owner_qq: str, day: str | None = None) -> bool:
+        """当天该 owner 的渠道常量 game_app_id 回退是否已被领取接口明确拒绝。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            return str(owner_qq) in self.state.get("channel_appid_rejected", {}).get(
+                day, {}
+            )
+
+    def record_channel_appid_rejected(
+        self, owner_qq: str, day: str | None = None
+    ) -> None:
+        """记录当天该 owner 渠道常量回退领取被拒，停止当天后续常量重试并清理历史日期桶。"""
+        with self._locked():
+            day = day or timeutil.today(self._clock())
+            all_days = self.state.setdefault("channel_appid_rejected", {})
+            for stale_day in [d for d in list(all_days) if d < day]:
+                all_days.pop(stale_day, None)
+            bucket = all_days.setdefault(day, {})
+            owner_key = str(owner_qq)
+            if owner_key not in bucket:
+                bucket[owner_key] = self._clock().isoformat(timespec="seconds")
+                self._save_state()
+
     def migrate_owner_state(self, old_owner: str, new_owner: str) -> None:
         """微信无小队凭证加入小队后，将所有者从授权 openid 迁移到活动 uid（个人设置、超核身份、奖励时刻、领取台账），不留两份。"""
         old_key = str(old_owner or "").strip()
@@ -2480,7 +2505,7 @@ class Store:
                     if isinstance(target_map, dict):
                         for k, v in old_map.items():
                             target_map.setdefault(k, copy.deepcopy(v))
-            for section in ("probes", "team_checks"):
+            for section in ("probes", "team_checks", "channel_appid_rejected"):
                 for day_bucket in (self.state.get(section) or {}).values():
                     if not isinstance(day_bucket, dict) or old_key not in day_bucket:
                         continue

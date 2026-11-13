@@ -20,12 +20,14 @@ from .claims import (
     SUPERCORE_EXCLUSIVE_FLOW_KEYS,
     SUPERCORE_REWARD_TASK_IDS,
     claim_outcome,
+    is_appid_rejection_payload,
     supercore_identity_from_payload,
 )
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, _wx_uid,
-    activity_scope, refresh_wechat_token, request_activity, resolve_claim_role,
-    role_from_member, verified_fallback_role,
+    activity_scope, channel_fallback_role, refresh_wechat_token,
+    request_activity, resolve_claim_role, role_from_member,
+    verified_fallback_role,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -686,6 +688,10 @@ class ActivityService:
 
         check_deadline()
         claim_day = timeutil.today(self.clock())
+        constant_channel = record.get("_channel_constant_fallback")
+        owner_key = str(record["owner_qq"])
+        if constant_channel and self.store.channel_appid_rejected(owner_key, claim_day):
+            raise ActivityError("recent_role_unavailable")
         scope = self.scope()
         payload = await request_activity(
             record["headers"],
@@ -716,12 +722,23 @@ class ActivityService:
                 )
         if status == "invalid_credential":
             await self._invalidate_credential(record, team_id)
+        elif constant_channel and is_appid_rejection_payload(payload):
+            self.store.record_channel_appid_rejected(owner_key, claim_day)
+            if status not in {"failed", "no_role", "recent_role_unavailable"}:
+                status = "failed"
+            logger.info(
+                "[超核签到] 渠道常量回退领取被拒，当天停止常量重试 owner=%s channel=%s flow=%s status=%s",
+                owner_key,
+                constant_channel,
+                flow_id,
+                status,
+            )
         self._record_supercore_identity_from_payload(
             record, flow_id, payload, scope=scope, team_id=team_id
         )
         if status in {"ineligible", "not_supercore"}:
             self.store.record_flow_ineligible(
-                str(record["owner_qq"]), int(flow_id), claim_day, status
+                owner_key, int(flow_id), claim_day, status
             )
         return status
 
@@ -754,6 +771,90 @@ class ActivityService:
                 logger.info("[超核签到] stage=invalid_credential_notice success=false")
         return True
 
+    async def _claim_role_info(
+        self,
+        record: dict,
+        role: dict | None = None,
+        team_id: str | None = None,
+        *,
+        has_team_self: bool = False,
+        claim_day: str | None = None,
+        fallback_source_record: dict | None = None,
+    ) -> tuple[dict, str | None]:
+        source_record = (
+            fallback_source_record if fallback_source_record is not None else record
+        )
+        owner = str(
+            record.get("owner_qq") or source_record.get("owner_qq") or ""
+        ).strip()
+        day = claim_day or timeutil.today(self.clock())
+        fallback_role: dict | None = None
+        constant_channel: str | None = None
+        if has_team_self:
+            fallback_role = verified_fallback_role(source_record, role)
+            if fallback_role is None and (
+                not owner or not self.store.channel_appid_rejected(owner, day)
+            ):
+                channel_fallback = channel_fallback_role(source_record, role)
+                if channel_fallback is not None:
+                    fallback_role, constant_channel = channel_fallback
+        used_fallback = False
+
+        def mark_fallback() -> None:
+            nonlocal used_fallback
+            used_fallback = True
+
+        try:
+            resolved = await resolve_claim_role(
+                record["headers"],
+                role,
+                client=self.client,
+                scope=self.scope(),
+                fallback_role=fallback_role,
+                on_fallback=mark_fallback,
+            )
+        except CredentialError as error:
+            if error.reason == "invalid_credential":
+                try:
+                    if await self._try_refresh_credential(record):
+                        used_fallback = False
+                        resolved = await resolve_claim_role(
+                            record["headers"],
+                            role,
+                            client=self.client,
+                            scope=self.scope(),
+                            fallback_role=fallback_role,
+                            on_fallback=mark_fallback,
+                        )
+                    else:
+                        raise error
+                except CredentialError as retry_error:
+                    error = retry_error
+                else:
+                    error = None
+            if error is not None:
+                if error.reason == "invalid_credential":
+                    try:
+                        await self._invalidate_credential(record, team_id)
+                    except (CredentialError, OSError, TeamError):
+                        raise ActivityError("storage") from None
+                    raise ActivityError("invalid_credential") from None
+                if error.reason == "recent_role_unavailable":
+                    raise ActivityError("recent_role_unavailable") from None
+                if error.category == "identity":
+                    raise ActivityError("missing_role") from None
+                raise ActivityError(
+                    "network" if error.category == "network" else "activity"
+                ) from None
+        if used_fallback and constant_channel is not None:
+            logger.info(
+                "[超核签到] 角色列表返回 300015，使用游戏渠道常量回退 owner=%s channel=%s fallback=channel_constant",
+                owner,
+                constant_channel,
+            )
+            return resolved, constant_channel
+        return resolved, None
+
     async def _claim_role(
         self,
         record: dict,
@@ -762,43 +863,10 @@ class ActivityService:
         *,
         has_team_self: bool = False,
     ) -> dict:
-        fallback_role = (
-            verified_fallback_role(record, role) if has_team_self else None
+        resolved, _ = await self._claim_role_info(
+            record, role, team_id, has_team_self=has_team_self
         )
-        try:
-            return await resolve_claim_role(
-                record["headers"],
-                role,
-                client=self.client,
-                scope=self.scope(),
-                fallback_role=fallback_role,
-            )
-        except CredentialError as error:
-            if error.reason == "invalid_credential":
-                try:
-                    if await self._try_refresh_credential(record):
-                        return await resolve_claim_role(
-                            record["headers"],
-                            role,
-                            client=self.client,
-                            scope=self.scope(),
-                            fallback_role=fallback_role,
-                        )
-                except CredentialError as retry_error:
-                    error = retry_error
-            if error.reason == "invalid_credential":
-                try:
-                    await self._invalidate_credential(record, team_id)
-                except (CredentialError, OSError, TeamError):
-                    raise ActivityError("storage") from None
-                raise ActivityError("invalid_credential") from None
-            if error.reason == "recent_role_unavailable":
-                raise ActivityError("recent_role_unavailable") from None
-            if error.category == "identity":
-                raise ActivityError("missing_role") from None
-            raise ActivityError(
-                "network" if error.category == "network" else "activity"
-            ) from None
+        return resolved
 
     async def check_credential(self, owner_qq: str) -> bool:
         """Read the team-info flow once to verify a stored credential.
@@ -915,16 +983,31 @@ class ActivityService:
                             identity = _team_snapshot(business, record)["identity"]
                             if identity is None:
                                 raise ActivityError("missing_role")
-                            identity["role"] = await self._claim_role(
+                            resolved_role, constant_channel = await self._claim_role_info(
                                 record, identity["role"], team_id, has_team_self=True
                             )
-                            self.credentials.update_identity(
-                                owner,
-                                expected_headers=record["headers"],
-                                role_app_id_verified=True,
-                                **identity,
-                            )
-                            record = self.credentials.usable(owner)
+                            if constant_channel is None:
+                                identity["role"] = resolved_role
+                                self.credentials.update_identity(
+                                    owner,
+                                    expected_headers=record["headers"],
+                                    role_app_id_verified=True,
+                                    **identity,
+                                )
+                                record = self.credentials.usable(owner)
+                            else:
+                                fresh = self.credentials.usable(owner)
+                                record = (
+                                    {
+                                        **fresh,
+                                        "role": resolved_role,
+                                        "nickname": identity["nickname"],
+                                        "avatar": identity["avatar"],
+                                        "_channel_constant_fallback": constant_channel,
+                                    }
+                                    if fresh is not None
+                                    else None
+                                )
                             role_checked = True
                         if not record or not record.get("role"):
                             raise ActivityError("missing_role")
@@ -1004,10 +1087,12 @@ class ActivityService:
                     raise ActivityError("missing_role")
                 role_verified: bool | None = None
                 try:
-                    identity["role"] = await self._claim_role(
+                    resolved_role, constant_channel = await self._claim_role_info(
                         record, identity["role"], None, has_team_self=True
                     )
-                    role_verified = True
+                    if constant_channel is None:
+                        identity["role"] = resolved_role
+                        role_verified = True
                 except ActivityError:
                     pass
                 target_owner = self._apply_identity_update(
@@ -1053,6 +1138,7 @@ class ActivityService:
                 record = self.credentials.usable(actual_owner)
                 if record is None:
                     return "unknown"
+                prior_record = dict(record)
                 role = record.get("role") or {}
                 has_team_self = False
                 if not role and record.get("team_id") is not None:
@@ -1066,27 +1152,41 @@ class ActivityService:
                         actual_owner, record, identity
                     )
                     record = self.credentials.usable(actual_owner) or record
-                corrected_role = await self._claim_role(
-                    record, role, None, has_team_self=has_team_self
+                corrected_role, constant_channel = await self._claim_role_info(
+                    record,
+                    role,
+                    None,
+                    has_team_self=has_team_self,
+                    fallback_source_record=prior_record,
                 )
-                if (
-                    corrected_role != role
-                    or record.get("role_app_id_verified") is not True
-                ):
-                    self.credentials.update_identity(
-                        actual_owner,
-                        expected_headers=record["headers"],
-                        team_id=record.get("team_id"),
-                        team_name=record.get("team_name"),
-                        role=corrected_role,
-                        nickname=record.get("nickname", ""),
-                        avatar=record.get("avatar", ""),
-                        role_app_id_verified=True,
-                    )
-                fresh = self.credentials.usable(actual_owner)
-                if fresh is None:
-                    return "unknown"
-                record = fresh
+                if constant_channel is None:
+                    if (
+                        corrected_role != role
+                        or record.get("role_app_id_verified") is not True
+                    ):
+                        self.credentials.update_identity(
+                            actual_owner,
+                            expected_headers=record["headers"],
+                            team_id=record.get("team_id"),
+                            team_name=record.get("team_name"),
+                            role=corrected_role,
+                            nickname=record.get("nickname", ""),
+                            avatar=record.get("avatar", ""),
+                            role_app_id_verified=True,
+                        )
+                    fresh = self.credentials.usable(actual_owner)
+                    if fresh is None:
+                        return "unknown"
+                    record = fresh
+                else:
+                    fresh = self.credentials.usable(actual_owner)
+                    if fresh is None:
+                        return "unknown"
+                    record = {
+                        **fresh,
+                        "role": corrected_role,
+                        "_channel_constant_fallback": constant_channel,
+                    }
                 status = await self._write_outcome(record, flow_id)
                 if status == "invalid_credential":
                     try:
@@ -1556,17 +1656,38 @@ class ActivityService:
                             identity = _team_snapshot(business, record)["identity"]
                             if identity is None:
                                 raise ActivityError("missing_role")
-                            identity["role"] = await self._claim_role(
-                                record, identity["role"], team_id, has_team_self=True
+                            resolved_role, constant_channel = await self._claim_role_info(
+                                record,
+                                identity["role"],
+                                team_id,
+                                has_team_self=True,
+                                claim_day=claim_day,
                             )
-                            updated = self.credentials.update_identity(
-                                owner,
-                                expected_headers=record["headers"],
-                                role_app_id_verified=True,
-                                **identity,
-                            )
-                            fresh_record = self.credentials.usable(owner)
-                            if not updated or fresh_record is None:
+                            if constant_channel is None:
+                                identity["role"] = resolved_role
+                                updated = self.credentials.update_identity(
+                                    owner,
+                                    expected_headers=record["headers"],
+                                    role_app_id_verified=True,
+                                    **identity,
+                                )
+                                fresh_record = (
+                                    self.credentials.usable(owner) if updated else None
+                                )
+                            else:
+                                fresh_stored = self.credentials.usable(owner)
+                                fresh_record = (
+                                    {
+                                        **fresh_stored,
+                                        "role": resolved_role,
+                                        "nickname": identity["nickname"],
+                                        "avatar": identity["avatar"],
+                                        "_channel_constant_fallback": constant_channel,
+                                    }
+                                    if fresh_stored is not None
+                                    else None
+                                )
+                            if fresh_record is None:
                                 result["status"] = "no_credential"
                             else:
                                 record = fresh_record
@@ -1811,6 +1932,14 @@ class ActivityService:
                     fallback_day=timeutil.today(at) if fallback else None,
                 )
             for index, task in enumerate(selected):
+                if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
+                    actual_owner, timeutil.today(at)
+                ):
+                    for rest in selected[index:]:
+                        if on_progress is not None:
+                            on_progress(rest, None)
+                        finish(rest, "recent_role_unavailable")
+                    break
                 if fallback and not timeutil.within_claim_day(
                     self.clock(), timeutil.today(at),
                     self.store.settings_snapshot().get("month_end_reset_time") or "",
@@ -2117,6 +2246,20 @@ class ActivityService:
                 )
 
             for index, (task, flow_ids) in enumerate(plan):
+                if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
+                    str(record["owner_qq"]), timeutil.today(at)
+                ):
+                    for rest, _ in plan[index:]:
+                        if on_progress is not None:
+                            on_progress(rest, None)
+                        results.append(
+                            self._panel_result(
+                                member_id, rest, "recent_role_unavailable", at
+                            )
+                        )
+                        if on_progress is not None:
+                            on_progress(rest, "recent_role_unavailable")
+                    break
                 current_task_waited = False
                 status = "failed"
                 if on_progress is not None:
@@ -2229,15 +2372,28 @@ class ActivityService:
         identity = _team_snapshot(business, record)["identity"]
         if identity is None:
             raise ActivityError("missing_role")
-        identity["role"] = await self._claim_role(
+        resolved_role, constant_channel = await self._claim_role_info(
             record, identity["role"], team_id, has_team_self=True
         )
-        target_owner = self._apply_identity_update(
-            owner, record, identity, role_app_id_verified=True
-        )
-        fresh = self.credentials.usable(target_owner)
-        if fresh is None:
-            raise ActivityError("no_credential")
+        if constant_channel is None:
+            identity["role"] = resolved_role
+            target_owner = self._apply_identity_update(
+                owner, record, identity, role_app_id_verified=True
+            )
+            fresh = self.credentials.usable(target_owner)
+            if fresh is None:
+                raise ActivityError("no_credential")
+        else:
+            fresh_stored = self.credentials.usable(owner)
+            if fresh_stored is None:
+                raise ActivityError("no_credential")
+            fresh = {
+                **fresh_stored,
+                "role": resolved_role,
+                "nickname": identity["nickname"],
+                "avatar": identity["avatar"],
+                "_channel_constant_fallback": constant_channel,
+            }
         quota = await self._query(fresh, "quota", team_id)
         if team_id is not None:
             self._used(fresh)
@@ -2362,6 +2518,10 @@ class ActivityService:
                     if outcomes[flow] == "invalid_credential":
                         await self._invalidate_credential(record, team_id)
                         raise ActivityError("invalid_credential")
+                    if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
+                        owner, claim_day
+                    ):
+                        break
                 except (ActivityError, CredentialError):
                     for previous in sent:
                         if outcomes[previous] in receipt_statuses:

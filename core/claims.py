@@ -179,6 +179,45 @@ PANEL_REWARD_MESSAGES = {
     "invalid_credential": "凭证失效",
 }
 
+CHANNEL_APPID_REJECTED_CLAIM_MESSAGES = {
+    "failed": "角色服务暂不可用，按游戏渠道默认应用 ID 领取未被活动接口接受，今日不再用默认 ID 重试",
+    "no_role": "角色服务暂不可用，按游戏渠道默认应用 ID 领取未被活动接口接受，今日不再用默认 ID 重试",
+    "recent_role_unavailable": "角色服务未返回绑定或最近登录的游戏角色，且今日渠道默认应用 ID 已被活动接口拒绝、不再用默认 ID 重试，本次未发出领取请求",
+}
+
+CHANNEL_APPID_REJECTED_REWARD_MESSAGES = {
+    "failed": CHANNEL_APPID_REJECTED_CLAIM_MESSAGES["failed"],
+    "no_role": CHANNEL_APPID_REJECTED_CLAIM_MESSAGES["no_role"],
+    "recent_role_unavailable": CHANNEL_APPID_REJECTED_CLAIM_MESSAGES[
+        "recent_role_unavailable"
+    ],
+}
+
+_APPID_REJECTION_CODES = frozenset({50003, 300011, 300015, 300020})
+_APPID_REJECTION_MSG_HINTS = (
+    "appid",
+    "app_id",
+    "game_app_id",
+    "应用id",
+    "角色不存在",
+    "角色无效",
+    "角色错误",
+    "角色信息",
+    "未找到角色",
+    "未绑定角色",
+    "invalid role",
+    "role invalid",
+    "invalid appid",
+)
+_NON_APPID_40006_HINTS = (
+    "仅限超核",
+    "尚未满足条件",
+    "天数不足",
+    "登录游戏",
+    "已领",
+    "次数已用完",
+)
+
 # Known business codes are mapped conservatively. 40006 is flow- and msg-dependent
 # and is handled explicitly in `claim_outcome`, never mapped blindly to `already`.
 _BUSINESS_RESULTS = {
@@ -258,6 +297,41 @@ def claim_outcome(
             return "already"
         return "ineligible"
     return _BUSINESS_RESULTS.get(biz, "failed")
+
+
+def is_appid_rejection_payload(payload: object) -> bool:
+    """Return True when a write-flow response explicitly rejects the role / game_app_id."""
+    if not isinstance(payload, dict):
+        return False
+    outer = _code(payload.get("ret"))
+    if outer == 7001:
+        return False
+    if outer in _APPID_REJECTION_CODES:
+        return True
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (ValueError, TypeError):
+            business = None
+    biz = _code(business.get("ret")) if isinstance(business, dict) else None
+    err = _code(business.get("errCode")) if isinstance(business, dict) else None
+    if 7001 in (biz, err):
+        return False
+    if biz in _APPID_REJECTION_CODES or err in _APPID_REJECTION_CODES:
+        return True
+    if outer == 0 and biz == 0:
+        return False
+    outer_msg = payload.get("msg") if isinstance(payload.get("msg"), str) else ""
+    biz_msg = (
+        business.get("msg")
+        if isinstance(business, dict) and isinstance(business.get("msg"), str)
+        else ""
+    )
+    combined = f"{outer_msg} {biz_msg}".lower()
+    if any(hint in combined for hint in _NON_APPID_40006_HINTS):
+        return False
+    return any(hint in combined for hint in _APPID_REJECTION_MSG_HINTS)
 
 
 def supercore_identity_from_payload(payload: object) -> str | None:

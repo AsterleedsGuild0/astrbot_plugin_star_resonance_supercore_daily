@@ -34,6 +34,8 @@ from .core.binding import (
 from .core.claims import (
     AUTOMATIC_CLAIM_TASKS,
     AUTOMATIC_REWARD_TASKS,
+    CHANNEL_APPID_REJECTED_CLAIM_MESSAGES,
+    CHANNEL_APPID_REJECTED_REWARD_MESSAGES,
     CLAIM_MESSAGES,
     DEFAULT_PANEL_TASKS,
     PANEL_REWARD_MESSAGES,
@@ -67,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.8"
+PLUGIN_VERSION = "v0.29.9"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -77,10 +79,16 @@ SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
 })
 
 
-def _format_supercore_slot_failure_text(items: list[tuple[str, str]]) -> str:
+def _format_supercore_slot_failure_text(
+    items: list[tuple[str, str]], *, channel_appid_rejected: bool = False
+) -> str:
     grouped: dict[str, list[str]] = {}
     for task_id, status in items:
-        reason = PANEL_REWARD_MESSAGES.get(status, "失败")
+        reason = (
+            CHANNEL_APPID_REJECTED_REWARD_MESSAGES.get(status)
+            if channel_appid_rejected
+            else None
+        ) or PANEL_REWARD_MESSAGES.get(status, "失败")
         label = SUPERCORE_REWARD_LABELS.get(task_id, task_id)
         grouped.setdefault(reason, []).append(f"「{label}」")
     if len(grouped) == 1:
@@ -2783,13 +2791,20 @@ class SupercoreCheckin(Star):
         status = str(results[0].get("status") or "failed")
         if status not in CLAIM_MESSAGES:
             status = "failed"
+        owner = str(results[0].get("owner_qq") or "")
+        today = timeutil.today()
         if status == "claimed":
             members = await group_members(
                 self.context, team["platform_id"], team["group_id"]
             )
             team, _ = await self._refresh_team(team, members)
             await self._refresh_gifts(team, reuse_today_claim=True)
-        return status, CLAIM_MESSAGES[status]
+        message = (
+            CHANNEL_APPID_REJECTED_CLAIM_MESSAGES.get(status)
+            if self._channel_appid_rejection_active(owner, today)
+            else None
+        ) or CLAIM_MESSAGES[status]
+        return status, message
 
     def _registered_team_for(self, umo: str, qq: str) -> dict[str, Any] | None:
         """查找发送者在本群所属的已登记服务器小队（含退出提醒队列但仍对应的成员）。"""
@@ -2862,7 +2877,11 @@ class SupercoreCheckin(Star):
             actual_owner, manual_slot, status, day=today,
             tasks=result.get("tasks"), rewards=result.get("rewards"),
         )
-        message = CLAIM_MESSAGES[status]
+        message = (
+            CHANNEL_APPID_REJECTED_CLAIM_MESSAGES.get(status)
+            if self._channel_appid_rejection_active(actual_owner, today)
+            else None
+        ) or CLAIM_MESSAGES[status]
         if status in {"claimed", "already"}:
             return message
         activity_url = (
@@ -4523,6 +4542,16 @@ class SupercoreCheckin(Star):
         else:
             await self._deliver_personal_failure(*args, now_dt=now_dt)
 
+    def _channel_appid_rejection_active(self, owner: str, today: str) -> bool:
+        """当天该 owner 的渠道常量回退被拒且尚未取得核验角色时，通知写明拒绝原因。"""
+        if not owner or not self.store.channel_appid_rejected(owner, today):
+            return False
+        try:
+            record = self.credentials.get(owner)
+        except CredentialError:
+            record = None
+        return (record or {}).get("role_app_id_verified") is not True
+
     async def _deliver_personal_failure(
         self,
         owner: str,
@@ -4578,7 +4607,12 @@ class SupercoreCheckin(Star):
         if kind == "invalid_credential":
             text = "活动凭证已失效。" + self._login_prompt(umo, relogin=True)
         else:
-            text = f"{CLAIM_MESSAGES[kind]}（自动领取未完成，成功后不再提醒）"
+            reason_msg = (
+                CHANNEL_APPID_REJECTED_CLAIM_MESSAGES.get(kind)
+                if self._channel_appid_rejection_active(owner, today)
+                else None
+            ) or CLAIM_MESSAGES[kind]
+            text = f"{reason_msg}（自动领取未完成，成功后不再提醒）"
         sent = await self._send_chain(
             umo, [Comp.At(qq=notify_qq), Comp.Plain(f" {text}")]
         )
@@ -4987,7 +5021,10 @@ class SupercoreCheckin(Star):
         notice_key = f"supercore:slot:{schedule_slot or 'default'}"
         if self.store.notice_sent(owner, notice_key, day=today):
             return
-        text = _format_supercore_slot_failure_text(items)
+        text = _format_supercore_slot_failure_text(
+            items,
+            channel_appid_rejected=self._channel_appid_rejection_active(owner, today),
+        )
         umo = f"{platform_id}:GroupMessage:{target_group}"
         sent = await self._send_chain(
             umo, [Comp.At(qq=notify_qq), Comp.Plain(f" {text}")]
