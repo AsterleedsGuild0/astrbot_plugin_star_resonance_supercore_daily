@@ -132,6 +132,29 @@ def test_search_bars_reuse_the_binding_page_control():
     assert "@media (max-width: 720px)" in css
 
 
+def test_notification_priority_and_search_layout():
+    """说明框随文字收缩，搜索框靠右；小屏换行时仍能缩进视口。"""
+    css = CSS.read_text(encoding="utf-8")
+    section = css.split(".notify-view-priority-row {", 1)[1]
+    row, section = section.split("}", 1)
+    assert "flex-wrap: nowrap" in row
+    assert "align-items: flex-start" in row
+    assert "gap: 8px 12px" in row
+
+    priority = section.split(".notify-view-priority-row .notify-view-priority {", 1)[1].split("}", 1)[0]
+    assert "flex: 0 1 auto" in priority
+    assert "min-width: 0" in priority
+    search = section.split(".notify-view-priority-row .notify-search-bar {", 1)[1].split("}", 1)[0]
+    assert "margin-left: auto" in search
+    assert "min-width: 0" in search
+
+    mobile = section.split("@media (max-width: 720px) {", 1)[1].split("\n}", 1)[0]
+    mobile_row = mobile.split(".notify-view-priority-row {", 1)[1].split("}", 1)[0]
+    assert "flex-wrap: wrap" in mobile_row
+    assert "flex: 1 1 100%" in mobile
+    assert "width: 100%" in mobile
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
 def test_teams_page_filters_group_cards_by_name_or_group_id():
     run_node(r'''
