@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.10"
+PLUGIN_VERSION = "v0.29.11"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -289,6 +289,7 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         for name, handler, summary in (
             ("领奖提醒", "cmd_reward_notify", "设置领奖提示"),
             ("代领回执", "cmd_auto_claimed_notify", "设置代领成功回执"),
+            ("签到成功", "cmd_checkin_success_notify", "设置自动签到成功通知（默认关闭）"),
             ("超核失败提醒", "cmd_supercore_failure_notify", "设置超核奖励失败提醒"),
         )
     ),
@@ -443,6 +444,7 @@ class SupercoreCheckin(Star):
             on_credential_invalid=self._notify_invalid_credential,
         )
         self._invalid_notice_lock = asyncio.Lock()
+        self._checkin_success_lock = asyncio.Lock()
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -2995,6 +2997,12 @@ class SupercoreCheckin(Star):
         if result is not None:
             yield event.plain_result(result)
 
+    @_register_supercore_subcommand(notify_commands, "签到成功", priority=HANDLER_PRIORITY)
+    async def cmd_checkin_success_notify(self, event: AstrMessageEvent, action: str = ""):
+        result = self._personal_notify_command(event, action, "checkin_success", "签到成功")
+        if result is not None:
+            yield event.plain_result(result)
+
     @_register_supercore_subcommand(notify_commands, "超核失败提醒", priority=HANDLER_PRIORITY)
     async def cmd_supercore_failure_notify(self, event: AstrMessageEvent, action: str = ""):
         result = self._personal_notify_command(event, action, "supercore_failure", "超核失败提醒")
@@ -3893,9 +3901,11 @@ class SupercoreCheckin(Star):
             return
         slot = due_slots[-1]
         await self._check_no_team_credentials_for_today(today)
-        await self._run_team_claims(slot, today)
+        successes: list[tuple[str | None, str, str, str, str]] = []
+        await self._run_team_claims(slot, today, successes)
         await self._run_team_rewards(slot, today)
-        await self._run_personal_claims(slot, today)
+        await self._run_personal_claims(slot, today, successes)
+        await self._notify_checkin_successes(successes, today)
         if not (settings.get("fallback_claim_time") or "").strip() and self._is_last_claim_slot(slot):
             await self._run_paid_checkin(slot=slot)
 
@@ -3953,7 +3963,10 @@ class SupercoreCheckin(Star):
                         await self._refresh_gifts(team)
     @_onebot_query_batch
     @claim_batch
-    async def _run_team_claims(self, slot: str, today: str) -> None:
+    async def _run_team_claims(
+        self, slot: str, today: str,
+        successes: list[tuple[str | None, str, str, str, str]] | None = None,
+    ) -> None:
         """小队路径：遍历已绑定群内的已登记服务器小队，共用所有者时刻去重台账。"""
         for team in self.store.teams():
             if (
@@ -3974,6 +3987,12 @@ class SupercoreCheckin(Star):
                 logger.info("[超核签到] 自动领取失败 code=%s", code)
                 continue
             self.store.mark_claim_slot(team["team_id"], slot, today)
+            if successes is not None:
+                successes.extend(
+                    (str(team["team_id"]), str(team["platform_id"]), str(team["group_id"]),
+                     str(result.get("owner_qq") or ""), str(result.get("reminder_qq") or ""))
+                    for result in results if result.get("status") == "claimed" and result.get("reminder_qq")
+                )
             if any(result["status"] == "claimed" for result in results):
                 members = await self._cached_group_members(
                     team["platform_id"], team["group_id"]
@@ -4389,7 +4408,10 @@ class SupercoreCheckin(Star):
             )
 
     @claim_batch
-    async def _run_personal_claims(self, slot: str, today: str) -> None:
+    async def _run_personal_claims(
+        self, slot: str, today: str,
+        successes: list[tuple[str | None, str, str, str, str]] | None = None,
+    ) -> None:
         """按个人路径领取与小队相同的签到及符合资格的奖励。"""
         now_dt = timeutil.now()
         await self._notify_pending_invalid_personal_credentials(
@@ -4448,6 +4470,11 @@ class SupercoreCheckin(Star):
                 owner, slot, status, day=today,
                 tasks=result.get("tasks"), rewards=result.get("rewards"),
             )
+            if successes is not None and any(
+                row.get("task") == "daily_checkin" and row.get("status") == "claimed"
+                for row in result.get("tasks") or []
+            ):
+                successes.append((None, platform_id, group_id, owner, notify_qq))
             logger.info(
                 "[超核签到] 个人自动领取 owner=%s slot=%s status=%s",
                 owner,
@@ -4467,6 +4494,94 @@ class SupercoreCheckin(Star):
                     today,
                     now_dt=now_dt,
                 )
+
+    async def _notify_checkin_successes(
+        self, successes: list[tuple[str | None, str, str, str, str]], today: str,
+    ) -> None:
+        """仅投递本次常规领取的确认成功项，同群合并并按成员、群、日期去重。"""
+        if not successes:
+            return
+        async with self._checkin_success_lock:
+            groups: dict[tuple[str, str], dict[str, tuple[str, str | None]]] = {}
+            for team_id, platform_id, origin_group, owner, qq in successes:
+                if not qq:
+                    continue
+                if not self.store.user_settings(platform_id, qq)["notify_kinds"]["checkin_success"]:
+                    continue
+                team = self.store.get_team(team_id) if team_id else None
+                if team_id:
+                    if not team or not any(
+                        str(mate.get("uid") or "") == owner
+                        and str(mate.get("reminder_qq") or "") == qq
+                        for mate in (team.get("activity_members") or {}).values()
+                    ):
+                        continue
+                    subscriptions = notify.subscribed_groups(
+                        team, qq, self.store.notify_groups(platform_id, qq)
+                    )
+                else:
+                    subscriptions = self.store.notify_groups(platform_id, qq)
+                    if subscriptions is None:
+                        subscriptions = [{"platform_id": platform_id, "group_id": origin_group}]
+                for pair in subscriptions:
+                    group_id = pair["group_id"]
+                    if pair["platform_id"] != platform_id or not self.store.is_bound(platform_id, group_id):
+                        continue
+                    groups.setdefault((platform_id, group_id), {}).setdefault(qq, (owner, team_id))
+
+            for (platform_id, group_id), people in groups.items():
+                now_dt = timeutil.now()
+                if timeutil.today(now_dt) != today:
+                    return
+                key = f"checkin_success:{platform_id}:{group_id}"
+                pending = {
+                    qq: info for qq, info in people.items()
+                    if not self.store.notice_sent(qq, key, day=today)
+                }
+                if not pending:
+                    continue
+                # 先占位：拦截、发送失败或结果未知均不补发，重启后也不会重复 @。
+                for qq in pending:
+                    self.store.mark_notice_sent(qq, key, day=today)
+                if not self._notify_enabled("checkin_success", platform_id, group_id):
+                    continue
+                members = await self._cached_group_members(platform_id, group_id)
+                self_id = await self._cached_self_id(platform_id)
+                present = {str(item.get("user_id")) for item in members or []}
+                if not self_id or self_id not in present:
+                    continue
+                now_dt = timeutil.now()
+                if timeutil.today(now_dt) != today or not self.store.is_bound(platform_id, group_id):
+                    continue
+                targets = []
+                for qq, (owner, team_id) in pending.items():
+                    if qq not in present or not self._notify_enabled("checkin_success", platform_id, group_id, qq):
+                        continue
+                    if team_id:
+                        team = self.store.get_team(team_id)
+                        if not team or not self._group_mention_filter(
+                            team, self._reminder_queue(team), group_id, now_dt
+                        )(qq):
+                            continue
+                    else:
+                        subscriptions = self.store.notify_groups(platform_id, qq)
+                        if subscriptions is not None and not any(
+                            pair["platform_id"] == platform_id and pair["group_id"] == group_id
+                            for pair in subscriptions
+                        ):
+                            continue
+                        prefs = self.store.user_settings(platform_id, qq)
+                        owner_prefs = self.store.user_settings(platform_id, owner)
+                        effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
+                        if not timeutil.can_mention_member(now_dt, effective):
+                            continue
+                    targets.append(qq)
+                if targets:
+                    chain: list[Any] = []
+                    for qq in targets:
+                        chain.extend((Comp.At(qq=qq), Comp.Plain(" ")))
+                    chain.append(Comp.Plain("今日签到积分已自动领取。"))
+                    await self._send_chain(f"{platform_id}:GroupMessage:{group_id}", chain)
 
     async def _flush_pending_personal_failure_notices(
         self, now_dt: datetime
@@ -6849,9 +6964,12 @@ class SupercoreCheckin(Star):
             and self.store.is_bound(str(team["platform_id"]), str(team["group_id"]))
         }
         personal_owners: dict[tuple[str, str], str] = {}
+        personal_defaults: dict[tuple[str, str], list[dict[str, str]]] = {}
+        credential_rows = self._usable_credential_rows()
+        routing = await self._resolve_credential_routing(credential_rows, panel=True)
         # 凭证里的昵称作为群名片读不到时的备用显示名。
         personal_labels: dict[str, str] = {}
-        for row in self._usable_credential_rows():
+        for row in credential_rows:
             owner = str(row.get("owner_qq") or "")
             if not owner:
                 continue
@@ -6866,6 +6984,14 @@ class SupercoreCheckin(Star):
             nickname = str(row.get("nickname") or "").strip()
             if nickname:
                 personal_labels.setdefault(notify_qq, nickname)
+            route = routing.get(owner) or {}
+            if route.get("claim_mode") == "personal" and route.get("platform_id") and route.get("group_id"):
+                route_platform = str(route["platform_id"])
+                route_qq = str(route.get("notify_qq") or notify_qq)
+                pair = {"platform_id": route_platform, "group_id": str(route["group_id"])}
+                defaults = personal_defaults.setdefault((route_platform, route_qq), [])
+                if pair not in defaults:
+                    defaults.append(pair)
             for platform_id, _ in (
                 (item["platform_id"], item["group_id"]) for item in bindings
             ):
@@ -6885,6 +7011,9 @@ class SupercoreCheckin(Star):
                     if not item["in_queue"]:
                         continue
                     pair = {"platform_id": platform_id, "group_id": item["group_id"]}
+                    if pair not in effective:
+                        effective.append(pair)
+                for pair in personal_defaults.get(key, []):
                     if pair not in effective:
                         effective.append(pair)
             else:
@@ -6980,7 +7109,7 @@ class SupercoreCheckin(Star):
                             for pair in person["effective_groups"]
                         ),
                         # 提醒队列是「按人」的：任一在队小队即可被 @。
-                        "in_queue": any(
+                        "in_queue": not person["teams"] or any(
                             team["in_queue"] for team in person["teams"]
                         ),
                         "notify_card": person["notify_card"],

@@ -2153,6 +2153,7 @@ const NOTIFY_KIND_HELP = {
   all_done: "所有队员都完成签到后，在本群发送一次完成提示。关闭不会影响签到、自动领取或其他提醒。",
   rewards: "小队有已达成但尚未领取的奖励时，提醒相应成员去领取。关闭只停止提示，不会阻止自动领取或手动领取。",
   auto_claimed: "自动代领奖励成功后，告诉相应成员已经领取了哪些奖励。关闭只停止回执，不会停止自动领取。",
+  checkin_success: "默认关闭。常规自动领取实际领到每日签到积分后，在本人订阅的群 @ 本人；遵守提醒时段和免打扰，被拦截或晚间兜底时不补发。",
   tier_congrats: "小队积分达到新的奖励档位时，在本群发送恭喜消息。关闭不影响积分累计和奖励领取。",
   invalid_credential: "活动凭证失效时，提醒相关成员重新登录，避免自动领取持续失败。关闭后可能整月无人发现凭证失效；个人设置仅管理员可改。",
   failure: "个人自动领取未完成或失败时，提醒相应成员检查情况。凭证失效和超核专属奖励失败有各自的开关；关闭提示不会停止领取尝试。",
@@ -2491,7 +2492,7 @@ function notifyPersonEditorHTML(person, data) {
         ${groupContext}${membershipNote}
         <div class="notify-kind-grid notify-person-kind-grid">${(data.kinds || []).filter((kind) => kind.user_level && kind.id !== "checkin").map((kind) => {
           const blocked = (previewGroup?.disabled || []).includes(kind.id);
-          const personalOn = (editor.notifyKinds || {})[kind.id] !== false;
+          const personalOn = (editor.notifyKinds || {})[kind.id] ?? (kind.user_default !== false);
           const warning = blocked
             ? `该开关已被群设置关闭，在当前群不会发送。个人原设置为${personalOn ? "开启" : "关闭"}，群重新开启后仍按原设置生效。`
             : "";
@@ -3458,11 +3459,11 @@ function renderScheduleNotifyNotes() {
   const groups = state.groupNotify || [];
   const definitions = [
     ["checkin-muted-note", ["checkin", "all_done", "tier_congrats"]],
-    ["claim-notify-note", ["rewards", "auto_claimed", "failure", "invalid_credential"]],
+    ["claim-notify-note", ["rewards", "auto_claimed", "checkin_success", "failure", "invalid_credential"]],
     ["supercore-notify-note", ["supercore_failure", "invalid_credential"]],
     ["monthly-notify-note", ["monthly_summary"]],
   ];
-  const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示", monthly_summary: "月度总结"};
+  const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", checkin_success: "签到成功", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示", monthly_summary: "月度总结"};
   for (const [id, kinds] of definitions) {
     const note = $(id);
     if (!note) continue;

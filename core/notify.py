@@ -21,6 +21,8 @@ NOTIFY_KINDS: tuple[dict[str, Any], ...] = (
      "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
     {"id": "auto_claimed", "label": "代领回执", "note": "通知已代领的奖励",
      "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
+    {"id": "checkin_success", "label": "签到成功", "note": "自动领到每日签到积分",
+     "group_only": False, "user_level": True, "admin_only": False, "user_default": False, "accounting": "本次不补发"},
     {"id": "tier_congrats", "label": "档位恭喜", "note": "达成新积分档位",
      "group_only": True, "user_level": False, "admin_only": False, "accounting": "下次提醒补发"},
     {"id": "invalid_credential", "label": "凭证失效提示", "note": "提醒重新登录",
@@ -46,7 +48,7 @@ def clean_user_kinds(raw: Any, legacy_failure: Any = True) -> dict[str, bool]:
     source = raw if isinstance(raw, dict) else {}
     return {
         kind: source[kind] if type(source.get(kind)) is bool else (
-            legacy_failure if kind in {"failure", "supercore_failure"} and type(legacy_failure) is bool else True
+            legacy_failure if kind in {"failure", "supercore_failure"} and type(legacy_failure) is bool else kind != "checkin_success"
         )
         for kind in sorted(USER_NOTIFY_KINDS)
     }
@@ -230,7 +232,7 @@ NOTIFY_PERSON_GROUPS: tuple[dict[str, Any], ...] = (
     {
         "id": "failure",
         "label": "失败提醒",
-        "note": "个人失败与超核奖励失败分别控制；领取成功与已领保持静默。",
+        "note": "个人失败与超核奖励失败分别控制；签到成功通知默认关闭，另行设置。",
     },
     {
         "id": "kinds",
