@@ -2593,7 +2593,14 @@ function syncNotifySearchControl() {
   if (input.value !== value) input.value = value;
 }
 
-function renderNotifications() {
+/**
+ * 重绘通知页。
+ *
+ * `bodyOnly` 只换列表内容，保留页签与搜索框那一层。搜索框就在页签那一层里，
+ * 整层重设 innerHTML 会把正在输入的输入框一起换掉，焦点跳到 BODY，
+ * 之后敲的字符都进不来（#55）。输入时用 `bodyOnly: true`。
+ */
+function renderNotifications({ bodyOnly = false } = {}) {
   const container = $("notify-content");
   if (!container) return;
   const data = notifications.data;
@@ -2611,7 +2618,16 @@ function renderNotifications() {
   const body = notifications.view === "people"
     ? notifyPeopleHTML(data)
     : notifyGroupsHTML(data);
-  container.innerHTML = [notifyViewTabsHTML(data), body].join("");
+  // 页签与搜索框渲染在 #notify-view-body 外面，列表单独一层，搜索时只动这一层。
+  const bodySlot = $("notify-view-body");
+  if (bodyOnly && bodySlot) {
+    bodySlot.innerHTML = body;
+  } else {
+    container.innerHTML = [
+      notifyViewTabsHTML(data),
+      `<div class="notify-view-body" id="notify-view-body">${body}</div>`,
+    ].join("");
+  }
   syncNotifySearchControl();
   // 单测只取通知段时会缺设置控件与定时模块的函数，这里按需调用。
   if (typeof enhanceSelect === "function") enhanceSelect(container.querySelector?.('[data-action="notify-preview-group"]'));
@@ -2948,7 +2964,8 @@ $("notify-content")?.addEventListener("input", (event) => {
   // 搜索框跟着视图重绘，必须用委托，不能直接绑在输入框上。
   if (event.target.id === "notify-search") {
     notifications.search[notifications.view] = event.target.value;
-    renderNotifications();
+    // 只换列表：整层重绘会把正在输入的搜索框本身也替换掉，焦点跳到 BODY（#55）。
+    renderNotifications({ bodyOnly: true });
     return;
   }
   if (event.target.matches('.notify-person-form input[name="raw_windows"]') && notifications.editing) {
