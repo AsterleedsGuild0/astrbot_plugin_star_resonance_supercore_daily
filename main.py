@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.9"
+PLUGIN_VERSION = "v0.29.10"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -3559,13 +3559,30 @@ class SupercoreCheckin(Star):
                 } and task["id"] not in task_results:
                     continue
                 status = task_results.get(task["id"])
+                rejected_active = self._channel_appid_rejection_active(owner, today)
                 if task["id"] == "paid_checkin":
                     if status in {"claimed", "already"} or entry.get("source") == "fallback":
-                        message = panel_task_message("paid_checkin", status) if status else "今日未尝试"
+                        message = (
+                            panel_task_message(
+                                "paid_checkin",
+                                status,
+                                channel_appid_rejected=rejected_active,
+                            )
+                            if status
+                            else "今日未尝试"
+                        )
                     else:
                         message = "兜底时领取" if route.get("paid_checkin") else "未开启"
                 else:
-                    message = panel_task_message(task["id"], status) if status else "今日未尝试"
+                    message = (
+                        panel_task_message(
+                            task["id"],
+                            status,
+                            channel_appid_rejected=rejected_active,
+                        )
+                        if status
+                        else "今日未尝试"
+                    )
                 today_lines.append(f"{task['label']}：{message}")
             if today_lines:
                 lines.append("【今日】")
@@ -7221,10 +7238,13 @@ class SupercoreCheckin(Star):
         return groups
 
 
-    def _begin_panel_progress(self, key: str, tasks: list[str], **identity):
+    def _begin_panel_progress(
+        self, key: str, tasks: list[str], *, owner_uid: str = "", **identity
+    ):
         self._claim_progress[key] = {
             **identity, "tasks": list(tasks), "current": tasks[0], "results": [],
         }
+        target_owner = str(owner_uid or identity.get("owner_qq") or "")
 
         def report(task: str, status: str | None) -> None:
             row = self._claim_progress.get(key)
@@ -7235,7 +7255,13 @@ class SupercoreCheckin(Star):
             else:
                 row["results"].append({
                     "task": task, "status": status,
-                    "message": panel_task_message(task, status),
+                    "message": panel_task_message(
+                        task,
+                        status,
+                        channel_appid_rejected=self._channel_appid_rejection_active(
+                            target_owner, timeutil.today()
+                        ),
+                    ),
                 })
                 row["current"] = ""
         return report
@@ -7285,9 +7311,14 @@ class SupercoreCheckin(Star):
             await self._notify_pending_invalid_personal_credentials(
                 now, daytime_only=True
             )
+        rejected_active = self._channel_appid_rejection_active(
+            str(result.get("owner_qq") or owner_qq), today
+        )
         return json_response({"results": [
             {"task": row["task"], "status": row["status"],
-             "message": panel_task_message(row["task"], row["status"])}
+             "message": panel_task_message(
+                 row["task"], row["status"], channel_appid_rejected=rejected_active
+             )}
             for row in result.get("tasks", [])
         ]})
 
@@ -7331,7 +7362,7 @@ class SupercoreCheckin(Star):
         )
         progress_key = f"{team_id}:{member_id}"
         report = self._begin_panel_progress(
-            progress_key, tasks, team_id=team_id, member_id=member_id
+            progress_key, tasks, owner_uid=uid, team_id=team_id, member_id=member_id
         )
 
         try:
@@ -7357,6 +7388,7 @@ class SupercoreCheckin(Star):
         ):
             # Only daily_checkin (+1) and paid_checkin (+2) change team points.
             await self._refresh_after_claim(team)
+        rejected_active = self._channel_appid_rejection_active(uid, timeutil.today())
         return json_response(
             {
                 "results": [
@@ -7364,7 +7396,9 @@ class SupercoreCheckin(Star):
                         "task": result["task"],
                         "status": result["status"],
                         "message": panel_task_message(
-                            str(result["task"]), str(result["status"])
+                            str(result["task"]),
+                            str(result["status"]),
+                            channel_appid_rejected=rejected_active,
                         ),
                     }
                     for result in results

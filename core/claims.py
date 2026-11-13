@@ -193,21 +193,28 @@ CHANNEL_APPID_REJECTED_REWARD_MESSAGES = {
     ],
 }
 
-_APPID_REJECTION_CODES = frozenset({50003, 300011, 300015, 300020})
+_APPID_REJECTION_CODES = frozenset({50003, 300011})
 _APPID_REJECTION_MSG_HINTS = (
-    "appid",
-    "app_id",
-    "game_app_id",
-    "应用id",
     "角色不存在",
     "角色无效",
     "角色错误",
-    "角色信息",
+    "角色信息错误",
+    "角色信息无效",
     "未找到角色",
     "未绑定角色",
+    "应用id无效",
+    "应用id错误",
     "invalid role",
     "role invalid",
+    "role not found",
+    "missing role",
+    "missing or invalid role",
     "invalid appid",
+    "invalid app_id",
+    "invalid game_app_id",
+    "appid invalid",
+    "app_id invalid",
+    "game_app_id invalid",
 )
 _NON_APPID_40006_HINTS = (
     "仅限超核",
@@ -243,8 +250,18 @@ def _code(value: object) -> int | None:
     return None
 
 
-def panel_task_message(task: str, status: str) -> str:
+def panel_task_message(
+    task: str, status: str, *, channel_appid_rejected: bool = False
+) -> str:
     """Return daily sign-in copy for `daily_checkin` and general copy for other tasks."""
+    if channel_appid_rejected:
+        rejected_map = (
+            CHANNEL_APPID_REJECTED_CLAIM_MESSAGES
+            if task == "daily_checkin"
+            else CHANNEL_APPID_REJECTED_REWARD_MESSAGES
+        )
+        if status in rejected_map:
+            return rejected_map[status]
     if task == "daily_checkin":
         return CLAIM_MESSAGES.get(status, CLAIM_MESSAGES["failed"])
     if status == "already" and task in CONDITIONAL_PANEL_TASKS:
