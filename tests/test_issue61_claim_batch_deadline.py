@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import json
 from datetime import timedelta
 
 import pytest
@@ -222,3 +223,151 @@ def test_wechat_renewal_crossing_midnight_does_not_retry_write(tmp_path, monkeyp
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["daily", "personal", "panel", "team_rewards", "supercore"])
+def test_write_response_crossing_midnight_remains_unconfirmed(tmp_path, monkeypatch, kind):
+    module, plugin, _, http, now = setup(tmp_path, monkeypatch, day=20)
+
+    async def scenario():
+        team = await create(plugin)
+        http.only_owner = True
+        clock = install_clock(module, plugin, monkeypatch, now.replace(hour=23, minute=58))
+        first_flow = TEST_FLOW_MAP[
+            "team_gift" if kind == "team_rewards"
+            else "login_streak_7" if kind == "supercore"
+            else "daily_checkin"
+        ]
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class WriteResponseGate:
+            def post(self, url, **kwargs):
+                response = http.post(url, **kwargs)
+                if not url.endswith("/GetRecentRoleList") and kwargs["json"]["flow_id"] == TEST_FLOW_MAP["quota"]:
+                    payload = json.loads(response.payload["data"])
+                    for key in ("share_daily_task", "claim_daily_task"):
+                        payload["holdList"][str(TEST_FLOW_MAP[key])] = {"remain": 0}
+                    response.payload["data"] = json.dumps(payload)
+                if url.endswith("/GetRecentRoleList") or kwargs["json"]["flow_id"] != first_flow:
+                    return response
+
+                class Paused:
+                    status = response.status
+
+                    async def __aenter__(self):
+                        return self
+
+                    async def __aexit__(self, *args):
+                        return False
+
+                    async def json(self, **kwargs):
+                        entered.set()
+                        await release.wait()
+                        return await response.json(**kwargs)
+
+                return Paused()
+
+        plugin.activity.client = WriteResponseGate()
+        http.calls.clear()
+        if kind == "daily":
+            run = plugin.activity.claim_daily(team["team_id"], target_qq=OWNER)
+        elif kind == "personal":
+            run = plugin.activity.claim_one_owner(OWNER, tasks=["daily_checkin", "daily_task"])
+        elif kind == "panel":
+            run = plugin.activity.run_panel_tasks(team["team_id"], target_qq=OWNER, tasks=["daily_checkin", "daily_task"])
+        elif kind == "team_rewards":
+            run = plugin.activity.claim_team_rewards(team["team_id"])
+        else:
+            run = plugin.activity.claim_one_owner(OWNER, tasks=["login_streak_reward"])
+        task = asyncio.create_task(run)
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            clock[0] = clock[0].replace(day=21, hour=0, minute=0)
+            release.set()
+            result = await asyncio.wait_for(task, 3)
+            rows = result["tasks"] if isinstance(result, dict) else result
+            owner_rows = [row for row in rows if row.get("owner_qq", OWNER) == OWNER]
+            assert owner_rows[0]["status"] == "unconfirmed"
+            assert plugin.store.flow_conclusion(OWNER, TEST_FLOW_MAP["share_daily_task"], "2026-11-21") is None
+            assert plugin.store.flow_conclusion(OWNER, TEST_FLOW_MAP["claim_daily_task"], "2026-11-21") is None
+            assert writes(http) == [first_flow]
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["daily", "personal", "panel", "team_rewards", "supercore"])
+def test_confirmation_timeout_after_midnight_preserves_unconfirmed_result(tmp_path, monkeypatch, kind):
+    module, plugin, _, http, now = setup(tmp_path, monkeypatch, day=20)
+
+    async def scenario():
+        team = await create(plugin)
+        http.only_owner = True
+        clock = install_clock(module, plugin, monkeypatch, now.replace(hour=23, minute=58))
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class ConfirmationGate:
+            quota_reads = 0
+
+            def post(self, url, **kwargs):
+                response = http.post(url, **kwargs)
+                if url.endswith("/GetRecentRoleList") or kwargs["json"]["flow_id"] != TEST_FLOW_MAP["quota"]:
+                    return response
+                self.quota_reads += 1
+                if self.quota_reads != 2:
+                    return response
+
+                class TimedOut:
+                    status = 200
+
+                    async def __aenter__(self):
+                        return self
+
+                    async def __aexit__(self, *args):
+                        return False
+
+                    async def json(self, **kwargs):
+                        entered.set()
+                        await release.wait()
+                        raise asyncio.TimeoutError
+
+                return TimedOut()
+
+        async def no_sleep(_):
+            pass
+
+        plugin.activity._sleep = no_sleep
+        plugin.activity.client = ConfirmationGate()
+        http.calls.clear()
+        if kind == "daily":
+            run = plugin.activity.claim_daily(team["team_id"], target_qq=OWNER)
+        elif kind == "personal":
+            run = plugin.activity.claim_one_owner(OWNER, tasks=["daily_checkin"])
+        elif kind == "panel":
+            run = plugin.activity.run_panel_tasks(team["team_id"], target_qq=OWNER, tasks=["daily_checkin"])
+        elif kind == "team_rewards":
+            run = plugin.activity.claim_team_rewards(team["team_id"])
+        else:
+            run = plugin.activity.claim_one_owner(OWNER, tasks=["login_streak_reward"])
+        task = asyncio.create_task(run)
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            sent = list(writes(http))
+            assert sent
+            clock[0] = clock[0].replace(day=21, hour=0, minute=0)
+            release.set()
+            result = await asyncio.wait_for(task, 3)
+            rows = result["tasks"] if isinstance(result, dict) else result
+            owner_rows = [row for row in rows if row.get("owner_qq", OWNER) == OWNER]
+            assert owner_rows[0]["status"] == "unconfirmed"
+            assert writes(http) == sent
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
