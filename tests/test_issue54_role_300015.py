@@ -1888,15 +1888,28 @@ def test_appid_rejection_identifier_tightened_excludes_unconfirmed_300015_300020
     )
     assert [row["status"] for row in res["tasks"]] == ["ineligible", "ineligible"]
     assert plugin.store.channel_appid_rejected(WX_UID, "2026-11-13") is False
-    assert (
-        plugin.store.flow_conclusion(
-            WX_UID, TEST_FLOW_MAP["daily_login_reward"], "2026-11-13"
-        )
-        == "ineligible"
+    # 普通资格不足是暂态：同日后续时刻资格改善后应重新核对并领取。
+    freeze_clock(
+        module, plugin, monkeypatch, datetime(2026, 11, 13, 16, 51, tzinfo=module.timeutil.TZ)
     )
-    assert (
-        plugin.store.flow_conclusion(
-            WX_UID, TEST_FLOW_MAP["paid_checkin"], "2026-11-13"
-        )
-        == "ineligible"
+    paid_done = json.loads(full_quota(daily_remain=1, login_reward_remain=0)["data"])
+    paid_done["holdList"][str(TEST_FLOW_MAP["paid_checkin"])]["remain"] = 0
+    client.role_responses.append(
+        {"ret": 300015, "msg": "get bind role list or recent role list failed"}
     )
+    client.responses.extend([
+        team_info_with_role(
+            WX_UID, team_id=71062, game_gopenid=wx_gopenid,
+            role_overrides={"game_open_id": wx_openid},
+        ),
+        full_quota(daily_remain=1, login_reward_remain=1),
+        envelope({"ret": 0}), full_quota(daily_remain=1, login_reward_remain=0),
+        envelope({"ret": 0}), envelope(paid_done),
+    ])
+    retried = asyncio.run(
+        plugin.activity.claim_one_owner(WX_UID, tasks=["daily_login_reward", "paid_checkin"])
+    )
+    assert [row["status"] for row in retried["tasks"]] == ["claimed", "claimed"]
+    assert client.calls.count(TEST_FLOW_MAP["daily_login_reward"]) == 2
+    assert client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 2
+    assert plugin.store.channel_appid_rejected(WX_UID, "2026-11-13") is False
