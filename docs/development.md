@@ -114,6 +114,8 @@ uv run --extra dev python scripts/parse_activity_flows.py <活动页URL>
 | `users.json` | 按平台与 QQ 保存 `notify_kinds`、时段、免打扰与通知群 | 跨月保留 |
 | `credentials.enc` / `credentials.key` | Fernet 加密的凭证记录（含本人角色、昵称、头像）与独立密钥，POSIX 权限 `0600` | 跨月保留 |
 
+JSON 数据文件只有确实不存在时才初始化默认值；现有文件损坏、根类型错误或读取失败会明确报错并保留原文件，不退化为空配置。设置和个人设置在原子写成功后发布内存状态；小队、领取占位和通知台账使用写事务，嵌套改动合并为一次原子提交，失败时整组回滚，磁盘恢复后可正常重试。只读路径不额外复制整个状态。
+
 静态资源与图标：
 
 - 仓库根目录 `logo.png`（256×256）、管理页 `pages/manage/logo.png`（96×96）与 `pages/manage/favicon.png`（32×32）随安装包分发；矢量与高分辨率源文件保存在 `docs/logo.svg` 与 `docs/logo-source.png`（不打入安装包）。

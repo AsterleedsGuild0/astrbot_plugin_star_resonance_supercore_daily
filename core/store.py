@@ -135,9 +135,11 @@ def _read_json(path: Path) -> dict[str, Any] | None:
             data = json.load(handle)
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError) as error:
+        raise SettingsError(f"无法读取数据文件 {path.name}：{error}") from error
+    if not isinstance(data, dict):
+        raise SettingsError(f"数据文件 {path.name} 必须是 JSON 对象")
+    return data
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -641,6 +643,8 @@ class Store:
         self.data_dir = Path(data_dir)
         self._clock = clock
         self._lock = threading.RLock()
+        self._state_write_active = False
+        self._state_write_dirty = False
         self.settings_path = self.data_dir / "settings.json"
         self.state_path = self.data_dir / "state.json"
         self.users_path = self.data_dir / "users.json"
@@ -745,7 +749,7 @@ class Store:
         self.state.setdefault("notices", {})
         self.state.setdefault("probes", {})
         self.state.setdefault("supercore_rewards", {})
-        with self._locked():
+        with self._locked(write=True):
             if "groups" in self.state:
                 self.state.pop("groups", None)
                 changed = True
@@ -794,13 +798,20 @@ class Store:
         return timeutil.month_of(self._clock())
 
     def _save_state(self) -> None:
-        _write_json(self.state_path, self.state)
+        if self._state_write_active:
+            self._state_write_dirty = True
+        else:
+            _write_json(self.state_path, self.state)
 
-    def _save_settings(self) -> None:
-        _write_json(self.settings_path, self.settings)
+    def _save_settings(self, settings: dict[str, Any] | None = None) -> None:
+        updated = self.settings if settings is None else settings
+        _write_json(self.settings_path, updated)
+        self.settings = updated
 
-    def _save_users(self) -> None:
-        _write_json(self.users_path, self.users)
+    def _save_users(self, users: dict[str, Any] | None = None) -> None:
+        updated = self.users if users is None else users
+        _write_json(self.users_path, updated)
+        self.users = updated
     def _roll_month(self) -> None:
         month = self._month()
         if (
@@ -808,14 +819,33 @@ class Store:
             and self.state.get("schema_version") == STATE_SCHEMA_VERSION
         ):
             return
-        self.state = _empty_state(month)
-        self._save_state()
+        rolled = _empty_state(month)
+        _write_json(self.state_path, rolled)
+        self.state = rolled
 
     @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(self, *, write: bool = False) -> Iterator[None]:
         with self._lock:
-            self._roll_month()
-            yield
+            if not self._state_write_active:
+                self._roll_month()
+            if not write or self._state_write_active:
+                yield
+                return
+            # Only writers stage a copy; nested changes commit once as one unit.
+            previous = self.state
+            self.state = copy.deepcopy(previous)
+            self._state_write_active = True
+            self._state_write_dirty = False
+            try:
+                yield
+                if self._state_write_dirty:
+                    _write_json(self.state_path, self.state)
+            except BaseException:
+                self.state = previous
+                raise
+            finally:
+                self._state_write_active = False
+                self._state_write_dirty = False
 
     def snapshot(self) -> dict[str, Any]:
         with self._locked():
@@ -830,8 +860,7 @@ class Store:
     def update_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
         with self._locked():
             merged = validate_settings(raw, self.settings)
-            self.settings = merged
-            self._save_settings()
+            self._save_settings(merged)
             return copy.deepcopy(merged)
 
     def clear_activity_url(self) -> None:
@@ -841,13 +870,16 @@ class Store:
         所以一并清掉，等下次设置地址时重新解析。
         """
         with self._locked():
-            self.settings["activity_url"] = ""
-            self.settings["act_id"] = 0
-            self.settings["activity_flow_map"] = {}
-            self.settings["flow_team_info"] = 0
-            self.settings["flow_team_points"] = 0
-            self.settings["flow_quota"] = 0
-            self._save_settings()
+            updated = {
+                **self.settings,
+                "activity_url": "",
+                "act_id": 0,
+                "activity_flow_map": {},
+                "flow_team_info": 0,
+                "flow_team_points": 0,
+                "flow_quota": 0,
+            }
+            self._save_settings(updated)
 
     @staticmethod
     def normalize_activity_url(url: str) -> str:
@@ -862,8 +894,7 @@ class Store:
         with self._locked():
             normalized = _clean_activity_url(url)
             merged = validate_settings({"activity_url": normalized}, self.settings)
-            self.settings = merged
-            self._save_settings()
+            self._save_settings(merged)
             return normalized
 
     def is_bound(self, platform_id: str, group_id: str) -> bool:
@@ -902,8 +933,8 @@ class Store:
             else:
                 disabled.discard(kind)
             entry["disabled"] = sorted(disabled)
-            self.settings = validate_settings({"group_notify": current}, self.settings)
-            self._save_settings()
+            merged = validate_settings({"group_notify": current}, self.settings)
+            self._save_settings(merged)
             return self.settings_snapshot()
 
     def checkin_muted(self, platform_id: str, group_id: str) -> bool:
@@ -924,11 +955,11 @@ class Store:
                 return False
             if len(bindings) >= MAX_BINDINGS:
                 raise SettingsError("名额已满")
-            self.settings = validate_settings(
+            merged = validate_settings(
                 {"bindings": [*bindings, {"platform_id": platform_id, "group_id": group_id}]},
                 self.settings,
             )
-            self._save_settings()
+            self._save_settings(merged)
             return True
 
     def unbind_group(self, platform_id: str, group_id: str) -> bool:
@@ -942,8 +973,8 @@ class Store:
             ]
             if len(kept) == len(bindings):
                 return False
-            self.settings = validate_settings({"bindings": kept}, self.settings)
-            self._save_settings()
+            merged = validate_settings({"bindings": kept}, self.settings)
+            self._save_settings(merged)
             return True
 
     # ---- 个人设置（按平台 + QQ 保存，跨月保留） ----
@@ -1207,7 +1238,8 @@ class Store:
         通过 `issue49_migrated` 保证只执行一次；#50 迁移时保留旧失败提醒的实际值。
         """
         with self._lock:
-            for platform_users in (self.users.get("users") or {}).values():
+            updated = copy.deepcopy(self.users)
+            for platform_users in (updated.get("users") or {}).values():
                 if not isinstance(platform_users, dict):
                     continue
                 for entry in platform_users.values():
@@ -1220,9 +1252,11 @@ class Store:
                                 times.pop(task_id, None)
                         if not times:
                             entry.pop("supercore_reward_times", None)
-            self.users["issue49_migrated"] = True
-            if self.users_path.exists() or self.users.get("users"):
-                self._save_users()
+            updated["issue49_migrated"] = True
+            if self.users_path.exists() or updated.get("users"):
+                self._save_users(updated)
+            else:
+                self.users = updated
     def set_reminder_windows(
         self, platform_id: str, qq: str, windows: str | list[str]
     ) -> dict[str, Any]:
@@ -1439,7 +1473,7 @@ class Store:
         group_members: list[dict[str, Any]] | None = None,
         initial_mappings: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             if self.team_with_member(registrant):
                 raise TeamError("你已经在某个小队中")
             now_dt = self._clock()
@@ -1483,17 +1517,9 @@ class Store:
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def _replace_team(self, team_id: str, team: dict[str, Any]) -> None:
-        """Publish a complete team only after the atomic state write succeeds."""
-        previous = self.state["teams"].get(team_id)
+        """Stage a complete team in the enclosing state transaction."""
         self.state["teams"][team_id] = team
-        try:
-            self._save_state()
-        except BaseException:
-            if previous is None:
-                self.state["teams"].pop(team_id, None)
-            else:
-                self.state["teams"][team_id] = previous
-            raise
+        self._save_state()
 
     def _activity_team(
         self,
@@ -1680,12 +1706,11 @@ class Store:
         initial_mappings: dict[str, str] | None = None,
         as_baseline: bool = False,
     ) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
             was_manual = current.get("server_team_id") is None
-            previous_days = copy.deepcopy(self.state["days"])
             team = self._activity_team(
                 team_id,
                 current,
@@ -1702,11 +1727,7 @@ class Store:
             self._record_points_snapshot(
                 team_id, team, as_baseline=as_baseline
             )
-            try:
-                self._replace_team(team_id, team)
-            except OSError:
-                self.state["days"] = previous_days
-                raise
+            self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def record_daily_baseline(
@@ -1718,11 +1739,10 @@ class Store:
         at: datetime | None = None,
     ) -> dict[str, Any]:
         """Record 00:00 daily points baseline and update current member points."""
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None or current.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
-            previous_days = copy.deepcopy(self.state["days"])
             stamp_dt = (at or self._clock()).astimezone(timeutil.TZ)
             stamp = stamp_dt.isoformat(timespec="seconds")
             day = timeutil.today(stamp_dt)
@@ -1736,11 +1756,7 @@ class Store:
                 team["server_points"] = max(0, int(total_points))
             team["synced_at"] = stamp
             self._record_points_snapshot(team_id, team, as_baseline=True)
-            try:
-                self._replace_team(team_id, team)
-            except OSError:
-                self.state["days"] = previous_days
-                raise
+            self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def record_points_only(
@@ -1752,11 +1768,10 @@ class Store:
         at: datetime | None = None,
     ) -> dict[str, Any]:
         """Update current member points and day snapshot without setting day baseline."""
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None or current.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
-            previous_days = copy.deepcopy(self.state["days"])
             stamp_dt = (at or self._clock()).astimezone(timeutil.TZ)
             stamp = stamp_dt.isoformat(timespec="seconds")
             team = copy.deepcopy(current)
@@ -1769,11 +1784,7 @@ class Store:
                 team["server_points"] = max(0, int(total_points))
             team["synced_at"] = stamp
             self._record_points_snapshot(team_id, team, as_baseline=False)
-            try:
-                self._replace_team(team_id, team)
-            except OSError:
-                self.state["days"] = previous_days
-                raise
+            self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def baseline_for_day(
@@ -1800,7 +1811,7 @@ class Store:
     def map_member(
         self, team_id: str, member_id: str, qq: str, group_members: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
@@ -1837,7 +1848,7 @@ class Store:
         self, team_id: str, member_id: str, *, expected_qq: str | None = None
     ) -> dict[str, Any]:
         """解除当前对应和提醒关联，保留服务器成员、凭证与签到奖励历史。"""
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
@@ -1860,7 +1871,7 @@ class Store:
 
     def clear_owner_observations(self, team_id: str, owner_qq: str) -> None:
         """Forget current personal quotas on explicit deletion; retain verified history."""
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 return
@@ -1875,7 +1886,7 @@ class Store:
 
     def mark_credential_invalid(self, team_id: str, owner_qq: str) -> None:
         """Record pending invalidation notice while retaining last known reward states."""
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 return
@@ -1890,7 +1901,7 @@ class Store:
             )
             self._replace_team(team_id, team)
     def acknowledge_invalid_owners(self, team_id: str, owners: list[str]) -> None:
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 return
@@ -1901,7 +1912,7 @@ class Store:
             self._replace_team(team_id, team)
 
     def clear_invalid_owner(self, owner_qq: str) -> None:
-        with self._locked():
+        with self._locked(write=True):
             for team_id, current in list(self.state["teams"].items()):
                 pending = current.get("pending_invalid_owners") or []
                 if owner_qq in pending:
@@ -1922,7 +1933,7 @@ class Store:
                 self._save_state()
 
     def delete_team(self, team_id: str) -> bool:
-        with self._locked():
+        with self._locked(write=True):
             removed = self.state["teams"].pop(team_id, None) is not None
             if removed:
                 for day in self.state["days"].values():
@@ -1931,7 +1942,7 @@ class Store:
             return removed
 
     def join_team(self, team_id: str, qq: str) -> None:
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
@@ -1953,7 +1964,7 @@ class Store:
             self._save_state()
 
     def leave_team(self, team_id: str, qq: str) -> None:
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
@@ -1969,7 +1980,7 @@ class Store:
             self._save_state()
 
     def update_team(self, team_id: str, **changes: Any) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
@@ -1981,13 +1992,13 @@ class Store:
             return {"team_id": team_id, **copy.deepcopy(team)}
 
     def set_goal(self, team_id: str, goal_points: int) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             if type(goal_points) is not int or goal_points not in rewards.TIER_VALUES:
                 raise TeamError("目标积分只能是 10、50、100、200 或 300")
             return self.update_team(team_id, goal_points=goal_points)
 
     def mark_tier_congrats_sent(self, team_id: str, tiers: list[int]) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None:
                 raise TeamError("小队不存在")
@@ -2002,11 +2013,11 @@ class Store:
             return self.update_team(team_id, tier_congrats_sent=merged)
 
     def mark_monthly_summary_sent(self, team_id: str) -> dict[str, Any]:
-        with self._locked():
+        with self._locked(write=True):
             return self.update_team(team_id, monthly_summary_sent=True)
     def calibrate(self, team_id: str, points: int) -> dict[str, Any]:
         """把小队积分同步为活动页上的数字；此后记录到的签到在此基础上累加。"""
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team and team.get("server_team_id") is not None:
                 raise TeamError("服务器小队请从活动服务器刷新积分")
@@ -2039,7 +2050,7 @@ class Store:
         inferred_checkins: dict[str, str] | None = None,
     ) -> dict:
         """Persist current quotas and verified daily observations by activity ID."""
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None or team.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
@@ -2047,7 +2058,6 @@ class Store:
                 timespec="seconds"
             )
             day = timeutil.today(at or self._clock())
-            previous_days = copy.deepcopy(self.state["days"])
             verified = self._day_bucket(team_id, day).setdefault("verified", {})
             for member_id, state in states.items():
                 if (
@@ -2071,20 +2081,15 @@ class Store:
                         "source": "delta",
                     }
             updated = {**team, "gift_states": copy.deepcopy(states)}
-            try:
-                self._replace_team(team_id, updated)
-            except OSError:
-                self.state["days"] = previous_days
-                raise
+            self._replace_team(team_id, updated)
             return {"team_id": team_id, **copy.deepcopy(updated)}
 
     def record_claim_result(self, team_id: str, member_id: str, result: dict) -> None:
         """Persist one daily task result; credentials and role identifiers stay out."""
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None or member_id not in team.get("activity_members", {}):
                 raise TeamError("活动队员不存在")
-            previous_days = copy.deepcopy(self.state["days"])
             day = str(result.get("at", ""))[:10]
             try:
                 datetime.strptime(day, "%Y-%m-%d")
@@ -2117,14 +2122,11 @@ class Store:
                 "status": result["status"],
                 "at": result["at"],
             }
-            try:
-                self._replace_team(team_id, updated)
-            except OSError:
-                self.state["days"] = previous_days
-                raise
+            self._replace_team(team_id, updated)
+
 
     def mark_done(self, team_id: str, qq: str, source: str = "manual") -> None:
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
@@ -2138,7 +2140,7 @@ class Store:
             self._save_state()
 
     def unmark_done(self, team_id: str, qq: str) -> bool:
-        with self._locked():
+        with self._locked(write=True):
             team = self.state["teams"].get(team_id)
             bucket = self._day_bucket(team_id)
             entry = bucket["done"].get(qq)
@@ -2153,7 +2155,7 @@ class Store:
             self._save_state()
             return True
     def mark_claim_slot(self, team_id: str, slot: str, day: str | None = None) -> None:
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"]:
                 raise TeamError("小队不存在")
             bucket = self._day_bucket(team_id, day)
@@ -2168,7 +2170,7 @@ class Store:
         两者分开是因为签到成功与否不该影响奖励领取：签到已领时仍要尝试
         成行礼与档位礼包，反之奖励全部已领也不该拦住签到。
         """
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"]:
                 raise TeamError("小队不存在")
             bucket = self._day_bucket(team_id, day)
@@ -2199,7 +2201,7 @@ class Store:
         先占位再发请求：即使进程在请求途中被杀，重启后也不会重放同一个
         时刻，避免对 522114 造成重复请求。
         """
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             slots = self.state["claims"].setdefault(day, {}).setdefault(
                 str(owner_qq), {}
@@ -2223,7 +2225,7 @@ class Store:
         tasks: list[dict] | None = None,
         rewards: dict[str, str] | None = None,
     ) -> None:
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             slots = self.state["claims"].setdefault(day, {}).setdefault(
                 str(owner_qq), {}
@@ -2322,7 +2324,7 @@ class Store:
         self, owner: str, flow: int, day: str, status: str = "ineligible"
     ) -> None:
         """按日期记录每人每个流程的当天结论（claimed / already / ineligible / not_supercore），随日期清理旧桶。"""
-        with self._locked():
+        with self._locked(write=True):
             all_days = self.state.setdefault("ineligible_flows", {})
             for stale_day in [d for d in list(all_days) if d < day]:
                 all_days.pop(stale_day, None)
@@ -2368,7 +2370,7 @@ class Store:
     def mark_notice_sent(
         self, owner_qq: str, kind: str, day: str | None = None
     ) -> None:
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             kinds = self.state["notices"].setdefault(day, {}).setdefault(
                 str(owner_qq), {}
@@ -2394,7 +2396,7 @@ class Store:
             return str(owner_qq) in self.state.setdefault("probes", {}).get(day, {})
 
     def mark_probe_attempted(self, owner_qq: str, day: str | None = None) -> None:
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             bucket = self.state.setdefault("probes", {}).setdefault(day, {})
             bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
@@ -2408,7 +2410,7 @@ class Store:
             return str(owner_qq) in self.state.setdefault("team_checks", {}).get(day, {})
 
     def mark_team_check_attempted(self, owner_qq: str, day: str | None = None) -> None:
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             bucket = self.state.setdefault("team_checks", {}).setdefault(day, {})
             bucket[str(owner_qq)] = self._clock().isoformat(timespec="seconds")
@@ -2426,7 +2428,7 @@ class Store:
         self, owner_qq: str, day: str | None = None
     ) -> None:
         """记录当天该 owner 渠道常量回退领取被拒，停止当天后续常量重试并清理历史日期桶。"""
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             all_days = self.state.setdefault("channel_appid_rejected", {})
             for stale_day in [d for d in list(all_days) if d < day]:
@@ -2443,7 +2445,7 @@ class Store:
         new_key = str(new_owner or "").strip()
         if not old_key or not new_key or old_key == new_key:
             return
-        with self._locked():
+        with self._locked(write=True):
             users_changed = False
             updated_users = copy.deepcopy(self.users)
             for plat, bucket in (updated_users.get("users") or {}).items():
@@ -2554,7 +2556,7 @@ class Store:
         不传 schedule_slot 时保留旧调用的至多一次重试语义。
         retry_partial 仅供已确认仍有未完成流程的多档奖励使用，逐流程结论仍负责去重。
         """
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             tasks = (
                 self.state.setdefault("supercore_rewards", {})
@@ -2594,7 +2596,7 @@ class Store:
     def finish_supercore_reward(
         self, owner_qq: str, task_id: str, status: str, day: str | None = None
     ) -> None:
-        with self._locked():
+        with self._locked(write=True):
             day = day or timeutil.today(self._clock())
             tasks = (
                 self.state.setdefault("supercore_rewards", {})
@@ -2624,13 +2626,13 @@ class Store:
             )
 
     def mark_all_done_sent(self, team_id: str) -> None:
-        with self._locked():
+        with self._locked(write=True):
             bucket = self._day_bucket(team_id)
             bucket["all_done_sent"] = True
             self._save_state()
 
     def mark_reminder_sent(self, team_id: str, day: str | None = None) -> None:
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"]:
                 return
             self._day_bucket(team_id, day)["reminder_sent"] = True
@@ -2639,7 +2641,7 @@ class Store:
     def mark_reward_notices_sent(
         self, team_id: str, notices: dict[str, list[str]], day: str | None = None
     ) -> None:
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"] or not notices:
                 return
             bucket = self._day_bucket(team_id, day)
@@ -2663,7 +2665,7 @@ class Store:
         值是提醒 QQ。与 `reward_notices_sent` 分开存：后者记的是「已发过
         催促」，这里记的是「插件已经替这个人领到了」，两者文案相反。
         """
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"] or not claims:
                 return
             bucket = self._day_bucket(team_id, day)
@@ -2682,7 +2684,7 @@ class Store:
         self, team_id: str, notices: dict[str, list[str]], day: str | None = None
     ) -> None:
         """记录代领回执已随提醒发出，同一档位同一人当天只回执一次。"""
-        with self._locked():
+        with self._locked(write=True):
             if team_id not in self.state["teams"] or not notices:
                 return
             bucket = self._day_bucket(team_id, day)
