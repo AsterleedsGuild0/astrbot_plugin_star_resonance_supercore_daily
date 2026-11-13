@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.11"
+PLUGIN_VERSION = "v0.29.12"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -4502,7 +4502,7 @@ class SupercoreCheckin(Star):
         if not successes:
             return
         async with self._checkin_success_lock:
-            groups: dict[tuple[str, str], dict[str, tuple[str, str | None]]] = {}
+            groups: dict[tuple[str, str], dict[str, list[tuple[str, str | None]]]] = {}
             for team_id, platform_id, origin_group, owner, qq in successes:
                 if not qq:
                     continue
@@ -4527,7 +4527,7 @@ class SupercoreCheckin(Star):
                     group_id = pair["group_id"]
                     if pair["platform_id"] != platform_id or not self.store.is_bound(platform_id, group_id):
                         continue
-                    groups.setdefault((platform_id, group_id), {}).setdefault(qq, (owner, team_id))
+                    groups.setdefault((platform_id, group_id), {}).setdefault(qq, []).append((owner, team_id))
 
             for (platform_id, group_id), people in groups.items():
                 now_dt = timeutil.now()
@@ -4554,28 +4554,30 @@ class SupercoreCheckin(Star):
                 if timeutil.today(now_dt) != today or not self.store.is_bound(platform_id, group_id):
                     continue
                 targets = []
-                for qq, (owner, team_id) in pending.items():
+                for qq, sources in pending.items():
                     if qq not in present or not self._notify_enabled("checkin_success", platform_id, group_id, qq):
                         continue
-                    if team_id:
-                        team = self.store.get_team(team_id)
-                        if not team or not self._group_mention_filter(
-                            team, self._reminder_queue(team), group_id, now_dt
-                        )(qq):
-                            continue
-                    else:
-                        subscriptions = self.store.notify_groups(platform_id, qq)
-                        if subscriptions is not None and not any(
-                            pair["platform_id"] == platform_id and pair["group_id"] == group_id
-                            for pair in subscriptions
-                        ):
-                            continue
-                        prefs = self.store.user_settings(platform_id, qq)
-                        owner_prefs = self.store.user_settings(platform_id, owner)
-                        effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
-                        if not timeutil.can_mention_member(now_dt, effective):
-                            continue
-                    targets.append(qq)
+                    for owner, team_id in sources:
+                        if team_id:
+                            team = self.store.get_team(team_id)
+                            if not team or not self._group_mention_filter(
+                                team, self._reminder_queue(team), group_id, now_dt
+                            )(qq):
+                                continue
+                        else:
+                            subscriptions = self.store.notify_groups(platform_id, qq)
+                            if subscriptions is not None and not any(
+                                pair["platform_id"] == platform_id and pair["group_id"] == group_id
+                                for pair in subscriptions
+                            ):
+                                continue
+                            prefs = self.store.user_settings(platform_id, qq)
+                            owner_prefs = self.store.user_settings(platform_id, owner)
+                            effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
+                            if not timeutil.can_mention_member(now_dt, effective):
+                                continue
+                        targets.append(qq)
+                        break
                 if targets:
                     chain: list[Any] = []
                     for qq in targets:

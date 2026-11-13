@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和奖励，在 QQ 群提醒未签到的队员，并生成状态、档位恭喜和月度总结卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.29.11-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.29.12-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
 
 适用平台：`aiocqhttp`（OneBot 11） · AstrBot 版本要求：`>=4.27.2,<5` · 运行时依赖：`aiohttp`、`cryptography>=44.0.3`、`Pillow>=10.0`（见 [`requirements.txt`](requirements.txt)）
 
@@ -51,7 +51,7 @@
   - 「按成员」可设置领奖、代领回执、签到成功、个人失败、超核奖励失败和凭证失效通知，其中凭证失效仅管理员可改。点击成员卡片的标题即可展开或收起设置，不需要另找按钮。
   - 个人通知须同时开启群和个人开关。可切换群查看状态；群开关关闭时保留个人设置，重新开启后恢复。签到提醒还受提醒队列、订阅群和提醒时段控制。
   - 开关旁的问号提供详细说明，「定时」页列出已关闭项；通知开关不影响自动领取。
-  - 「签到成功」个人开关默认关闭，群开关默认开启。常规自动领取实际领到每日签到积分后，同群合并 @ 已开启的成员；遵守订阅、提醒时段与工作免打扰，被拦截不补发，手动领取和晚间兜底不通知。
+  - 「签到成功」个人开关默认关闭，群开关默认开启。常规自动领取实际领到每日签到积分后，同群合并 @ 已开启的成员；同一 QQ 有多个领取来源时，只要任一来源符合投递条件就通知一次。遵守订阅、提醒时段与工作免打扰，被拦截不补发，手动领取和晚间兜底不通知。
   - 通知、凭证、小队三个页签顶部都有搜索框：小队按群名或群号过滤群卡片，凭证按用户名或 QQ/微信号过滤，通知的「按群 / 按成员」各按群名群号 / 用户名 QQ 过滤。搜索只在当前页面已加载的数据里过滤，不会额外请求服务器。
 
 ---
