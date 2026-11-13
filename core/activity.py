@@ -47,6 +47,7 @@ _MESSAGES = {
     "missing_member": "活动队员不存在。",
     "invalid_task": "签到任务无效。",
     "not_configured": "尚未设置本期活动链接，请先让管理员设置超核活动链接。",
+    "claim_inactive": "凭证不在已绑定的自动领取范围内。",
 }
 # 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出。
 REWARD_POINT_KEYS: dict[int, str] = {
@@ -701,8 +702,11 @@ class ActivityService:
         daily_flow_id: int | None = None,
         team_id: str | None = None,
         fallback_day: str | None = None,
+        claim_guard=None,
     ) -> str:
-        def check_deadline() -> None:
+        async def check_deadline() -> None:
+            if claim_guard is not None:
+                await claim_guard(record)
             self._require_current_credential(record)
             if fallback_day is not None and not timeutil.within_claim_day(
                 self.clock(), fallback_day,
@@ -710,7 +714,7 @@ class ActivityService:
             ):
                 raise ActivityError("claim_deadline")
 
-        check_deadline()
+        await check_deadline()
         claim_day = timeutil.today(self.clock())
         constant_channel = record.get("_channel_constant_fallback")
         owner_key = str(record["owner_qq"])
@@ -732,7 +736,7 @@ class ActivityService:
         )
         if status == "invalid_credential":
             if await self._try_refresh_credential(record):
-                check_deadline()
+                await check_deadline()
                 payload = await request_activity(
                     record["headers"],
                     flow_id,
@@ -1161,7 +1165,7 @@ class ActivityService:
                 return self.credentials.usable(actual_owner)
 
     async def probe_supercore_identity(
-        self, owner_qq: str, *, platform_id: str | None = None
+        self, owner_qq: str, *, platform_id: str | None = None, claim_guard=None
     ) -> str:
         """用本人凭证请求一次累登礼 7 天档（login_streak_7，本期 521976）探测超核身份。
 
@@ -1237,7 +1241,7 @@ class ActivityService:
                         "role": corrected_role,
                         "_channel_constant_fallback": constant_channel,
                     }
-                status = await self._write_outcome(record, flow_id)
+                status = await self._write_outcome(record, flow_id, claim_guard=claim_guard)
                 if status == "invalid_credential":
                     try:
                         await self._invalidate_credential(record)
@@ -1607,6 +1611,7 @@ class ActivityService:
         target_qq: str | None = None,
         slot: str | None = None,
         day: str | None = None,
+        claim_guard=None,
     ) -> list[dict]:
         """Refresh each owner's role, then claim at most once per owner per run."""
         async with self._lock(team_id):
@@ -1778,6 +1783,7 @@ class ActivityService:
                                         record,
                                         daily_flow,
                                         daily_flow_id=daily_flow,
+                                        claim_guard=claim_guard,
                                     )
                                     if result["status"] == "invalid_credential":
                                         try:
@@ -1867,6 +1873,7 @@ class ActivityService:
         team_id: str | None = None,
         fallback: bool = False,
         manual: bool = False,
+        claim_guard=None,
     ) -> dict:
         """Run selected panel tasks with the owner's own credential and owner lock.
 
@@ -1995,6 +2002,7 @@ class ActivityService:
                 return await self._write_outcome(
                     active_record, flow, daily_flow_id=daily_flow_id, team_id=team_id,
                     fallback_day=timeutil.today(at) if fallback else None,
+                    claim_guard=claim_guard,
                 )
             for index, task in enumerate(selected):
                 if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
@@ -2059,6 +2067,11 @@ class ActivityService:
                                 })
                 except (CredentialError, ActivityError) as error:
                     status = failure(error)
+                    if isinstance(error, ActivityError) and error.code == "claim_inactive":
+                        finish(task, status)
+                        for rest in selected[index + 1:]:
+                            finish(rest, status)
+                        break
                 finish(task, status)
                 if status in {"invalid_credential", "no_credential"}:
                     for rest in selected[index + 1:]:
@@ -2092,6 +2105,7 @@ class ActivityService:
         at: datetime | None = None,
         interval: float = 1.0,
         sleep=None,
+        claim_guard=None,
     ) -> list[dict[str, object]]:
         """领取小队成行礼与已达成档位的积分礼包。
 
@@ -2131,7 +2145,7 @@ class ActivityService:
                 if wrote:
                     await wait(interval)
                 wrote = True
-                return await self._write_outcome(active_record, flow)
+                return await self._write_outcome(active_record, flow, claim_guard=claim_guard)
 
             for member_id in team.get("activity_order", []):
                 member = (team.get("activity_members") or {}).get(member_id, {})

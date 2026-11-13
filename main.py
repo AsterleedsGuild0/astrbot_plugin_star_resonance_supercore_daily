@@ -769,6 +769,7 @@ class SupercoreCheckin(Star):
                 result = await self.activity.claim_one_owner(
                     owner, tasks=tasks, points_cache=points_cache,
                     team_id=team["team_id"] if team else None, fallback=True,
+                    claim_guard=self._require_auto_claim_scope,
                 )
             except (ActivityError, TeamError) as error:
                 self.store.finish_owner_claim(owner, "fallback", "failed", day=today)
@@ -1167,10 +1168,13 @@ class SupercoreCheckin(Star):
         if not usable_rows:
             return
         today = timeutil.today(now_dt)
+        routing = await self._resolve_credential_routing(usable_rows)
         probed_count = 0
         for row in usable_rows:
             owner = str(row.get("owner_qq") or "").strip()
             if not owner:
+                continue
+            if (routing.get(owner) or {}).get("claim_mode") not in {"team", "personal", "no_team"}:
                 continue
             plat = self._owner_platform(owner)
             if self.store.supercore_identity(plat, owner)["status"] != "unknown":
@@ -1179,7 +1183,9 @@ class SupercoreCheckin(Star):
                 await self.activity._sleep(1.0)
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
-            await self.activity.probe_supercore_identity(owner, platform_id=plat)
+            await self.activity.probe_supercore_identity(
+                owner, platform_id=plat, claim_guard=self._require_auto_claim_scope
+            )
         await self._notify_pending_invalid_personal_credentials(
             now_dt, daytime_only=True
         )
@@ -1209,7 +1215,9 @@ class SupercoreCheckin(Star):
                 await self.activity._sleep(1.0)
             probed_count += 1
             self.store.mark_probe_attempted(owner, today)
-            await self.activity.probe_supercore_identity(owner, platform_id=plat)
+            await self.activity.probe_supercore_identity(
+                owner, platform_id=plat, claim_guard=self._require_auto_claim_scope
+            )
         await self._notify_pending_invalid_personal_credentials(
             timeutil.now(), daytime_only=True
         )
@@ -3858,9 +3866,12 @@ class SupercoreCheckin(Star):
             ]
         except CredentialError:
             return
+        routing = await self._resolve_credential_routing(no_team_rows)
         for row in no_team_rows:
             owner = str(row.get("owner_qq") or "").strip()
             if not owner or self.store.team_check_attempted(owner, today):
+                continue
+            if (routing.get(owner) or {}).get("claim_mode") != "no_team":
                 continue
             self.store.mark_team_check_attempted(owner, today)
             initiator = str(row.get("initiator_qq") or owner)
@@ -3909,7 +3920,8 @@ class SupercoreCheckin(Star):
                 continue
             try:
                 results = await self.activity.claim_daily(
-                    team["team_id"], slot=slot, day=today
+                    team["team_id"], slot=slot, day=today,
+                    claim_guard=self._require_auto_claim_scope,
                 )
             except (ActivityError, TeamError) as error:
                 code = error.code if isinstance(error, ActivityError) else "team_conflict"
@@ -3941,7 +3953,9 @@ class SupercoreCheckin(Star):
             if slot in day.get("reward_slots", []):
                 continue
             try:
-                results = await self.activity.claim_team_rewards(team["team_id"])
+                results = await self.activity.claim_team_rewards(
+                    team["team_id"], claim_guard=self._require_auto_claim_scope
+                )
             except (ActivityError, TeamError) as error:
                 code = error.code if isinstance(error, ActivityError) else "team_conflict"
                 logger.info("[超核签到] 小队奖励领取失败 code=%s", code)
@@ -4014,8 +4028,8 @@ class SupercoreCheckin(Star):
             投递群即为来源群；
           - 无来源群（私聊登录或旧凭证）：本人必须是某个已绑定群的成员，用群成员
             读取核对，投递群为第一个符合条件的已绑定群；
-          - 满足前提且 `verified`、`team_id` 非空时 `claim_mode = "personal"`，
-            否则 `claim_mode = "inactive"`（不满足前提，不领取）。
+          - 满足前提且 `verified` 时，有小队为 `personal`，无小队为 `no_team`；
+            否则为 `inactive`（不满足前提，不领取）。
         """
         bindings = self.store.settings_snapshot().get("bindings") or []
         bound_pairs = [
@@ -4097,37 +4111,25 @@ class SupercoreCheckin(Star):
             target_platform: str | None = None
             target_group: str | None = None
             notify_qq = initiator_qq
-            if team_id_str is None:
-                if (
-                    origin_platform is not None
-                    and origin_group is not None
-                    and (origin_platform, origin_group) in bound_set
-                ):
+            if origin_platform is not None and origin_group is not None:
+                if self.store.is_bound(origin_platform, origin_group):
                     target_platform = origin_platform
                     target_group = origin_group
-                mode = "no_team" if row.get("verified") else "inactive"
             else:
-                if origin_platform is not None and origin_group is not None:
-                    if (origin_platform, origin_group) in bound_set:
-                        target_platform = origin_platform
-                        target_group = origin_group
-                else:
-                    for pair in bound_pairs:
-                        ids = await members_in_group(pair)
-                        if owner_qq in ids:
-                            target_platform, target_group = pair
-                            notify_qq = owner_qq
-                            break
-                        if initiator_qq in ids:
-                            target_platform, target_group = pair
-                            notify_qq = initiator_qq
-                            break
-                eligible = bool(
-                    row.get("verified")
-                    and target_platform is not None
-                    and target_group is not None
-                )
-                mode = "personal" if eligible else "inactive"
+                for pair in bound_pairs:
+                    ids = await members_in_group(pair)
+                    if not self.store.is_bound(*pair):
+                        continue
+                    if owner_qq in ids:
+                        target_platform, target_group = pair
+                        notify_qq = owner_qq
+                        break
+                    if initiator_qq in ids:
+                        target_platform, target_group = pair
+                        notify_qq = initiator_qq
+                        break
+            eligible = bool(row.get("verified") and target_platform and target_group)
+            mode = ("no_team" if team_id_str is None else "personal") if eligible else "inactive"
             check_platform = target_platform or origin_platform
             if check_platform:
                 notify_prefs = self.store.user_settings(check_platform, notify_qq)
@@ -4175,6 +4177,26 @@ class SupercoreCheckin(Star):
                 "workday_dnd": workday_dnd,
             }
         return routing
+
+    async def _require_auto_claim_scope(self, record: dict[str, Any]) -> None:
+        """Recheck the live binding immediately before every automatic write."""
+        owner = str(record.get("owner_qq") or "")
+        route = (await self._resolve_credential_routing([record])).get(owner) or {}
+        if route.get("claim_mode") == "team":
+            valid = any(
+                team.get("server_team_id") is not None
+                and str(team["server_team_id"]) == str(record.get("team_id"))
+                and self.store.is_bound(team["platform_id"], team["group_id"])
+                for team in self.store.teams()
+            )
+        else:
+            platform_id, group_id = route.get("platform_id"), route.get("group_id")
+            valid = bool(
+                route.get("claim_mode") in {"personal", "no_team"}
+                and platform_id and group_id and self.store.is_bound(platform_id, group_id)
+            )
+        if not valid:
+            raise ActivityError("claim_inactive")
 
     async def _personal_claim_targets(
         self,
@@ -4353,6 +4375,7 @@ class SupercoreCheckin(Star):
                     owner,
                     tasks=owner_tasks,
                     points_cache=points_cache,
+                    claim_guard=self._require_auto_claim_scope,
                 )
             except ActivityError as error:
                 self.store.finish_owner_claim(owner, slot, "failed", day=today)
@@ -4735,6 +4758,7 @@ class SupercoreCheckin(Star):
                         tasks=["paid_checkin"],
                         points_cache=points_cache,
                         team_id=team["team_id"],
+                        claim_guard=self._require_auto_claim_scope,
                     )
                     if res.get("status") == "claimed":
                         claimed_any = True
@@ -4840,6 +4864,8 @@ class SupercoreCheckin(Star):
             owner = str(row.get("owner_qq") or "").strip()
             if not owner:
                 continue
+            if (routing.get(owner) or {}).get("claim_mode") not in {"team", "personal", "no_team"}:
+                continue
             plat, group_id, notify_qq = self._owner_delivery_context(
                 owner, row, routing
             )
@@ -4878,7 +4904,7 @@ class SupercoreCheckin(Star):
                     touched_slots.append(schedule_slot)
                 try:
                     result = await self.activity.claim_one_owner(
-                        owner, tasks=[task_id]
+                        owner, tasks=[task_id], claim_guard=self._require_auto_claim_scope,
                     )
                 except ActivityError as error:
                     self.store.finish_supercore_reward(
