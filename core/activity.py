@@ -2487,7 +2487,7 @@ class ActivityService:
         claim_day = timeutil.today(self.clock())
         owner = str(record["owner_qq"])
         receipt_statuses = {"claimed", "already"} if team_id is None else {"claimed"}
-        for flow in flow_ids:
+        for index, flow in enumerate(flow_ids):
             remaining = _hold_remain(quota, flow)
             if remaining is None:
                 outcomes[flow] = "failed"
@@ -2521,6 +2521,8 @@ class ActivityService:
                     if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
                         owner, claim_day
                     ):
+                        for rest_flow in flow_ids[index + 1:]:
+                            outcomes[rest_flow] = "recent_role_unavailable"
                         break
                 except (ActivityError, CredentialError):
                     for previous in sent:
@@ -2576,6 +2578,10 @@ class ActivityService:
                 return "ineligible", quota
             if "not_supercore" in statuses:
                 return "not_supercore", quota
+            if "no_role" in statuses:
+                return "no_role", quota
+            if "recent_role_unavailable" in statuses:
+                return "recent_role_unavailable", quota
             return "already" if "already" in statuses else "failed", quota
         statuses = [outcomes[flow] for flow in sent]
         # Higher tiers rejected as ineligible do not downgrade a confirmed tier.
@@ -2585,7 +2591,7 @@ class ActivityService:
             return "claimed", quota
         if all(status == "already" for status in statuses):
             return "already", quota
-        for kind in ("not_supercore", "no_role", "recent_role_unavailable", "failed"):
+        for kind in ("not_supercore", "no_role", "failed", "recent_role_unavailable"):
             if kind in statuses:
                 return kind, quota
         return next(status for status in statuses if status != "already"), quota
