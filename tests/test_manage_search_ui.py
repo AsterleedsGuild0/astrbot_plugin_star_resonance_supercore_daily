@@ -54,6 +54,8 @@ Object.assign(context, {
   assert,
   $: (id) => elements[id] || element(id),
   focused,
+  // 触发某个已注册的事件委托（如 "notify-content:input"）。
+  fire: (key, event) => listeners[key](event),
   // 卡片头部按钮的点击：模拟真实的 closest("[data-action]") 委托。
   clickToggle: (qq, platform = "bot") => listeners["panel-notifications:click"]({
     target: {closest: (selector) => selector === "[data-action]"
@@ -360,3 +362,62 @@ def test_notification_person_toggle_is_bound_and_focusable():
     assert "color-mix" in hover
     body = css.split(".notify-person-body {", 1)[1].split("}", 1)[0]
     assert "padding: 0 16px 14px" in body
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_notification_search_keeps_the_input_node_while_typing():
+    """#55：输入时不能重绘搜索框所在的层，否则输入框被换掉，焦点跳到 BODY。
+
+    简化 DOM 里给 innerHTML 赋值不会真的移除节点，所以这里直接盯住赋值本身：
+    输入时只有列表那层（#notify-view-body）可以重绘，装搜索框的 #notify-content
+    不能重绘。旧实现每次输入都重设 #notify-content，会把搜索框一起换掉。
+    """
+    run_node(r'''
+const person = (qq, label) => ({platform_id: "bot", qq, label, source: "team",
+  teams: [], member_group_ids: ["111"], notify_groups: null,
+  effective_groups: [{platform_id: "bot", group_id: "111"}],
+  reminder_windows: [], workday_dnd: false, failure_notify: true});
+notifications.data = {
+  switches: {}, person_groups: [], kinds: [],
+  groups: [{platform_id: "bot", group_id: "111", group_name: "示例一群", full_delivery: true,
+    team_count: 1, subscriber_count: 1, card_count: 0, members: [], disabled: []}],
+  people: [person("1001", "小明"), person("1002", "小红")],
+};
+// 记录两层各自被重绘的次数。
+const repaints = {content: 0, body: 0};
+const spy = (id, key) => {
+  const el = $(id);
+  let html = el.innerHTML;
+  Object.defineProperty(el, "innerHTML", {
+    get: () => html,
+    set: (value) => { repaints[key] += 1; html = value; },
+  });
+};
+spy("notify-content", "content");
+spy("notify-view-body", "body");
+notifications.view = "people";
+renderNotifications();
+// 整层渲染会重绘 #notify-content（搜索框跟着这一层一起换）。
+assert.equal(repaints.content, 1);
+assert.equal(repaints.body, 0);
+assert($("notify-content").innerHTML.includes('id="notify-view-body"'));
+// 模拟逐字输入：每次只重绘列表，装搜索框的 #notify-content 一次都不动。
+const searchInput = $("notify-search");
+for (const value of ["1", "10", "100", "1002"]) {
+  searchInput.value = value;
+  fire("notify-content:input", {target: searchInput});
+  assert.equal(repaints.content, 1, `输入 ${value} 时 #notify-content 被重绘，搜索框会失焦`);
+}
+assert.equal(repaints.body, 4);
+assert.equal(notifications.search.people, "1002");
+// 列表仍然跟着关键词重绘，只剩匹配的那张卡。
+assert($("notify-view-body").innerHTML.includes("小红"));
+assert(!$("notify-view-body").innerHTML.includes("小明"));
+// 搜索框自己的值不会被写回逻辑覆盖。
+assert.equal($("notify-search").value, "1002");
+// 切视图这类整层重绘照旧发生，页签与搜索框一起更新。
+notifications.view = "groups";
+renderNotifications();
+assert.equal(repaints.content, 2);
+assert.equal($("notify-search").placeholder, "搜索群名或群号");
+''')
