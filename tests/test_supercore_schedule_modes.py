@@ -126,7 +126,9 @@ def test_multiple_slots_retry_unfinished_but_never_repeat_same_slot_or_success(t
         asyncio.run(plugin._run_supercore_rewards())
         assert len(calls) == count
     assert plugin.store.supercore_rewards_today()[PERSONAL_OWNER][TASK]["schedule_slot"] == "16:51"
-    assert plugin._next_supercore_reward_time(module.timeutil.now()) is None
+    assert plugin._next_supercore_reward_time(module.timeutil.now()) == datetime(
+        2026, 11, 9, 9, 51, tzinfo=module.timeutil.TZ
+    )
     reloaded = Store(plugin.store.data_dir, clock=plugin.store._clock)
     assert not reloaded.begin_supercore_reward(PERSONAL_OWNER, TASK, retry_unsettled=True, schedule_slot="20:51")
 
