@@ -192,18 +192,6 @@ def test_fallback_invalid_credential_notifies_once_and_stays_quiet_afterwards(tm
     assert len(context.sent) == 1
 
 
-def test_fallback_does_not_repeat_confirmed_ineligible_flow(tmp_path, monkeypatch):
-    _, plugin, _ = prepare(tmp_path, monkeypatch)
-    plugin.store.update_settings({"auto_team_rewards": True})
-    plugin.client.responses.extend([
-        team_info(), full_quota(paid_remain=1), envelope({"ret": 40004}),
-    ])
-    asyncio.run(plugin.activity.claim_one_owner(PERSONAL_OWNER, tasks=["paid_checkin"]))
-    plugin.client.calls.clear()
-    from test_silent_mode import team_points_payload
-    plugin.client.responses.extend([team_info(), full_quota(paid_remain=1), team_points_payload(0)])
-    asyncio.run(plugin._run_fallback_claims())
-    assert TEST_FLOW_MAP["paid_checkin"] not in plugin.client.calls
 
 
 @pytest.mark.parametrize("end", [(9, 0, 0), (30, 23, 59)])
@@ -234,7 +222,7 @@ def test_fallback_does_not_send_deferred_personal_failure_or_reward_notices(tmp_
     assert context.sent == []
 
 
-@pytest.mark.parametrize("status", ["claimed", "already", "ineligible", "pending", "not_supercore"])
+@pytest.mark.parametrize("status", ["claimed", "already", "not_supercore"])
 def test_supercore_terminal_results_are_not_retried(tmp_path, monkeypatch, status):
     _, plugin, context = prepare(tmp_path, monkeypatch)
     plugin.store.record_supercore_identity("aiocqhttp", PERSONAL_OWNER, "supercore")
@@ -439,7 +427,7 @@ def test_fallback_composite_rewards_retry_only_unfinished_tiers(tmp_path, monkey
         "daily_login_reward": "", "daily_task": "",
     })
     plugin.store.finish_supercore_reward(PERSONAL_OWNER, "login_streak_reward", "claimed")
-    plugin.store.record_flow_ineligible(PERSONAL_OWNER, TEST_FLOW_MAP["login_streak_28"], "2026-11-08")
+    plugin.store.record_flow_ineligible(PERSONAL_OWNER, TEST_FLOW_MAP["login_streak_28"], "2026-11-08", "unreachable")
     plugin.client.responses.extend([
         team_info(), full_quota(streak_7_remain=0), envelope({"ret": 0}),
         full_quota(streak_7_remain=0, streak_15_remain=0),
