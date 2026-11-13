@@ -2681,7 +2681,7 @@ def test_panel_user_settings_auth_validation_and_sync(tmp_path, monkeypatch):
                 "reminder_windows": ["20:00-24:00"],
                 "workday_dnd": True,
                 "failure_notify": True,
-                "notify_kinds": {kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")},
+                "notify_kinds": {"checkin_success": False, **{kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")}},
                 "paid_checkin": False,
                 "notify_groups": None,
                 "notify_card": False,

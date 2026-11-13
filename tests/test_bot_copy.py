@@ -161,4 +161,5 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     text = plugin._link_missing_text({"month_end_reset_time": "23:59"})
     assert "「!超核 设置链接 <活动链接>」" in text
     assert "删除小队登记" in text and "不影响游戏内队伍" in text
-    assert len(module.SUPERCORE_COMMAND_SPECS) == 30
+    group_help = plugin._help_groups(GROUP_UMO, is_private=False)
+    assert any(item["name"] == "签到成功" for group in group_help for item in group["commands"])

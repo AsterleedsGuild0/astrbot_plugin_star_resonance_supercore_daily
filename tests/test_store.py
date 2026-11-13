@@ -297,7 +297,7 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     assert store.paid_checkin_enabled("bot-a", "1001") is False
     assert store.user_settings("bot-a", "1001") == {
         "failure_notify": True,
-        "notify_kinds": {kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")},
+        "notify_kinds": {"checkin_success": False, **{kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")}},
         "paid_checkin": False,
         "reminder_windows": [],
         "workday_dnd": False,
@@ -308,7 +308,7 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     saved = store.set_failure_notify("bot-a", "1001", True)
     assert saved == {
         "failure_notify": True,
-        "notify_kinds": {kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")},
+        "notify_kinds": {"checkin_success": False, **{kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")}},
         "paid_checkin": False,
         "reminder_windows": [],
         "workday_dnd": False,
@@ -326,6 +326,8 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
         with pytest.raises(SettingsError):
             store.set_failure_notify(*bad_args)
 
+    store.update_user_settings("bot-a", "1001", notify_kinds={"checkin_success": True})
+
     # 写入当月小队与按所有者台账，推进到次月触发 _roll_month。
     create(store)
     store.begin_owner_claim("1001", "09:50", day="2026-11-30")
@@ -337,6 +339,7 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     assert store.notice_sent("1001", "failed", day="2026-11-30") is False
     # 个人设置保存在独立的 users.json，跨月完全保留。
     assert store.failure_notify_enabled("bot-a", "1001") is True
+    assert store.user_settings("bot-a", "1001")["notify_kinds"]["checkin_success"] is True
     store.set_reminder_windows("bot-a", "1001", "12:00-13:00,19:00-24:00")
     store.set_workday_dnd("bot-a", "1001", True)
     clock.value = datetime(2027, 1, 1, 0, 5, tzinfo=TZ)
@@ -344,7 +347,7 @@ def test_personal_user_settings_persist_per_platform_and_qq_across_month_rollove
     reloaded = Store(tmp_path, clock=clock)
     assert reloaded.user_settings("bot-a", "1001") == {
         "failure_notify": True,
-        "notify_kinds": {kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")},
+        "notify_kinds": {"checkin_success": True, **{kind: True for kind in ("rewards", "auto_claimed", "failure", "supercore_failure", "invalid_credential")}},
         "paid_checkin": False,
         "reminder_windows": ["12:00-13:00", "19:00-24:00"],
         "workday_dnd": True,
