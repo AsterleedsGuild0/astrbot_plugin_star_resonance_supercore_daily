@@ -1925,6 +1925,11 @@ class ActivityService:
                                 result["status"] = "invalid_credential"
                                 state["checkin"] = "unknown"
                                 state["credential_revision"] = None
+                            elif error.code == "claim_deadline" or not self._claim_batch_valid():
+                                result["status"] = (
+                                    "unconfirmed" if result["status"] in {"claimed", "already"} else "failed"
+                                )
+                                state["checkin"] = "unknown"
                             else:
                                 result["status"] = "failed"
                         finally:
@@ -2073,6 +2078,7 @@ class ActivityService:
 
             async def send_write(active_record, flow, *, daily_flow_id=None):
                 nonlocal wrote
+                self._require_claim_batch()
                 if not manual and daily_flow_id is None:
                     conclusion = self.store.flow_conclusion(
                         actual_owner, int(flow), timeutil.today(at)
@@ -2098,6 +2104,10 @@ class ActivityService:
                     claim_guard=claim_guard,
                 )
             for index, task in enumerate(selected):
+                if not self._claim_batch_valid():
+                    for rest in selected[index:]:
+                        finish(rest, "failed")
+                    break
                 if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
                     actual_owner, timeutil.today(at)
                 ):
@@ -2429,6 +2439,12 @@ class ActivityService:
                 )
 
             for index, (task, flow_ids) in enumerate(plan):
+                if not self._claim_batch_valid():
+                    results.extend(
+                        self._panel_result(member_id, rest, "failed", at)
+                        for rest, _ in plan[index:]
+                    )
+                    break
                 if record.get("_channel_constant_fallback") and self.store.channel_appid_rejected(
                     str(record["owner_qq"]), timeutil.today(at)
                 ):
@@ -2589,6 +2605,7 @@ class ActivityService:
         self, record: dict, quota: dict, team_id: str | None, send_write
     ) -> tuple[str, dict]:
         """daily_checkin keeps the command path's pre-check and post-check semantics."""
+        self._require_claim_batch()
         flow = self.flow("daily_checkin")
         claim_day = timeutil.today(self.clock())
         owner = str(record["owner_qq"])
@@ -2606,7 +2623,12 @@ class ActivityService:
             raise ActivityError("invalid_credential")
         if status not in {"claimed", "already"}:
             return status, quota
-        confirmed = await self._query(record, "quota", team_id)
+        try:
+            confirmed = await self._query(record, "quota", team_id)
+        except ActivityError as error:
+            if error.code == "claim_deadline" or not self._claim_batch_valid():
+                return "unconfirmed", quota
+            raise
         final_status = _confirm_daily_status(
             status, done=_hold_remain(confirmed, flow) == 0
         )
@@ -2624,6 +2646,7 @@ class ActivityService:
         claim_daily_task means "already". A rejected share stops before the gift
         is requested.
         """
+        self._require_claim_batch()
         share_flow, claim_flow = flow_ids
         claim_day = timeutil.today(self.clock())
         owner = str(record["owner_qq"])
@@ -2648,7 +2671,12 @@ class ActivityService:
             raise ActivityError("invalid_credential")
         if outcome not in {"claimed", "already"}:
             return outcome, quota
-        confirmed = await self._query(record, "quota", team_id)
+        try:
+            confirmed = await self._query(record, "quota", team_id)
+        except ActivityError as error:
+            if error.code == "claim_deadline" or not self._claim_batch_valid():
+                return "unconfirmed", quota
+            raise
         if (outcome == "claimed" or team_id is None) and _hold_remain(confirmed, claim_flow) != 0:
             return "unconfirmed", confirmed
         self.store.record_flow_ineligible(owner, int(share_flow), claim_day, outcome)
@@ -2673,8 +2701,18 @@ class ActivityService:
         claim_day = timeutil.today(self.clock())
         owner = str(record["owner_qq"])
         receipt_statuses = {"claimed", "already"} if team_id is None else {"claimed"}
+
+        def interrupted():
+            for previous in sent:
+                if outcomes[previous] in receipt_statuses:
+                    outcomes[previous] = "unconfirmed"
+            for remaining_flow in flow_ids:
+                outcomes.setdefault(remaining_flow, "failed")
+            return outcomes, quota, sent
+
         for flow in flow_ids:
-            self._require_claim_batch()
+            if not self._claim_batch_valid():
+                return interrupted()
             remaining = _hold_remain(quota, flow)
             if remaining is None:
                 outcomes[flow] = "failed"
@@ -2709,7 +2747,9 @@ class ActivityService:
                         owner, claim_day
                     ):
                         break
-                except (ActivityError, CredentialError):
+                except (ActivityError, CredentialError) as error:
+                    if isinstance(error, ActivityError) and error.code == "claim_deadline":
+                        return interrupted()
                     for previous in sent:
                         if outcomes[previous] in receipt_statuses:
                             outcomes[previous] = "unconfirmed"
@@ -2722,7 +2762,12 @@ class ActivityService:
             # Until a readable receipt arrives, no successful write is confirmed.
             for flow in awaiting_receipt:
                 outcomes[flow] = "unconfirmed"
-            quota = await self._query(record, "quota", team_id)
+            try:
+                quota = await self._query(record, "quota", team_id)
+            except ActivityError as error:
+                if error.code == "claim_deadline" or not self._claim_batch_valid():
+                    return interrupted()
+                raise
             for flow, status in awaiting_receipt.items():
                 outcomes[flow] = _confirm_daily_status(
                     status, done=_hold_remain(quota, flow) == 0
