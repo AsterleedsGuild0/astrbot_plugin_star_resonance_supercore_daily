@@ -75,6 +75,7 @@ uv run --extra dev python scripts/parse_activity_flows.py <活动页URL>
 
 - `daily_claim_enabled` 与 `supercore_rewards_enabled` 分别控制两类自动领取（包含该类兜底），默认开启；关闭保留个人时刻和通知设置，不影响手动代领。管理页「定时」分别提供普通自动签到和超核专属奖励卡片。保存时仅唤醒相关任务的时刻计算，不取消正在进行的领取。
 - `fallback_claim_time` 默认 `23:30`（北京时间），在独立「兜底领取」卡片修改，空字符串关闭；`fallback_daily_enabled` 与 `fallback_supercore_enabled` 分别控制两类补领范围，默认开启且受对应总开关约束。超核全局时刻由 `supercore_time_source`（默认 `derive`）与 `supercore_before_minutes`（默认 `9`）推算，`custom` 使用 `supercore_times` 多时刻列表；旧 `supercore_reward_default_time` 迁移为独立列表，空值保留关闭。个人 `supercore_reward_times` 的 `global` 表示跟随全局，`HH:MM` 为个人时刻，空字符串为关闭；默认开启的三类奖励继承全局，消费礼/累充礼仍默认关闭。每类奖励记录当天 `schedule_slot`，未完成项目可在后续时刻重试；同一时刻不重放，遗留 `pending` 的只读恢复除外。
+- **跨日排期（#62）**：当天候选继续按结算状态、`schedule_slot` 和中断恢复门禁过滤；次日候选使用完整有效配置，取最近的下一时刻，不沿用当天台账或身份补探测次数。计算日期由调度器传入，管理页和实际任务共用；回归见 `tests/test_issue62_supercore_cross_day.py`。
 - 独立 `fallback_claim` 调度器沿用凭证路由：只处理已绑定群的小队或合格独立成员，每人每天用固定 `claims[day][owner][fallback]` 占位一次，改时间、重载及并发不会重放。兜底包含每日签到、本人已开启的消费签到，以及 `auto_team_rewards` 开启时的成行礼与档位礼包。
 - 统一复用 `claim_one_owner` 的本人角色核对、资格预检、写请求分类、1 秒间隔及剩余次数复查；已领或当天已判定不可能满足（`ineligible_flows[day][owner]`）的流程直接跳过，次日失效。
 - **资格与中断恢复（#56）**：`giftQualified=0`、普通的资格不足及旧版含义不明的 `ineligible` 不是当天终态；后续已配置时刻或兜底重新查询。仅在服务端明确提示登录天数不足且从活动开始到当天的最大天数仍少于该档要求时记 `unreachable`。专属任务的 `pending` 有进程内执行门禁；调度取消或重启后遗留的占位先用本人资格只读核对已领/待领，再决定跳过或恢复，缺少有效资格数据不发送写请求。已领与当天确定不可达的流程仍去重，关闭项不恢复。回归见 `tests/test_issue56_transient_recovery.py`。

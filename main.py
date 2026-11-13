@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.12"
+PLUGIN_VERSION = "v0.29.13"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -839,10 +839,13 @@ class SupercoreCheckin(Star):
                         and any(slot <= now.strftime("%H:%M") for slot in schedules.get(task_id, []))
                     ):
                         return now
-        times = self._supercore_reward_schedule_times()
-        if not times:
-            return None
-        return timeutil.next_fire(now, times)
+        today_times, configured_times = self._supercore_reward_schedule_times(day)
+        tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        today_target = timeutil.next_fire(now, today_times)
+        if today_target is not None and today_target < tomorrow:
+            return today_target
+        return timeutil.next_fire(tomorrow - timedelta(microseconds=1), configured_times)
+
     def _link_check_times(self) -> list[str]:
         value = self.store.settings_snapshot().get("activity_link_check_times")
         return [item for item in value or [] if item]
@@ -4944,18 +4947,17 @@ class SupercoreCheckin(Star):
                 refreshed, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(refreshed, reuse_today_claim=True)
 
-    def _supercore_reward_schedule_times(self) -> list[str]:
-        """汇总所有可用凭证当前生效的个人超核奖励时刻，供调度器计算下一触发时刻。"""
+    def _supercore_reward_schedule_times(self, day: str) -> tuple[list[str], list[str]]:
+        """分别汇总当天可执行时刻和不受当天台账影响的配置时刻。"""
         settings = self.store.settings_snapshot()
         if not settings["supercore_rewards_enabled"]:
-            return []
+            return [], []
         usable_rows = self._usable_credential_rows()
         if not usable_rows:
-            return []
-        now_dt = timeutil.now()
-        today = timeutil.today(now_dt)
-        done_today = self.store.supercore_rewards_today(today)
-        times: set[str] = set()
+            return [], []
+        done_today = self.store.supercore_rewards_today(day)
+        today_times: set[str] = set()
+        configured_times: set[str] = set()
         for row in usable_rows:
             owner = str(row.get("owner_qq") or "").strip()
             if not owner:
@@ -4964,20 +4966,23 @@ class SupercoreCheckin(Star):
             if (
                 self.store.supercore_identity(plat, owner)["status"] == "unknown"
                 and self.store.state.get("probes")
-                and not self.store.probe_attempted(owner, today)
             ):
-                times.update(self.store.supercore_schedule_times())
+                probe_times = self.store.supercore_schedule_times()
+                configured_times.update(probe_times)
+                if not self.store.probe_attempted(owner, day):
+                    today_times.update(probe_times)
             effective = self.store.effective_supercore_reward_schedules(plat, owner)
             owner_done = done_today.get(owner) or {}
             for task_id, slots in effective.items():
-                if self._is_supercore_task_settled(owner, task_id, today):
+                configured_times.update(slots)
+                if self._is_supercore_task_settled(owner, task_id, day):
                     continue
                 existing = owner_done.get(task_id) or {}
                 last_slot = existing.get("schedule_slot")
                 if not last_slot and existing.get("retried_at_schedule"):
                     continue
-                times.update(slot for slot in slots if not last_slot or slot > last_slot)
-        return sorted(times)
+                today_times.update(slot for slot in slots if not last_slot or slot > last_slot)
+        return sorted(today_times), sorted(configured_times)
     def _owner_delivery_context(
         self, owner: str, row: dict[str, Any], routing: dict[str, dict[str, Any]]
     ) -> tuple[str | None, str | None, str]:

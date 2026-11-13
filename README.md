@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和奖励，在 QQ 群提醒未签到的队员，并生成状态、档位恭喜和月度总结卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.29.12-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.29.13-1b5bd2)](metadata.yaml) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](https://docs.astrbot.app/) [![Platform](https://img.shields.io/badge/Platform-aiocqhttp%20(OneBot%2011)-00B4D8)](metadata.yaml)
 
 适用平台：`aiocqhttp`（OneBot 11） · AstrBot 版本要求：`>=4.27.2,<5` · 运行时依赖：`aiohttp`、`cryptography>=44.0.3`、`Pillow>=10.0`（见 [`requirements.txt`](requirements.txt)）
 
@@ -37,7 +37,7 @@
 
 - **自动签到和小队奖励**：为已登记小队和符合条件的独立成员尝试领取每日签到积分，默认在每次提醒前 10 分钟执行。「自动领取范围」默认开启，还会依次领取小队成行礼（每月 8 日起）和本人小队已达成的积分档位礼包。每人可开启消费签到（默认关闭），开启后仅在兜底时刻请求一次；兜底时刻留空时改为当天最后一个领取时刻。
 - **超核专属奖励**：确认超核身份后，默认领取每日登录礼、每日分享礼和累登礼，时刻跟随提醒提前 9 分钟（默认 09:51、16:51、20:51）。普通签到与超核奖励分别定时、独立开关，关闭后保留原时刻；可在管理页「定时」设置全局时刻，个人时刻优先，也可跟随全局或关闭。同一领取时刻存在多项未完成奖励时合并为一条消息告知原因，不刷屏。关闭总开关会同时暂停该类兜底，但不影响手动代领；升级时旧全局时刻保留为独立列表，个人设置和通知开关也会保留。
-  - 消费或其他资格暂未满足时，会在后续已配置时刻或兜底重新核对；调度中断后先查询实际领取状态，已确认领取的项目不会重复发送。
+  - 消费或其他资格暂未满足时，会在后续已配置时刻或兜底重新核对；调度中断后先查询实际领取状态，已确认领取的项目不会重复发送。当天结算和去重不影响次日按完整配置恢复首个领取时刻。
 - **晚间兜底**：默认每天 **23:30（北京时间）** 静默补领每日签到、已开启的消费签到，以及「自动领取范围」内的成行礼和档位礼包。
   - 超核项目只补领已开启且到点的奖励；若跟随提醒但提醒时刻为空，跟随全局的开启项目仍会兜底。
   - 管理页「定时 → 兜底领取」可分别控制普通和超核补领（须开启对应总开关），也可修改时间或留空关闭；时间最晚为 `23:45`，且须早于月末失效解散时刻。
