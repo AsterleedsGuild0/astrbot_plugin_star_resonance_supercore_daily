@@ -2778,8 +2778,8 @@ def test_wechat_refresh_succeeds_but_retry_still_7001_marks_invalid(harness):
     asyncio.run(run())
 
 
-def test_wechat_concurrent_refresh_reuses_updated_revision_without_re_requesting(harness):
-    """另一个请求已经刷新过（凭证版本号变了）时，重新读取凭证再重试，不再次请求微信续期接口。"""
+def test_wechat_query_uses_known_renewal_without_sending_stale_token(harness):
+    """同一授权已续期时直接使用新 token，不发送旧 token，也不重复请求续期。"""
     async def run():
         wx_uid = "wxSyntheticMember00000000015"
         team, wx_self_mates = await _setup_wx_refresh_team(harness, wx_uid)
@@ -2794,12 +2794,7 @@ def test_wechat_concurrent_refresh_reuses_updated_revision_without_re_requesting
         fresh_record = harness.credentials.usable(wx_uid)
         assert fresh_record["revision"] != stale_record["revision"]
 
-        harness.client.responses.extend([
-            # First request with stale_record returns 7001
-            ({"ret": 7001, "msg": "access token is illegal", "data": {}}, 200),
-            # Retry uses the already-refreshed token without hitting sns/oauth2/refresh_token
-            info(wx_uid, members=wx_self_mates),
-        ])
+        harness.client.responses.append(info(wx_uid, members=wx_self_mates))
         business = await harness.service._query(stale_record, "team_info", team["team_id"])
         assert business["data"]["team_id"] == int(SERVER_ID)
         assert stale_record["headers"]["T-ACCESS-TOKEN"] == "SYNTHETIC_CONCURRENT_NEW_TOKEN"
@@ -2808,7 +2803,6 @@ def test_wechat_concurrent_refresh_reuses_updated_revision_without_re_requesting
             url for url, _ in harness.client.calls if "sns/oauth2/refresh_token" in url
         ]
         assert refresh_gets == []
-        # Verify the retry sent the new access token
         assert harness.client.calls[-1][1]["headers"]["T-ACCESS-TOKEN"] == "SYNTHETIC_CONCURRENT_NEW_TOKEN"
 
     asyncio.run(run())

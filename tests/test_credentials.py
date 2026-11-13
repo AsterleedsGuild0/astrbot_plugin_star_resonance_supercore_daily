@@ -663,17 +663,23 @@ def test_unverified_record_never_becomes_usable_via_mapping_or_mark_used(tmp_pat
     assert store.get(OWNER)["owner_qq"] == OWNER
 
 
-def test_legacy_encrypted_record_migrates_only_opaque_revision(tmp_path):
+def test_legacy_encrypted_record_remains_usable_after_authorization_migration(tmp_path):
     store = CredentialStore(tmp_path)
     save(store)
+    before_row = store.rows()[0]
     legacy = store.get(OWNER)
     legacy.pop("revision")
+    legacy.pop("authorization_id")
     cipher = Fernet(store.key_path.read_bytes())
     store.data_path.write_bytes(cipher.encrypt(json.dumps({OWNER: legacy}).encode()))
     restored = CredentialStore(tmp_path)
-    current = restored.get(OWNER)
-    assert {key: value for key, value in current.items() if key != "revision"} == legacy
-    assert CredentialStore(tmp_path).get(OWNER)["revision"] == current["revision"]
+    current = restored.usable(OWNER)
+    assert current["headers"] == legacy["headers"]
+    assert current["role"] == legacy["role"]
+    assert restored.rows()[0] == before_row
+    assert restored.is_current(current)
+    reopened = CredentialStore(tmp_path)
+    assert reopened.authorization_id(OWNER) == restored.authorization_id(OWNER)
     for secret in (OWNER, TOKEN, OPENID):
         assert secret.encode() not in restored.data_path.read_bytes()
 

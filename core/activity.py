@@ -540,6 +540,24 @@ class ActivityService:
                 if record and record.get("team_id") is not None:
                     return record
         raise ActivityError("no_credential")
+    def _require_current_credential(self, record: dict) -> None:
+        if not self.credentials.is_current(record):
+            fresh = self.credentials.usable(str(record.get("owner_qq") or ""))
+            if fresh and fresh["authorization_id"] == record.get("authorization_id"):
+                self._sync_refreshed_record(record, fresh)
+        if not self.credentials.is_current(record):
+            raise ActivityError("no_credential")
+
+    def _require_same_authorization(self, record: dict) -> None:
+        if not self.credentials.authorization_matches(record):
+            raise ActivityError("no_credential")
+
+    def _team_authorizations(self, team: dict) -> dict[str, str | None]:
+        return {
+            str(mate.get("uid") or ""): self.credentials.authorization_id(str(mate.get("uid") or ""))
+            for mate in (team.get("activity_members") or {}).values()
+        }
+
     def _sync_refreshed_record(self, record: dict, fresh: dict) -> None:
         record["headers"] = fresh["headers"]
         if "revision" in fresh:
@@ -558,7 +576,9 @@ class ActivityService:
         """
         owner = record.get("owner_qq")
         current = self.credentials.get(owner) if owner else None
-        if not current or current.get("invalid"):
+        if not current or not self.credentials.authorization_matches(record):
+            raise ActivityError("no_credential")
+        if current.get("invalid"):
             return False
         if current.get("headers", {}).get("T-ACCOUNT-TYPE") != "wx":
             return False
@@ -577,16 +597,19 @@ class ActivityService:
                 client=self.client,
             )
         except CredentialError as error:
+            self._require_same_authorization(record)
             if error.category == "network":
                 raise
             return False
         updated = self.credentials.update_tokens(
             owner,
             expected_headers=current["headers"],
+            expected_authorization_id=record["authorization_id"],
             access_token=new_access,
             refresh_token=new_refresh,
         )
         fresh = self.credentials.get(owner)
+        self._require_same_authorization(record)
         if not fresh or fresh.get("invalid"):
             return False
         if not updated and fresh.get("headers") == current.get("headers"):
@@ -680,6 +703,7 @@ class ActivityService:
         fallback_day: str | None = None,
     ) -> str:
         def check_deadline() -> None:
+            self._require_current_credential(record)
             if fallback_day is not None and not timeutil.within_claim_day(
                 self.clock(), fallback_day,
                 self.store.settings_snapshot().get("month_end_reset_time") or "",
@@ -702,6 +726,7 @@ class ActivityService:
             avatar=record.get("avatar", ""),
             scope=scope,
         )
+        self._require_same_authorization(record)
         status = claim_outcome(
             payload, flow_id=flow_id, daily_flow_id=daily_flow_id
         )
@@ -717,6 +742,7 @@ class ActivityService:
                     avatar=record.get("avatar", ""),
                     scope=scope,
                 )
+                self._require_same_authorization(record)
                 status = claim_outcome(
                     payload, flow_id=flow_id, daily_flow_id=daily_flow_id
                 )
@@ -746,12 +772,15 @@ class ActivityService:
         self, record: dict, team_id: str | None = None
     ) -> bool:
         owner = record["owner_qq"]
+        if not self.credentials.authorization_matches(record):
+            return False
         try:
             current = self.credentials.get(owner)
             if current and current.get("invalid") and current["headers"] == record["headers"]:
                 return True
             invalidated = self.credentials.mark_invalid(
-                owner, expected_headers=record["headers"]
+                owner, expected_headers=record["headers"],
+                expected_authorization_id=record["authorization_id"],
             )
             if not invalidated:
                 return False
@@ -781,6 +810,7 @@ class ActivityService:
         claim_day: str | None = None,
         fallback_source_record: dict | None = None,
     ) -> tuple[dict, str | None]:
+        self._require_current_credential(record)
         source_record = (
             fallback_source_record if fallback_source_record is not None else record
         )
@@ -814,6 +844,7 @@ class ActivityService:
                 on_fallback=mark_fallback,
             )
         except CredentialError as error:
+            self._require_same_authorization(record)
             if error.reason == "invalid_credential":
                 try:
                     if await self._try_refresh_credential(record):
@@ -846,6 +877,7 @@ class ActivityService:
                 raise ActivityError(
                     "network" if error.category == "network" else "activity"
                 ) from None
+        self._require_same_authorization(record)
         if used_fallback and constant_channel is not None:
             logger.info(
                 "[超核签到] 角色列表返回 300015，使用游戏渠道常量回退 owner=%s channel=%s fallback=channel_constant",
@@ -892,6 +924,7 @@ class ActivityService:
         编号随期次变化，所以请求侧只认语义键；响应里的 holdList 仍按
         接口自己的编号索引，读取时用 self.flow(key) 换算。
         """
+        self._require_current_credential(record)
         scope = self.scope()
         flow_id = scope["allowed"].get(key)
         if not flow_id:
@@ -908,6 +941,7 @@ class ActivityService:
                 avatar=record.get("avatar", ""),
                 scope=scope,
             )
+            self._require_same_authorization(record)
             return _business(payload, flow_id, team_flows=scope["team_ids"])
         except CredentialError as error:
             if error.reason == "missing_role":
@@ -919,6 +953,7 @@ class ActivityService:
             if error.code == "invalid_credential":
                 try:
                     if await self._try_refresh_credential(record):
+                        self._require_current_credential(record)
                         payload = await request_activity(
                             record["headers"],
                             flow_id,
@@ -928,6 +963,7 @@ class ActivityService:
                             avatar=record.get("avatar", ""),
                             scope=scope,
                         )
+                        self._require_same_authorization(record)
                         return _business(payload, flow_id, team_flows=scope["team_ids"])
                 except CredentialError as retry_cred_error:
                     if retry_cred_error.reason == "missing_role":
@@ -942,7 +978,7 @@ class ActivityService:
                         await self._invalidate_credential(record, team_id)
                     except (CredentialError, OSError):
                         raise ActivityError("storage") from None
-            raise
+            raise error
     async def run_reward_flows(
         self, team_id: str, flow_ids: list[int]
     ) -> list[dict[str, object]]:
@@ -952,10 +988,13 @@ class ActivityService:
             if team.get("server_team_id") is None:
                 return []
             results: list[dict[str, object]] = []
+            authorizations = self._team_authorizations(team)
             for member_id in team.get("activity_order", []):
                 member = team.get("activity_members", {}).get(member_id, {})
                 owner = member.get("uid")
                 record = self.credentials.usable(owner) if owner else None
+                if record and record["authorization_id"] != authorizations.get(str(owner)):
+                    record = None
                 # 522109 的 gameGopenid 会覆盖已校正的 game_app_id，写请求前每人重新校正一次。
                 role_checked = False
                 invalidated_here = False
@@ -988,13 +1027,14 @@ class ActivityService:
                             )
                             if constant_channel is None:
                                 identity["role"] = resolved_role
-                                self.credentials.update_identity(
+                                updated = self.credentials.update_identity(
                                     owner,
                                     expected_headers=record["headers"],
+                                    expected_authorization_id=record["authorization_id"],
                                     role_app_id_verified=True,
                                     **identity,
                                 )
-                                record = self.credentials.usable(owner)
+                                record = self.credentials.usable(owner) if updated else None
                             else:
                                 fresh = self.credentials.usable(owner)
                                 record = (
@@ -1009,7 +1049,9 @@ class ActivityService:
                                     else None
                                 )
                             role_checked = True
-                        if not record or not record.get("role"):
+                        if not record or record["authorization_id"] != authorizations.get(str(owner)):
+                            raise ActivityError("no_credential")
+                        if not record.get("role"):
                             raise ActivityError("missing_role")
                         status = await self._write_outcome(
                             record,
@@ -1022,6 +1064,8 @@ class ActivityService:
                         result["status"] = status
                         self._used(record)
                     except ActivityError as error:
+                        if error.code == "no_credential":
+                            record = None
                         if error.code == "invalid_credential" and record:
                             invalidated_here = True
                             try:
@@ -1053,11 +1097,12 @@ class ActivityService:
         updated = self.credentials.update_identity(
             owner,
             expected_headers=record["headers"],
+            expected_authorization_id=record["authorization_id"],
             role_app_id_verified=role_app_id_verified,
             **identity,
         )
         if not updated:
-            return owner
+            raise ActivityError("no_credential")
         target_owner = str(new_owner or owner).strip()
         if target_owner != owner:
             self.store.migrate_owner_state(owner, target_owner)
@@ -1075,8 +1120,11 @@ class ActivityService:
         if record is None or not record.get("verified") or record.get("team_id") is not None:
             return record
         actual_owner = str(record["owner_qq"])
+        authorization_id = record["authorization_id"]
         async with self._lock(f"owner:{actual_owner}"):
             record = self.credentials.usable(actual_owner)
+            if record is not None and record["authorization_id"] != authorization_id:
+                return None
             if record is None or record.get("team_id") is not None:
                 return record
             try:
@@ -1124,6 +1172,7 @@ class ActivityService:
         if record is None or not record.get("verified"):
             return "unknown"
         actual_owner = str(record["owner_qq"])
+        authorization_id = record["authorization_id"]
         try:
             scope = self.scope()
         except ActivityError:
@@ -1136,7 +1185,7 @@ class ActivityService:
         async with self._lock(f"owner:{actual_owner}"):
             try:
                 record = self.credentials.usable(actual_owner)
-                if record is None:
+                if record is None or record["authorization_id"] != authorization_id:
                     return "unknown"
                 prior_record = dict(record)
                 role = record.get("role") or {}
@@ -1167,6 +1216,7 @@ class ActivityService:
                         self.credentials.update_identity(
                             actual_owner,
                             expected_headers=record["headers"],
+                            expected_authorization_id=record["authorization_id"],
                             team_id=record.get("team_id"),
                             team_name=record.get("team_name"),
                             role=corrected_role,
@@ -1260,7 +1310,8 @@ class ActivityService:
     def _used(self, record: dict) -> None:
         try:
             self.credentials.mark_used(
-                record["owner_qq"], expected_headers=record["headers"]
+                record["owner_qq"], expected_headers=record["headers"],
+                expected_authorization_id=record["authorization_id"],
             )
         except CredentialError:
             raise ActivityError("storage") from None
@@ -1579,6 +1630,7 @@ class ActivityService:
                 ]
                 if not order:
                     return results
+            authorizations = self._team_authorizations(team)
             for member_id in order:
                 # A prior member's invalidation clears only that member's observations.
                 team = self._team(team_id)
@@ -1606,6 +1658,8 @@ class ActivityService:
                     if existing_record and not existing_record.get("invalid")
                     else None
                 )
+                if record and record["authorization_id"] != authorizations.get(str(owner)):
+                    record = None
                 prev = states.get(member_id)
                 prev_same_month = (
                     isinstance(prev, dict) and prev.get("month") == month
@@ -1649,6 +1703,9 @@ class ActivityService:
                 else:
                     async with self._lock(f"owner:{owner}"):
                         try:
+                            record = self.credentials.usable(owner)
+                            if record is None or record["authorization_id"] != authorizations.get(str(owner)):
+                                raise ActivityError("no_credential")
                             # Refresh identity first, including legacy records without a role.
                             business = await self._query(
                                 record, "team_info", team_id
@@ -1668,6 +1725,7 @@ class ActivityService:
                                 updated = self.credentials.update_identity(
                                     owner,
                                     expected_headers=record["headers"],
+                                    expected_authorization_id=record["authorization_id"],
                                     role_app_id_verified=True,
                                     **identity,
                                 )
@@ -1763,6 +1821,12 @@ class ActivityService:
                                 result["status"] = "no_role"
                             elif error.code == "recent_role_unavailable":
                                 result["status"] = "recent_role_unavailable"
+                            elif error.code == "no_credential":
+                                result["status"] = (
+                                    "unconfirmed" if result["status"] in {"claimed", "already"} else "no_credential"
+                                )
+                                state["checkin"] = "unknown"
+                                state["credential_revision"] = None
                             elif error.code == "invalid_credential":
                                 result["status"] = "invalid_credential"
                                 state["checkin"] = "unknown"
@@ -1862,6 +1926,7 @@ class ActivityService:
                 finish(task, "no_credential")
             return result
         actual_owner = str(record["owner_qq"])
+        authorization_id = record["authorization_id"]
         result["owner_qq"] = actual_owner
         wait = self._sleep if sleep is None else sleep
         cache = {} if points_cache is None else points_cache
@@ -1887,7 +1952,7 @@ class ActivityService:
             try:
                 # Re-read after waiting: another run may have invalidated it.
                 record = self.credentials.usable(actual_owner)
-                if record is None:
+                if record is None or record["authorization_id"] != authorization_id:
                     raise ActivityError("no_credential")
                 record, quota = await self._panel_prepare(
                     record, team_id, require_team=not supercore_only
@@ -1995,7 +2060,7 @@ class ActivityService:
                 except (CredentialError, ActivityError) as error:
                     status = failure(error)
                 finish(task, status)
-                if status == "invalid_credential":
+                if status in {"invalid_credential", "no_credential"}:
                     for rest in selected[index + 1:]:
                         finish(rest, status)
                     break
@@ -2047,6 +2112,7 @@ class ActivityService:
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return []
+            authorizations = self._team_authorizations(team)
             targets = reward_targets(
                 points=self.store.points(team),
                 day=moment.day,
@@ -2071,6 +2137,8 @@ class ActivityService:
                 member = (team.get("activity_members") or {}).get(member_id, {})
                 owner = member.get("uid")
                 record = self._panel_record(team, owner or "")
+                if record and record["authorization_id"] != authorizations.get(str(owner)):
+                    record = None
                 row: dict[str, object] = {
                     "team_id": team_id,
                     "member_id": member_id,
@@ -2120,7 +2188,7 @@ class ActivityService:
                 results.append(row)
             return results
 
-    def _panel_owner_lock(self, team_id: str, target_qq: str) -> asyncio.Lock:
+    def _panel_owner(self, team_id: str, target_qq: str) -> str:
         team = self._team(team_id)
         owner = next(
             (
@@ -2130,7 +2198,7 @@ class ActivityService:
             ),
             target_qq,
         )
-        return self._lock(f"owner:{owner}")
+        return str(owner)
 
     async def run_panel_tasks(
         self,
@@ -2155,7 +2223,9 @@ class ActivityService:
         if not tasks or any(task not in PANEL_TASK_IDS for task in tasks):
             raise ActivityError("invalid_task")
         wait = self._sleep if sleep is None else sleep
-        async with self._lock(team_id), self._panel_owner_lock(team_id, target_qq):
+        owner = self._panel_owner(team_id, target_qq)
+        authorization_id = self.credentials.authorization_id(owner)
+        async with self._lock(team_id), self._lock(f"owner:{owner}"):
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 raise ActivityError("missing_team")
@@ -2200,7 +2270,7 @@ class ActivityService:
                     for task in skipped
                 ]
             record = self._panel_record(team, mate.get("uid") or "")
-            if record is None:
+            if record is None or record["authorization_id"] != authorization_id:
                 return self._panel_abort(
                     member_id, plan, "no_credential", at, skipped=skipped
                 )
@@ -2216,7 +2286,9 @@ class ActivityService:
                 if error.code == "storage":
                     raise
                 status = (
-                    "no_role"
+                    "no_credential"
+                    if error.code == "no_credential"
+                    else "no_role"
                     if error.code == "missing_role"
                     else "recent_role_unavailable"
                     if error.code == "recent_role_unavailable"
@@ -2286,7 +2358,9 @@ class ActivityService:
                     if error.code == "storage":
                         raise
                     status = (
-                        "invalid_credential"
+                        "no_credential"
+                        if error.code == "no_credential"
+                        else "invalid_credential"
                         if error.code == "invalid_credential"
                         else "no_role"
                         if error.code == "missing_role"
@@ -2297,8 +2371,8 @@ class ActivityService:
                 results.append(self._panel_result(member_id, task, status, at))
                 if on_progress is not None:
                     on_progress(task, status)
-                if status == "invalid_credential":
-                    # The same rejected credential cannot serve later tasks.
+                if status in {"invalid_credential", "no_credential"}:
+                    # A revoked or rejected authorization cannot serve later tasks.
                     results.extend(
                         self._panel_result(member_id, rest, status, at)
                         for rest, _ in plan[index + 1:]
@@ -2356,6 +2430,7 @@ class ActivityService:
             updated = self.credentials.update_identity(
                 owner,
                 expected_headers=record["headers"],
+                expected_authorization_id=record["authorization_id"],
                 team_id=None,
                 team_name=None,
                 role=role,

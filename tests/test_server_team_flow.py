@@ -567,18 +567,18 @@ def test_initialize_backfills_missing_reward_flows_from_current_activity_url(
             }
 
         monkeypatch.setattr(module, "parse_activity_page", fake_parse)
-        await plugin.initialize()
-        await plugin.terminate()
-
-        after = plugin.store.settings_snapshot()
-        assert after["activity_url"] == original_settings["activity_url"]
-        assert after["activity_flow_map"]["team_gift"] == 522113
-        assert after["activity_flow_map"]["team_points_10"] == 522116
-
-        http.calls.clear()
-        await plugin._run_claims()
-        flows = [flow for flow, _ in http.calls]
-        assert 522116 in flows
+        try:
+            await plugin.initialize()
+            after = plugin.store.settings_snapshot()
+            assert after["activity_url"] == original_settings["activity_url"]
+            assert after["activity_flow_map"]["team_gift"] == 522113
+            assert after["activity_flow_map"]["team_points_10"] == 522116
+            http.calls.clear()
+            await plugin._run_claims()
+            flows = [flow for flow, _ in http.calls]
+            assert 522116 in flows
+        finally:
+            await plugin.terminate()
 
     asyncio.run(scenario())
 

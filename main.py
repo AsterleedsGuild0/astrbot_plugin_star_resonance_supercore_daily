@@ -616,6 +616,7 @@ class SupercoreCheckin(Star):
         except SettingsError as exc:
             logger.warning("[超核签到] 补齐流程编号写回失败 error=%s", exc)
     async def terminate(self) -> None:
+        self.credentials.close()
         await self._panel_login.close()
         await self._scheduler.stop()
         for owner in list(self._login_sessions):

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import threading
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from .http_logging import (
     log_request,
     log_response,
     register_secret_source,
+    unregister_secret_source,
 )
 
 
@@ -560,6 +562,8 @@ class CredentialStore:
         self.key_path = Path(data_dir) / "credentials.key"
         self.data_path = Path(data_dir) / "credentials.enc"
         self._records = {}
+        self._lock = threading.RLock()
+        self._closed = False
         self._on_verified_save = on_verified_save
         try:
             self.key_path.parent.mkdir(parents=True, exist_ok=True)
@@ -588,6 +592,9 @@ class CredentialStore:
                     self._validate_record(owner, record)
                     if "revision" not in record:
                         record["revision"] = uuid.uuid4().hex
+                        migrated = True
+                    if "authorization_id" not in record:
+                        record["authorization_id"] = uuid.uuid4().hex
                         migrated = True
                     if "initiator_qq" not in record:
                         record["initiator_qq"] = owner
@@ -640,6 +647,7 @@ class CredentialStore:
         }
         optional = {
             "revision",
+            "authorization_id",
             "initiator_qq",
             "origin_platform_id",
             "origin_group_id",
@@ -686,11 +694,12 @@ class CredentialStore:
             record.get("origin_group_id") is None
         ):
             raise CredentialError("identity")
-        if "revision" in record and (
-            not isinstance(record["revision"], str)
-            or re.fullmatch(r"[0-9a-f]{32}", record["revision"]) is None
-        ):
-            raise CredentialError("identity")
+        for field in ("revision", "authorization_id"):
+            if field in record and (
+                not isinstance(record[field], str)
+                or re.fullmatch(r"[0-9a-f]{32}", record[field]) is None
+            ):
+                raise CredentialError("identity")
         _headers(record["headers"])
         _role(record["role"])
         if record.get("role_app_id_verified") is True and not record["role"]:
@@ -751,21 +760,24 @@ class CredentialStore:
                 raise CredentialError("identity")
 
     def _persist(self, records: dict) -> None:
-        try:
-            # Do not recreate a deleted/replaced key while an instance is alive.
-            if self.key_path.is_symlink() or self.data_path.is_symlink():
-                raise ValueError
-            key = self.key_path.read_bytes()
-            if Fernet(key).decrypt(self._fernet.encrypt(b"key-check")) != b"key-check":
-                raise ValueError
-            os.chmod(self.key_path, 0o600)
-            encrypted = self._fernet.encrypt(
-                json.dumps(records, ensure_ascii=False).encode("utf-8")
-            )
-            _atomic_write(self.data_path, encrypted)
-        except Exception:
-            raise CredentialError("activity", "storage") from None
-        self._records = records
+        with self._lock:
+            if self._closed:
+                raise CredentialError("activity", "storage")
+            try:
+                # Do not recreate a deleted/replaced key while an instance is alive.
+                if self.key_path.is_symlink() or self.data_path.is_symlink():
+                    raise ValueError
+                key = self.key_path.read_bytes()
+                if Fernet(key).decrypt(self._fernet.encrypt(b"key-check")) != b"key-check":
+                    raise ValueError
+                os.chmod(self.key_path, 0o600)
+                encrypted = self._fernet.encrypt(
+                    json.dumps(records, ensure_ascii=False).encode("utf-8")
+                )
+                _atomic_write(self.data_path, encrypted)
+            except Exception:
+                raise CredentialError("activity", "storage") from None
+            self._records = records
 
     def save(
         self,
@@ -787,92 +799,101 @@ class CredentialStore:
         replace_related: bool = True,
         role_app_id_verified: bool | None = None,
     ) -> None:
-        previous = self._records.get(owner_qq, {})
-        role = role if role is not None else previous.get("role", {})
-        clean_role, verified_app_id = _merge_verified_role(
-            previous, _role(role), role_app_id_verified
-        )
-        nickname = nickname if nickname is not None else previous.get("nickname", "")
-        avatar = avatar if avatar is not None else previous.get("avatar", "")
-        clean_origin_platform = (
-            origin_platform_id if origin_platform_id and origin_group_id else None
-        )
-        clean_origin_group = (
-            origin_group_id if origin_platform_id and origin_group_id else None
-        )
-        record = {
-            "owner_qq": owner_qq,
-            "initiator_qq": owner_qq if initiator_qq is None else initiator_qq,
-            "headers": _headers(headers),
-            "verified": verified,
-            "consent_at": consent_at,
-            "team_id": team_id,
-            "team_name": team_name,
-            "role": clean_role,
-            "role_app_id_verified": verified_app_id,
-            "nickname": nickname,
-            "avatar": avatar,
-            "origin_platform_id": clean_origin_platform,
-            "origin_group_id": clean_origin_group,
-            "last_used_at": datetime.now(timezone.utc).isoformat(),
-            "invalid": False,
-            "revision": uuid.uuid4().hex,
-        }
-        if refresh_token is not None:
-            record["refresh_token"] = refresh_token
-        if pending_identity:
-            record["pending_identity"] = True
-        self._validate_record(owner_qq, record)
-        records = dict(self._records)
-        for existing_owner, existing in list(records.items()):
-            if (
-                replace_related
-                and existing_owner != owner_qq
-                and existing.get("initiator_qq", existing_owner)
-                == record["initiator_qq"]
-                and existing.get("initiator_qq") != existing_owner
-            ):
-                del records[existing_owner]
-        records[owner_qq] = record
-        self._persist(records)
-        if verified and callable(self._on_verified_save):
-            self._on_verified_save(owner_qq)
+        with self._lock:
+            previous = self._records.get(owner_qq, {})
+            role = role if role is not None else previous.get("role", {})
+            clean_role, verified_app_id = _merge_verified_role(
+                previous, _role(role), role_app_id_verified
+            )
+            nickname = nickname if nickname is not None else previous.get("nickname", "")
+            avatar = avatar if avatar is not None else previous.get("avatar", "")
+            clean_origin_platform = (
+                origin_platform_id if origin_platform_id and origin_group_id else None
+            )
+            clean_origin_group = (
+                origin_group_id if origin_platform_id and origin_group_id else None
+            )
+            record = {
+                "owner_qq": owner_qq,
+                "initiator_qq": owner_qq if initiator_qq is None else initiator_qq,
+                "headers": _headers(headers),
+                "verified": verified,
+                "consent_at": consent_at,
+                "team_id": team_id,
+                "team_name": team_name,
+                "role": clean_role,
+                "role_app_id_verified": verified_app_id,
+                "nickname": nickname,
+                "avatar": avatar,
+                "origin_platform_id": clean_origin_platform,
+                "origin_group_id": clean_origin_group,
+                "last_used_at": datetime.now(timezone.utc).isoformat(),
+                "invalid": False,
+                "revision": uuid.uuid4().hex,
+                "authorization_id": uuid.uuid4().hex,
+            }
+            if refresh_token is not None:
+                record["refresh_token"] = refresh_token
+            if pending_identity:
+                record["pending_identity"] = True
+            self._validate_record(owner_qq, record)
+            records = dict(self._records)
+            for existing_owner, existing in list(records.items()):
+                if (
+                    replace_related
+                    and existing_owner != owner_qq
+                    and existing.get("initiator_qq", existing_owner)
+                    == record["initiator_qq"]
+                    and existing.get("initiator_qq") != existing_owner
+                ):
+                    del records[existing_owner]
+            records[owner_qq] = record
+            self._persist(records)
+            if verified and callable(self._on_verified_save):
+                self._on_verified_save(owner_qq)
 
     def update_tokens(
         self,
         owner_qq: str,
         *,
         expected_headers: dict,
+        expected_authorization_id: str | None = None,
         access_token: str,
         refresh_token: str | None = None,
     ) -> bool:
         """Update a credential's access_token (and optional refresh_token) in place after OAuth refresh."""
-        current = self._records.get(owner_qq)
-        if not current or current["headers"] != expected_headers:
-            return False
-        new_headers = {**current["headers"], "T-ACCESS-TOKEN": access_token}
-        updated = {
-            **copy.deepcopy(current),
-            "headers": _headers(new_headers),
-            "last_used_at": datetime.now(timezone.utc).isoformat(),
-            "invalid": False,
-            "revision": uuid.uuid4().hex,
-        }
-        if refresh_token is not None:
-            updated["refresh_token"] = refresh_token
-        self._validate_record(owner_qq, updated)
-        records = dict(self._records)
-        records[owner_qq] = updated
-        self._persist(records)
-        if updated.get("verified") and callable(self._on_verified_save):
-            self._on_verified_save(owner_qq)
-        return True
+        with self._lock:
+            current = self._records.get(owner_qq)
+            if (
+                self._closed or not current or current["headers"] != expected_headers
+                or expected_authorization_id is not None
+                and current["authorization_id"] != expected_authorization_id
+            ):
+                return False
+            new_headers = {**current["headers"], "T-ACCESS-TOKEN": access_token}
+            updated = {
+                **copy.deepcopy(current),
+                "headers": _headers(new_headers),
+                "last_used_at": datetime.now(timezone.utc).isoformat(),
+                "invalid": False,
+                "revision": uuid.uuid4().hex,
+            }
+            if refresh_token is not None:
+                updated["refresh_token"] = refresh_token
+            self._validate_record(owner_qq, updated)
+            records = dict(self._records)
+            records[owner_qq] = updated
+            self._persist(records)
+            if updated.get("verified") and callable(self._on_verified_save):
+                self._on_verified_save(owner_qq)
+            return True
 
     def update_identity(
         self,
         owner_qq: str,
         *,
         expected_headers: dict,
+        expected_authorization_id: str | None = None,
         team_id,
         team_name,
         role: dict,
@@ -882,86 +903,96 @@ class CredentialStore:
         role_app_id_verified: bool | None = None,
     ) -> bool:
         """Refresh the credential owner's team_info identity (and migrate owner_qq if confirmed)."""
-        current = self._records.get(owner_qq)
-        if not current or current["headers"] != expected_headers:
-            return False
-        target_owner = str(new_owner_qq or owner_qq).strip()
-        if not _owner_id(target_owner):
-            raise CredentialError("identity")
-        clean_role, verified_app_id = _merge_verified_role(
-            current, _role(role), role_app_id_verified
-        )
-        updated = {
-            **copy.deepcopy(current),
-            "owner_qq": target_owner,
-            "team_id": team_id,
-            "team_name": team_name,
-            "role": clean_role,
-            "role_app_id_verified": verified_app_id,
-            "nickname": nickname,
-            "avatar": avatar,
-        }
-        if team_id is not None:
-            updated.pop("pending_identity", None)
-        self._validate_record(target_owner, updated)
-        changed = (
-            target_owner != owner_qq
-            or bool(current.get("pending_identity")) != bool(updated.get("pending_identity"))
-            or current.get("role_app_id_verified") is not updated["role_app_id_verified"]
-            or any(
-                updated[key] != current[key]
-                for key in ("team_id", "team_name", "role", "nickname", "avatar")
-            )
-        )
-        if not changed:
-            return True
-        updated["revision"] = uuid.uuid4().hex
-        records = dict(self._records)
-        if target_owner != owner_qq:
-            records.pop(owner_qq, None)
-        for existing_owner, existing in list(records.items()):
+        with self._lock:
+            current = self._records.get(owner_qq)
             if (
-                existing_owner != target_owner
-                and existing.get("initiator_qq", existing_owner)
-                == updated.get("initiator_qq", target_owner)
-                and existing.get("initiator_qq", existing_owner) != existing_owner
+                self._closed or not current or current["headers"] != expected_headers
+                or expected_authorization_id is not None
+                and current["authorization_id"] != expected_authorization_id
             ):
-                del records[existing_owner]
-        records[target_owner] = updated
-        self._persist(records)
-        if updated.get("verified") and callable(self._on_verified_save):
-            self._on_verified_save(target_owner)
-        return True
+                return False
+            target_owner = str(new_owner_qq or owner_qq).strip()
+            if not _owner_id(target_owner):
+                raise CredentialError("identity")
+            target = self._records.get(target_owner)
+            if target_owner != owner_qq and target is not None and target["authorization_id"] != current["authorization_id"]:
+                return False
+            clean_role, verified_app_id = _merge_verified_role(
+                current, _role(role), role_app_id_verified
+            )
+            updated = {
+                **copy.deepcopy(current),
+                "owner_qq": target_owner,
+                "team_id": team_id,
+                "team_name": team_name,
+                "role": clean_role,
+                "role_app_id_verified": verified_app_id,
+                "nickname": nickname,
+                "avatar": avatar,
+            }
+            if team_id is not None:
+                updated.pop("pending_identity", None)
+            self._validate_record(target_owner, updated)
+            changed = (
+                target_owner != owner_qq
+                or bool(current.get("pending_identity")) != bool(updated.get("pending_identity"))
+                or current.get("role_app_id_verified") is not updated["role_app_id_verified"]
+                or any(
+                    updated[key] != current[key]
+                    for key in ("team_id", "team_name", "role", "nickname", "avatar")
+                )
+            )
+            if not changed:
+                return True
+            updated["revision"] = uuid.uuid4().hex
+            records = dict(self._records)
+            if target_owner != owner_qq:
+                records.pop(owner_qq, None)
+            for existing_owner, existing in list(records.items()):
+                if (
+                    existing_owner != target_owner
+                    and existing.get("initiator_qq", existing_owner)
+                    == updated.get("initiator_qq", target_owner)
+                    and existing.get("initiator_qq", existing_owner) != existing_owner
+                ):
+                    del records[existing_owner]
+            records[target_owner] = updated
+            self._persist(records)
+            if updated.get("verified") and callable(self._on_verified_save):
+                self._on_verified_save(target_owner)
+            return True
 
     def delete(self, owner_qq: str) -> bool:
-        if not _owner_id(owner_qq):
-            raise CredentialError("identity")
-        removed = [
-            key
-            for key, record in self._records.items()
-            if key == owner_qq or record.get("initiator_qq") == owner_qq
-        ]
-        if not removed:
-            return False
-        records = dict(self._records)
-        for key in removed:
-            del records[key]
-        self._persist(records)
-        return True
+        with self._lock:
+            if not _owner_id(owner_qq):
+                raise CredentialError("identity")
+            removed = [
+                key
+                for key, record in self._records.items()
+                if key == owner_qq or record.get("initiator_qq") == owner_qq
+            ]
+            if not removed:
+                return False
+            records = dict(self._records)
+            for key in removed:
+                del records[key]
+            self._persist(records)
+            return True
 
     def delete_exact(self, owner_qq: str, *, expected_revision: str | None = None) -> bool:
         """Delete only the specified record, optionally checking its revision."""
-        if not _owner_id(owner_qq):
-            raise CredentialError("identity")
-        record = self._records.get(owner_qq)
-        if not record or (
-            expected_revision is not None and record.get("revision") != expected_revision
-        ):
-            return False
-        records = dict(self._records)
-        del records[owner_qq]
-        self._persist(records)
-        return True
+        with self._lock:
+            if not _owner_id(owner_qq):
+                raise CredentialError("identity")
+            record = self._records.get(owner_qq)
+            if not record or (
+                expected_revision is not None and record.get("revision") != expected_revision
+            ):
+                return False
+            records = dict(self._records)
+            del records[owner_qq]
+            self._persist(records)
+            return True
 
     def rows(self) -> list[dict]:
         return [
@@ -974,6 +1005,7 @@ class CredentialStore:
                         "headers",
                         "role",
                         "revision",
+                        "authorization_id",
                         "refresh_token",
                         "role_app_id_verified",
                     }
@@ -995,6 +1027,34 @@ class CredentialStore:
                 tokens.append(str(record["refresh_token"]))
         return tokens
 
+
+    def authorization_id(self, owner_qq: str) -> str | None:
+        record = self._records.get(owner_qq)
+        if self._closed or not record or not record["verified"] or record["invalid"]:
+            return None
+        return record["authorization_id"]
+
+    def authorization_matches(self, record: dict) -> bool:
+        current = self._records.get(record.get("owner_qq"))
+        return bool(
+            not self._closed and current and record.get("authorization_id")
+            and current["authorization_id"] == record["authorization_id"]
+        )
+
+    def is_current(self, record: dict) -> bool:
+        current = self._records.get(record.get("owner_qq"))
+        return bool(
+            not self._closed and current and current["verified"] and not current["invalid"]
+            and record.get("authorization_id") == current["authorization_id"]
+            and record.get("headers") == current["headers"]
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            unregister_secret_source(self._secret_tokens)
+            self._records = {}
+            self._on_verified_save = None
 
     def get(self, owner_qq: str) -> dict | None:
         record = self._records.get(owner_qq)
@@ -1032,31 +1092,41 @@ class CredentialStore:
         )
 
     def mark_invalid(
-        self, owner_qq: str, *, expected_headers: dict | None = None
+        self, owner_qq: str, *, expected_headers: dict | None = None,
+        expected_authorization_id: str | None = None
     ) -> bool:
-        record = self._records.get(owner_qq)
-        if (
-            not record
-            or expected_headers is not None
-            and record["headers"] != expected_headers
-        ):
-            return False
-        records = copy.deepcopy(self._records)
-        records[owner_qq]["invalid"] = True
-        self._persist(records)
-        return True
+        with self._lock:
+            record = self._records.get(owner_qq)
+            if (
+                self._closed or not record
+                or expected_headers is not None
+                and record["headers"] != expected_headers
+                or expected_authorization_id is not None
+                and record["authorization_id"] != expected_authorization_id
+            ):
+                return False
+            records = copy.deepcopy(self._records)
+            records[owner_qq]["invalid"] = True
+            self._persist(records)
+            return True
 
-    def mark_used(self, owner_qq: str, *, expected_headers: dict | None = None) -> None:
-        record = self._records.get(owner_qq)
-        if (
-            not record
-            or expected_headers is not None
-            and record["headers"] != expected_headers
-        ):
-            return
-        records = copy.deepcopy(self._records)
-        records[owner_qq]["last_used_at"] = datetime.now(timezone.utc).isoformat()
-        self._persist(records)
+    def mark_used(
+        self, owner_qq: str, *, expected_headers: dict | None = None,
+        expected_authorization_id: str | None = None,
+    ) -> None:
+        with self._lock:
+            record = self._records.get(owner_qq)
+            if (
+                self._closed or not record
+                or expected_headers is not None
+                and record["headers"] != expected_headers
+                or expected_authorization_id is not None
+                and record["authorization_id"] != expected_authorization_id
+            ):
+                return
+            records = copy.deepcopy(self._records)
+            records[owner_qq]["last_used_at"] = datetime.now(timezone.utc).isoformat()
+            self._persist(records)
 
 
 def _zero(value: object) -> bool:
