@@ -6,7 +6,9 @@ import asyncio
 import json
 import re
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from datetime import datetime
+from functools import wraps
 from urllib.parse import urlsplit, urlunsplit
 
 from astrbot.api import logger
@@ -48,6 +50,7 @@ _MESSAGES = {
     "invalid_task": "签到任务无效。",
     "not_configured": "尚未设置本期活动链接，请先让管理员设置超核活动链接。",
     "claim_inactive": "凭证不在已绑定的自动领取范围内。",
+    "claim_deadline": "领取批次已跨日或活动已失效。",
 }
 # 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出。
 REWARD_POINT_KEYS: dict[int, str] = {
@@ -411,6 +414,27 @@ def _confirm_daily_status(status: str, *, done: bool) -> str:
     """写请求返回 claimed/already 但复查 521971 仍未归零时，统一改记为 unconfirmed。"""
     return status if done else "unconfirmed"
 
+
+def claim_batch(method):
+    """Keep one date and activity scope across a scheduled or manual batch."""
+    @wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        service = getattr(self, "activity", self)
+        if service._claim_batch.get() is not None:
+            return await method(self, *args, **kwargs)
+        at = service.clock().astimezone(timeutil.TZ)
+        try:
+            scope = service.scope()
+        except ActivityError:
+            scope = None
+        token = service._claim_batch.set((at, scope))
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            service._claim_batch.reset(token)
+    return wrapped
+
+
 class ActivityService:
     def __init__(
         self,
@@ -431,6 +455,7 @@ class ActivityService:
         self._sleep = sleep
         self._locks: dict[str, asyncio.Lock] = {}
         self._slots: dict[str, tuple[str, dict[str, str | None]]] = {}
+        self._claim_batch: ContextVar = ContextVar("activity_claim_batch", default=None)
 
     def scope(self) -> dict:
         """本期请求作用域：actId、白名单、Referer 均由设置推导。
@@ -443,6 +468,37 @@ class ActivityService:
             return activity_scope(self.store.settings_snapshot(), now=self.clock())
         except ActivityNotConfigured:
             raise ActivityError("not_configured") from None
+
+    def _require_claim_batch(self) -> None:
+        batch = self._claim_batch.get()
+        if batch is None:
+            return
+        at, expected_scope = batch
+        settings = self.store.settings_snapshot()
+        if not timeutil.within_claim_day(
+            self.clock(), timeutil.today(at), settings.get("month_end_reset_time") or ""
+        ):
+            raise ActivityError("claim_deadline")
+        try:
+            current_scope = self.scope()
+        except ActivityError:
+            raise ActivityError("claim_deadline") from None
+        if expected_scope is None or current_scope != expected_scope:
+            raise ActivityError("claim_deadline")
+
+    def _claim_batch_valid(self) -> bool:
+        try:
+            self._require_claim_batch()
+            return True
+        except ActivityError as error:
+            if error.code != "claim_deadline":
+                raise
+            return False
+
+    def _claim_batch_time(self) -> datetime:
+        batch = self._claim_batch.get()
+        return batch[0] if batch is not None else self.clock().astimezone(timeutil.TZ)
+
 
     def flow(self, key: str) -> int:
         """按语义键取本期编号。未解析到该项时报未配置，不回退默认值。"""
@@ -707,6 +763,7 @@ class ActivityService:
         async def check_deadline() -> None:
             if claim_guard is not None:
                 await claim_guard(record)
+            self._require_claim_batch()
             self._require_current_credential(record)
             if fallback_day is not None and not timeutil.within_claim_day(
                 self.clock(), fallback_day,
@@ -929,6 +986,7 @@ class ActivityService:
         接口自己的编号索引，读取时用 self.flow(key) 换算。
         """
         self._require_current_credential(record)
+        self._require_claim_batch()
         scope = self.scope()
         flow_id = scope["allowed"].get(key)
         if not flow_id:
@@ -946,6 +1004,7 @@ class ActivityService:
                 scope=scope,
             )
             self._require_same_authorization(record)
+            self._require_claim_batch()
             return _business(payload, flow_id, team_flows=scope["team_ids"])
         except CredentialError as error:
             if error.reason == "missing_role":
@@ -958,6 +1017,7 @@ class ActivityService:
                 try:
                     if await self._try_refresh_credential(record):
                         self._require_current_credential(record)
+                        self._require_claim_batch()
                         payload = await request_activity(
                             record["headers"],
                             flow_id,
@@ -968,6 +1028,7 @@ class ActivityService:
                             scope=scope,
                         )
                         self._require_same_authorization(record)
+                        self._require_claim_batch()
                         return _business(payload, flow_id, team_flows=scope["team_ids"])
                 except CredentialError as retry_cred_error:
                     if retry_cred_error.reason == "missing_role":
@@ -983,6 +1044,7 @@ class ActivityService:
                     except (CredentialError, OSError):
                         raise ActivityError("storage") from None
             raise error
+    @claim_batch
     async def run_reward_flows(
         self, team_id: str, flow_ids: list[int]
     ) -> list[dict[str, object]]:
@@ -1164,6 +1226,7 @@ class ActivityService:
             except CredentialError:
                 return self.credentials.usable(actual_owner)
 
+    @claim_batch
     async def probe_supercore_identity(
         self, owner_qq: str, *, platform_id: str | None = None, claim_guard=None
     ) -> str:
@@ -1604,6 +1667,7 @@ class ActivityService:
             except OSError:
                 raise ActivityError("storage") from None
 
+    @claim_batch
     async def claim_daily(
         self,
         team_id: str,
@@ -1620,7 +1684,7 @@ class ActivityService:
             if team.get("server_team_id") is None:
                 return results
             states = dict(team.get("gift_states", {}))
-            at = self.clock().astimezone(timeutil.TZ)
+            at = self._claim_batch_time()
             claim_day = day or timeutil.today(at)
             month = timeutil.month_of(at)
             order = list(team.get("activity_order", []))
@@ -1850,6 +1914,10 @@ class ActivityService:
                     "claim_status": result["status"],
                     "claim_at": result["at"],
                 }
+                if not self._claim_batch_valid():
+                    result["checkin"] = "unknown"
+                    results.append(result)
+                    return results
                 try:
                     self.store.record_claim_result(team_id, member_id, result)
                 except (OSError, TeamError):
@@ -1861,6 +1929,7 @@ class ActivityService:
                 raise ActivityError("storage") from None
             return results
 
+    @claim_batch
     async def claim_one_owner(
         self,
         owner_qq: str,
@@ -1888,7 +1957,7 @@ class ActivityService:
         allowed = self.scope()["allowed"]
         if any(not allowed.get(key) for task in selected for key in _TASK_KEYS[task]):
             raise ActivityError("not_configured")
-        at = self.clock().astimezone(timeutil.TZ)
+        at = self._claim_batch_time()
         result = {
             "owner_qq": owner_qq,
             "status": "no_credential",
@@ -2067,7 +2136,7 @@ class ActivityService:
                                 })
                 except (CredentialError, ActivityError) as error:
                     status = failure(error)
-                    if isinstance(error, ActivityError) and error.code == "claim_inactive":
+                    if isinstance(error, ActivityError) and error.code in {"claim_inactive", "claim_deadline"}:
                         finish(task, status)
                         for rest in selected[index + 1:]:
                             finish(rest, status)
@@ -2086,6 +2155,8 @@ class ActivityService:
                 result["status"] = daily["status"] if daily else _rollup_reward_status({
                     row["task"]: row["status"] for row in result["tasks"]
                 })
+                if not self._claim_batch_valid():
+                    return result
                 remaining = _hold_remain(quota, self.flow("daily_checkin"))
                 result["checkin"] = (
                     "unknown" if remaining is None else "done" if remaining == 0 else "pending"
@@ -2098,6 +2169,7 @@ class ActivityService:
                 )
             return result
 
+    @claim_batch
     async def claim_team_rewards(
         self,
         team_id: str,
@@ -2214,6 +2286,7 @@ class ActivityService:
         )
         return str(owner)
 
+    @claim_batch
     async def run_panel_tasks(
         self,
         team_id: str,
@@ -2256,7 +2329,7 @@ class ActivityService:
             member_id, mate = found
             # 编号来自本期解析结果；缺项直接报未配置，不回退内置编号。
             allowed = self.scope()["allowed"]
-            at = self.clock().astimezone(timeutil.TZ)
+            at = self._claim_batch_time()
             plan = []
             # 当前没有可领项的附加任务：不进入执行计划，但要如实回报，
             # 不能让用户以为点了没反应。
@@ -2577,6 +2650,7 @@ class ActivityService:
         owner = str(record["owner_qq"])
         receipt_statuses = {"claimed", "already"} if team_id is None else {"claimed"}
         for flow in flow_ids:
+            self._require_claim_batch()
             remaining = _hold_remain(quota, flow)
             if remaining is None:
                 outcomes[flow] = "failed"
@@ -2767,6 +2841,8 @@ class ActivityService:
         reward-only run must not write into it. Per-task detail stays in the panel
         response instead of being written N times.
         """
+        if not self._claim_batch_valid():
+            return
         team = self._team(team_id)
         states = dict(team.get("gift_states", {}))
         daily = next(

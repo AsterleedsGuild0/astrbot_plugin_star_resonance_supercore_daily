@@ -47,7 +47,7 @@ def parse_hhmm(value: str) -> tuple[int, int] | None:
     return hour, minute
 
 def within_claim_day(now_dt: datetime, day: str, reset_time: str) -> bool:
-    """兜底不能跨日，也不能在月末解散后继续发送领取请求。"""
+    """领取批次不能跨日，也不能在月末解散后继续发送请求。"""
     local = now_dt.astimezone(TZ)
     if today(local) != day:
         return False

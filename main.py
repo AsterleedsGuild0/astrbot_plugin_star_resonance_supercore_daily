@@ -20,7 +20,7 @@ from astrbot.api.web import error_response, json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import avatars, binding, cards, notify, permissions, reminder, rewards, timeutil
-from .core.activity import ActivityError, ActivityService
+from .core.activity import ActivityError, ActivityService, claim_batch
 from .core.activity_parser import (
     ActivityParseError,
     FLOW_KEYS,
@@ -670,6 +670,7 @@ class SupercoreCheckin(Star):
         return timeutil.next_fire(now, [value]) if value else None
 
     @_onebot_query_batch
+    @claim_batch
     async def _run_fallback_claims(self) -> None:
         """每天静默补领一次；不探测未知身份，也不调用任何通知入口。"""
         now_dt = timeutil.now()
@@ -1158,6 +1159,7 @@ class SupercoreCheckin(Star):
             "supercore_tooltip": tooltip,
         }
 
+    @claim_batch
     async def _probe_unknown_credentials_on_startup(self) -> None:
         """插件启动时，对现有的、身份为「未知」的可用凭证各补探测一次，间隔不小于 1 秒。"""
         now_dt = timeutil.now()
@@ -1189,6 +1191,7 @@ class SupercoreCheckin(Star):
         await self._notify_pending_invalid_personal_credentials(
             now_dt, daytime_only=True
         )
+    @claim_batch
     async def _probe_unknown_credentials_for_today(self, today: str) -> None:
         """每天第一个领取时刻，对已尝试过首次探测但结果仍为「未知」的可用凭证补探测一次（每份凭证每天最多一次）。"""
         usable_rows = self._usable_credential_rows()
@@ -3834,6 +3837,7 @@ class SupercoreCheckin(Star):
         )
 
     @_onebot_query_batch
+    @claim_batch
     async def _run_claims(self) -> None:
         """按人区分执行自动领取：已登记小队走小队路径，其余可用凭证按个人路径领取。"""
         now_dt = timeutil.now()
@@ -3907,6 +3911,7 @@ class SupercoreCheckin(Star):
                         )
                         await self._refresh_gifts(team)
     @_onebot_query_batch
+    @claim_batch
     async def _run_team_claims(self, slot: str, today: str) -> None:
         """小队路径：遍历已绑定群内的已登记服务器小队，共用所有者时刻去重台账。"""
         for team in self.store.teams():
@@ -3935,6 +3940,7 @@ class SupercoreCheckin(Star):
                 team, _ = await self._refresh_team(team, members)
                 await self._refresh_gifts(team, reuse_today_claim=True)
     @_onebot_query_batch
+    @claim_batch
     async def _run_team_rewards(self, slot: str, today: str) -> None:
         """小队路径：领完每日签到积分后，再领小队成行礼与已达成的档位礼包。
 
@@ -4341,6 +4347,7 @@ class SupercoreCheckin(Star):
                 now_dt=now_dt,
             )
 
+    @claim_batch
     async def _run_personal_claims(self, slot: str, today: str) -> None:
         """按个人路径领取与小队相同的签到及符合资格的奖励。"""
         now_dt = timeutil.now()
@@ -4714,6 +4721,7 @@ class SupercoreCheckin(Star):
         return summary
 
     @_onebot_query_batch
+    @claim_batch
     async def _run_paid_checkin(self, *, slot: str | None = None) -> None:
         """仅当兜底领取被清空且当前为当天最后一个领取时刻时，为开启了消费签到的队员请求一次。"""
         now_dt = timeutil.now()
@@ -4845,6 +4853,7 @@ class SupercoreCheckin(Star):
         return None, None, initiator
 
     @_onebot_query_batch
+    @claim_batch
     async def _run_supercore_rewards(self) -> None:
         """独立执行到点的超核专属奖励，不依赖每日签到结果。"""
         now_dt = timeutil.now()
