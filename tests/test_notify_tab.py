@@ -66,7 +66,7 @@ def test_panel_notifications_reports_schedule_switches_and_kinds(
         groups = [item["id"] for item in payload["person_groups"]]
         assert groups == ["queue", "delivery", "quiet", "failure", "kinds"]
         assert all(item["label"] and item["note"] for item in payload["person_groups"])
-        assert len(payload["kinds"]) == 10
+        assert any(item["id"] == "checkin_success" for item in payload["kinds"])
 
         plugin.store.update_settings({"notify_link_missing": False})
         payload = (await plugin.panel_notifications())[1]

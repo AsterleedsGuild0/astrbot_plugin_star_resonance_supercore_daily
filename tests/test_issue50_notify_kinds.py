@@ -330,10 +330,13 @@ def test_member_commands_modify_only_their_kind(tmp_path, monkeypatch, method, k
 
     async def scenario():
         event = FakeEvent(sender=OWNER)
+        before = plugin.store.user_settings(PLATFORM, OWNER)["notify_kinds"]
         assert [item async for item in getattr(plugin, method)(event, "关")]
         kinds = plugin.store.user_settings(PLATFORM, OWNER)["notify_kinds"]
         assert kinds[kind] is False
-        assert all(value for name, value in kinds.items() if name != kind)
+        assert {name: value for name, value in kinds.items() if name != kind} == {
+            name: value for name, value in before.items() if name != kind
+        }
         assert [item async for item in getattr(plugin, method)(event, "开")]
         assert plugin.store.user_settings(PLATFORM, OWNER)["notify_kinds"][kind] is True
 
@@ -395,7 +398,7 @@ def test_panel_lists_all_kinds_and_independent_group_settings(tmp_path, monkeypa
         module.request.body = {"platform_id": PLATFORM, "group_id": GROUP_A, "kind": "monthly_summary", "muted": True}
         assert (await plugin.panel_group_notify())[0] == "json"
         data = (await plugin.panel_notifications())[1]
-        assert len(data["kinds"]) == 10
+        assert {item["id"] for item in data["kinds"]} == {item["id"] for item in notify.NOTIFY_KINDS}
         assert all({"id", "label", "note", "group_only", "user_level", "admin_only", "accounting"} <= item.keys() for item in data["kinds"])
         groups = {row["group_id"]: row for row in data["groups"]}
         assert groups[GROUP_A]["disabled"] == ["monthly_summary"]

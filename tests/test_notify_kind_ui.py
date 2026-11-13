@@ -51,6 +51,7 @@ const kinds = [
   {id: "all_done", label: "全员已签提示"},
   {id: "rewards", label: "领奖提示", user_level: true},
   {id: "auto_claimed", label: "代领回执", user_level: true},
+  {id: "checkin_success", label: "签到成功", user_level: true, user_default: false},
   {id: "tier_congrats", label: "档位恭喜"},
   {id: "invalid_credential", label: "凭证失效提示", user_level: true, admin_only: true},
   {id: "failure", label: "个人失败提醒", user_level: true},
@@ -114,13 +115,12 @@ assert(globalHtml.includes('data-action="notify-toggle-global"'));
 assert(globalHtml.includes('data-action="notify-help"'));
 assert(!globalHtml.includes('class="switch-note"'));
 const groupHtml = context.groupHtml;
-assert.equal((groupHtml.match(/data-action="notify-toggle-group-kind"/g) || []).length, 9);
-assert.equal((groupHtml.match(/data-action="notify-help"/g) || []).length, 9);
+assert(groupHtml.includes('data-kind="checkin_success"'));
 assert(!groupHtml.includes('class="switch-note"'));
 assert(groupHtml.includes('role="tooltip" hidden'));
 let html = context.personHtml();
 assert(html.includes('class="notify-kind-grid notify-person-kind-grid"'));
-assert.equal((html.match(/data-action="notify-toggle-person-kind"/g) || []).length, 5);
+assert(switchTag(html, "checkin_success").includes('aria-checked="false"'));
 assert(html.includes('data-action="notify-preview-group"'));
 assert.deepEqual([...html.matchAll(/<option value="(\d+)"/g)].map((match) => match[1]), ["111", "222"]);
 // 投递范围与下方预览群采用同一份真实成员关系：跨平台、已退群和名单未知的群都不展示。

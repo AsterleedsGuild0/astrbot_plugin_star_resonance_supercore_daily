@@ -1026,6 +1026,7 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
         "失败提醒",
         "领奖提醒",
         "代领回执",
+        "签到成功",
         "超核失败提醒",
         "提醒时段",
         "工作免打扰",

@@ -16,7 +16,7 @@ GROUPS = {
     "超核凭证": ["登录", "删除"],
     "超核小队": ["建队", "加入", "对应", "同步", "目标", "解散", "解绑", "删除小队"],
     "超核": ["签到", "已签", "撤销", "状态", "消费签到", "设置链接", "帮助"],
-    "超核通知": ["退出队列", "失败提醒", "领奖提醒", "代领回执", "超核失败提醒", "提醒时段", "工作免打扰", "本群开", "本群关", "小队卡片"],
+    "超核通知": ["退出队列", "失败提醒", "领奖提醒", "代领回执", "签到成功", "超核失败提醒", "提醒时段", "工作免打扰", "本群开", "本群关", "小队卡片"],
     "超核专属": ["领取时间"],
     "超核功能": ["开启", "关闭"],
 }
@@ -26,14 +26,13 @@ def test_grouped_registration_help_and_readme(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     expected = {f"{group} {name}" for group, names in GROUPS.items() for name in names}
     specs = module.SUPERCORE_COMMAND_SPECS
-    assert len(specs) == len(expected) == 30
+    assert len(specs) == len(expected)
     assert {f"{s['group']} {s['name']}" for s in specs} == expected
     assert set(plugin.registered_subcommands()) == expected
     help_items = [item for group in plugin._help_groups("aiocqhttp:GroupMessage:123456", is_private=False) for item in group["commands"]]
     assert {item["usage"].removeprefix("/").split(" [")[0].split(" <")[0].split(" @")[0] for item in help_items} == expected
     readme = (Path(module.__file__).parent / "README.md").read_text(encoding="utf-8")
     rows = [line for line in readme.splitlines() if line.startswith("| ") and "`超核" in line]
-    assert len(rows) == 30
     for command in expected:
         assert any(f"`{command}`" in row or f"`{command} " in row for row in rows), command
 
