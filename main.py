@@ -455,6 +455,8 @@ class SupercoreCheckin(Star):
         )
         # 面板代领的逐项进度，供前端在小队页显示“执行中/执行完成/待执行”。
         self._claim_progress: dict[str, dict[str, Any]] = {}
+        self._supercore_inflight: set[tuple[str, str, str]] = set()
+        self._supercore_recovery_attempted: set[tuple[str, str, str]] = set()
         self._member_cache: dict[tuple[str, str], tuple[float, set[str]]] = {}
         # 面板展示缓存与任务批次分离；并行调度任务各用自己的实时名单。
         self._panel_query_cache = OneBotQueryCache(ttl=60)
@@ -813,6 +815,28 @@ class SupercoreCheckin(Star):
         return timeutil.month_end_fire(now, value)
 
     def _next_supercore_reward_time(self, now: datetime) -> datetime | None:
+        settings = self.store.settings_snapshot()
+        day = timeutil.today(now)
+        self._supercore_recovery_attempted = {
+            key for key in self._supercore_recovery_attempted if key[0] == day
+        }
+        if settings["supercore_rewards_enabled"] and self._activity_active(now, settings):
+            pending = self.store.supercore_rewards_today(day)
+            for row in self._usable_credential_rows():
+                owner = str(row.get("owner_qq") or "")
+                plat = self._owner_platform(owner)
+                if self.store.supercore_identity(plat, owner)["status"] == "non_supercore":
+                    continue
+                schedules = self.store.effective_supercore_reward_schedules(plat, owner)
+                for task_id, entry in (pending.get(owner) or {}).items():
+                    key = (day, owner, task_id)
+                    if (
+                        entry.get("status") == "pending"
+                        and key not in self._supercore_inflight
+                        and key not in self._supercore_recovery_attempted
+                        and any(slot <= now.strftime("%H:%M") for slot in schedules.get(task_id, []))
+                    ):
+                        return now
         times = self._supercore_reward_schedule_times()
         if not times:
             return None
@@ -4686,13 +4710,17 @@ class SupercoreCheckin(Star):
             if isinstance(done_entry, dict)
             else ""
         )
-        if status in {"already", "ineligible", "not_supercore", "pending"}:
+        if (today, owner, task_id) in self._supercore_inflight:
+            return True
+        if status == "pending":
+            return False
+        if status == "not_supercore":
             return True
         keys = next(
             (t["keys"] for t in SUPERCORE_REWARD_TASKS if t["id"] == task_id),
             (),
         )
-        if status == "claimed" and (len(keys) <= 1 or task_id == "daily_task"):
+        if status in {"claimed", "already"} and (len(keys) <= 1 or task_id == "daily_task"):
             return True
         try:
             allowed = self.activity.scope()["allowed"]
@@ -4868,12 +4896,17 @@ class SupercoreCheckin(Star):
             return
         today = timeutil.today(now_dt)
         current_hhmm = now_dt.strftime("%H:%M")
+        pending = self.store.supercore_rewards_today(today)
         routing = await self._resolve_credential_routing(usable_rows)
         for row in usable_rows:
             owner = str(row.get("owner_qq") or "").strip()
             if not owner:
                 continue
             if (routing.get(owner) or {}).get("claim_mode") not in {"team", "personal", "no_team"}:
+                for task_id, entry in (pending.get(owner) or {}).items():
+                    key = (today, owner, task_id)
+                    if entry.get("status") == "pending" and key not in self._supercore_inflight:
+                        self._supercore_recovery_attempted.add(key)
                 continue
             plat, group_id, notify_qq = self._owner_delivery_context(
                 owner, row, routing
@@ -4902,19 +4935,30 @@ class SupercoreCheckin(Star):
                     == "non_supercore"
                 ):
                     break
+                inflight_key = (today, owner, task_id)
+                if (
+                    (pending.get(owner, {}).get(task_id) or {}).get("status") == "pending"
+                    and inflight_key not in self._supercore_inflight
+                ):
+                    self._supercore_recovery_attempted.add(inflight_key)
                 if self._is_supercore_task_settled(owner, task_id, today):
                     continue
                 if not self.store.begin_supercore_reward(
                     owner, task_id, day=today, retry_unsettled=True, schedule_slot=schedule_slot,
                     retry_partial=task_id in {"login_streak_reward", "spend_streak_reward"},
+                    recover_pending=True,
                 ):
                     continue
                 if schedule_slot not in touched_slots:
                     touched_slots.append(schedule_slot)
+                self._supercore_inflight.add(inflight_key)
                 try:
                     result = await self.activity.claim_one_owner(
                         owner, tasks=[task_id], claim_guard=self._require_auto_claim_scope,
                     )
+                except asyncio.CancelledError:
+                    self._supercore_recovery_attempted.discard(inflight_key)
+                    raise
                 except ActivityError as error:
                     self.store.finish_supercore_reward(
                         owner, task_id, "failed", day=today
@@ -4926,6 +4970,8 @@ class SupercoreCheckin(Star):
                         error.code,
                     )
                     continue
+                finally:
+                    self._supercore_inflight.discard(inflight_key)
                 task_rows = result.get("tasks") or []
                 status = str(
                     (task_rows[0] if task_rows else result).get("status")

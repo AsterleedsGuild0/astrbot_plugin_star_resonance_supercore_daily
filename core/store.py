@@ -2345,7 +2345,7 @@ class Store:
     def record_flow_ineligible(
         self, owner: str, flow: int, day: str, status: str = "ineligible"
     ) -> None:
-        """按日期记录每人每个流程的当天结论（claimed / already / ineligible / not_supercore），随日期清理旧桶。"""
+        """记录已确认领取、非超核或有依据的当天不可达结论。"""
         with self._locked(write=True):
             all_days = self.state.setdefault("ineligible_flows", {})
             for stale_day in [d for d in list(all_days) if d < day]:
@@ -2374,9 +2374,10 @@ class Store:
             )
             if isinstance(entry, dict):
                 val = entry.get(str(int(flow)))
-                return str(val) if isinstance(val, str) else None
-            if isinstance(entry, list):
-                return "ineligible" if int(flow) in entry else None
+                if val == "unreachable":
+                    return "ineligible"
+                return val if isinstance(val, str) and val in {"claimed", "already", "not_supercore"} else None
+            # Older ineligible entries did not distinguish transient conditions.
             return None
 
     def flow_ineligible(self, owner: str, flow: int, day: str) -> bool:
@@ -2572,6 +2573,7 @@ class Store:
         retry_unsettled: bool = False,
         schedule_slot: str | None = None,
         retry_partial: bool = False,
+        recover_pending: bool = False,
     ) -> bool:
         """占位执行超核奖励；未完成项目在后续时刻可重试，同一时刻不重复。
 
@@ -2589,19 +2591,23 @@ class Store:
             if isinstance(existing, dict):
                 if not retry_unsettled:
                     return False
-                if existing.get("status") in {"already", "ineligible", "not_supercore", "pending"}:
+                status = existing.get("status")
+                if status == "not_supercore":
                     return False
-                if existing.get("status") == "claimed" and not retry_partial:
-                    return False
-                last_slot = existing.get("schedule_slot")
-                if schedule_slot:
-                    if last_slot and schedule_slot <= last_slot:
+                if status == "pending":
+                    if not recover_pending:
                         return False
-                    if not last_slot and existing.get("retried_at_schedule"):
-                        # 升级当天沿用旧版已重试的记录，次日自动采用新列表。
+                else:
+                    if status in {"claimed", "already"} and not retry_partial:
                         return False
-                elif existing.get("retried_at_schedule"):
-                    return False
+                    last_slot = existing.get("schedule_slot")
+                    if schedule_slot:
+                        if last_slot and schedule_slot <= last_slot:
+                            return False
+                        if not last_slot and existing.get("retried_at_schedule"):
+                            return False
+                    elif existing.get("retried_at_schedule"):
+                        return False
             tasks[str(task_id)] = {
                 "status": "pending",
                 "at": self._clock().isoformat(timespec="seconds"),

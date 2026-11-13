@@ -415,6 +415,28 @@ def _confirm_daily_status(status: str, *, done: bool) -> str:
     return status if done else "unconfirmed"
 
 
+def _unreachable_login_streak(payload: object, flow_id: int, scope: dict, at: datetime) -> bool:
+    """Only cache a shortfall that cannot be reached within the activity today."""
+    if not isinstance(payload, dict):
+        return False
+    business = payload.get("data")
+    if isinstance(business, str):
+        try:
+            business = json.loads(business)
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(business, dict) or "天数不足" not in str(business.get("msg") or ""):
+        return False
+    start = timeutil.parse_datetime(str(scope.get("activity_start") or ""))
+    if start is None:
+        return False
+    possible_days = (at.astimezone(timeutil.TZ).date() - start.date()).days + 1
+    return any(
+        scope["allowed"].get(f"login_streak_{days}") == flow_id and possible_days < days
+        for days in (7, 15, 28)
+    )
+
+
 def claim_batch(method):
     """Keep one date and activity scope across a scheduled or manual batch."""
     @wraps(method)
@@ -823,10 +845,12 @@ class ActivityService:
         self._record_supercore_identity_from_payload(
             record, flow_id, payload, scope=scope, team_id=team_id
         )
-        if status in {"ineligible", "not_supercore"}:
-            self.store.record_flow_ineligible(
-                owner_key, int(flow_id), claim_day, status
-            )
+        if status == "not_supercore":
+            self.store.record_flow_ineligible(owner_key, int(flow_id), claim_day, status)
+        elif status == "ineligible" and _unreachable_login_streak(
+            payload, flow_id, scope, self.clock()
+        ):
+            self.store.record_flow_ineligible(owner_key, int(flow_id), claim_day, "unreachable")
         return status
 
     async def _invalidate_credential(
