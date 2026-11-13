@@ -565,6 +565,7 @@ class SupercoreCheckin(Star):
             )
 
     async def initialize(self) -> None:
+        await self._run_month_end_reset()
         await self._backfill_missing_flows()
         await self._probe_unknown_credentials_on_startup()
         self._scheduler.start()
@@ -787,16 +788,15 @@ class SupercoreCheckin(Star):
             logger.info("[超核签到] 兜底领取完成 status=%s", result["status"])
 
     def _activity_settings(self, now: datetime | None = None) -> dict[str, Any]:
-        settings = self.store.settings_snapshot()
-        start, end = timeutil.month_bounds(now or timeutil.now())
-        settings["activity_start"] = start.strftime("%Y-%m-%d %H:%M")
-        settings["activity_end"] = end.strftime("%Y-%m-%d %H:%M")
-        return settings
+        self.store.expire_activity(now or timeutil.now())
+        return self.store.settings_snapshot()
 
     def _activity_active(self, now: datetime, settings: dict[str, Any]) -> bool:
-        return bool(settings.get("activity_url")) and timeutil.is_active(
-            now, settings.get("activity_start") or "", settings.get("activity_end") or ""
-        )
+        try:
+            activity_scope(settings, now=now)
+        except ActivityNotConfigured:
+            return False
+        return True
 
     def _next_summary(self, now: datetime) -> datetime | None:
         value = self.store.settings_snapshot().get("monthly_summary_time") or ""
@@ -2351,7 +2351,7 @@ class SupercoreCheckin(Star):
 
         所有需要活动编号的入口都先过这一关，避免拿空编号去请求。
         """
-        return activity_scope(self.store.settings_snapshot())
+        return activity_scope(self._activity_settings(), now=timeutil.now())
 
     async def _parse_and_apply_activity_url(
         self, url: str
@@ -2372,6 +2372,12 @@ class SupercoreCheckin(Star):
                 "[超核签到] 活动页解析失败：%s: %s", type(exc).__name__, exc
             )
             return {}, "活动页解析失败，请检查链接或稍后重试"
+        start = timeutil.parse_datetime(parsed.get("activity_start") or "")
+        end = timeutil.parse_datetime(parsed.get("activity_end") or "")
+        if start is None or end is None:
+            return {}, "活动起止时间未完整解析，请提供包含有效期的官方活动链接"
+        if not timeutil.is_active(timeutil.now(), "", parsed["activity_end"]):
+            return {}, "活动链接已经过期，请设置当前有效的活动链接"
         flows = {key: int(parsed["flows"][key]) for key in FLOW_KEYS if parsed["flows"].get(key)}
         payload: dict[str, Any] = {
             "activity_url": normalized,
@@ -2380,11 +2386,9 @@ class SupercoreCheckin(Star):
             "flow_team_info": flows.get("team_info", 0),
             "flow_team_points": flows.get("team_points", 0),
             "flow_quota": flows.get("quota", 0),
+            "activity_start": parsed["activity_start"],
+            "activity_end": parsed["activity_end"],
         }
-        if parsed["activity_start"]:
-            payload["activity_start"] = parsed["activity_start"]
-        if parsed["activity_end"]:
-            payload["activity_end"] = parsed["activity_end"]
         try:
             self.store.update_settings(payload)
         except SettingsError as exc:
@@ -5087,13 +5091,17 @@ class SupercoreCheckin(Star):
             self.store.mark_notice_sent(owner, notice_key, day=today)
     async def _run_month_end_reset(self) -> None:
         now_dt = timeutil.now()
-        value = self.store.settings_snapshot().get("month_end_reset_time") or ""
+        settings = self._activity_settings(now_dt)
+        value = settings.get("month_end_reset_time") or ""
         parsed = timeutil.parse_hhmm(value)
         if parsed is None:
             return
         _, end = timeutil.month_bounds(now_dt)
         target = end.replace(hour=parsed[0], minute=parsed[1])
-        if now_dt.strftime("%Y-%m-%d %H:%M") != target.strftime("%Y-%m-%d %H:%M"):
+        if now_dt.date() != target.date() or now_dt < target:
+            return
+        start = timeutil.parse_datetime(settings.get("activity_start") or "")
+        if start and start > now_dt:
             return
         for team in self.store.teams():
             self.store.delete_team(team["team_id"])

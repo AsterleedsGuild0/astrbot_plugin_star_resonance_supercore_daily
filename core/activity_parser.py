@@ -403,6 +403,8 @@ def build_result(
         )
 
     start, end = parse_period(page)
+    if not start or not end:
+        raise ActivityParseError("活动页未包含完整起止时间，不能确定本期有效期")
     return {
         "activity_url": url,
         "act_id": act_id,

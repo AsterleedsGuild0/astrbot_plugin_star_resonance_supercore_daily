@@ -579,7 +579,7 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     for key in ("activity_start", "activity_end"):
         value = merged.get(key) or ""
         if not isinstance(value, str) or (value and timeutil.parse_datetime(value) is None):
-            raise SettingsError(f"{key} 格式应为 YYYY-MM-DD HH:MM，留空表示不限制")
+            raise SettingsError(f"{key} 格式应为 YYYY-MM-DD HH:MM，留空表示尚未解析")
         merged[key] = value
 
     start = timeutil.parse_datetime(merged.get("activity_start") or "")
@@ -813,7 +813,9 @@ class Store:
         _write_json(self.users_path, updated)
         self.users = updated
     def _roll_month(self) -> None:
-        month = self._month()
+        now_dt = self._clock()
+        self.expire_activity(now_dt)
+        month = timeutil.month_of(now_dt)
         if (
             self.state.get("month") == month
             and self.state.get("schema_version") == STATE_SCHEMA_VERSION
@@ -863,6 +865,35 @@ class Store:
             self._save_settings(merged)
             return copy.deepcopy(merged)
 
+    def _clear_activity_settings(self) -> None:
+        updated = {
+            **self.settings,
+            "activity_url": "",
+            "act_id": 0,
+            "activity_flow_map": {},
+            "flow_team_info": 0,
+            "flow_team_points": 0,
+            "flow_quota": 0,
+            "activity_start": "",
+            "activity_end": "",
+        }
+        if updated != self.settings:
+            self._save_settings(updated)
+
+    def expire_activity(self, now: datetime | None = None) -> bool:
+        """Expire persisted metadata even when the month-end job was missed."""
+        with self._lock:
+            end_text = self.settings.get("activity_end") or ""
+            if (
+                not self.settings.get("activity_url")
+                or not end_text
+                or timeutil.is_active(now or self._clock(), "", end_text)
+            ):
+                return False
+            self._clear_activity_settings()
+            logger.info("[超核签到] 活动已过期，已清空本期活动地址与流程编号")
+            return True
+
     def clear_activity_url(self) -> None:
         """Clear the current cycle URL and its flow ids after the month-end reset.
 
@@ -870,16 +901,7 @@ class Store:
         所以一并清掉，等下次设置地址时重新解析。
         """
         with self._locked():
-            updated = {
-                **self.settings,
-                "activity_url": "",
-                "act_id": 0,
-                "activity_flow_map": {},
-                "flow_team_info": 0,
-                "flow_team_points": 0,
-                "flow_quota": 0,
-            }
-            self._save_settings(updated)
+            self._clear_activity_settings()
 
     @staticmethod
     def normalize_activity_url(url: str) -> str:

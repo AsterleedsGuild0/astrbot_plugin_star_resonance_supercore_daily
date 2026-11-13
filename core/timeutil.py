@@ -316,10 +316,11 @@ def next_fire(now_dt: datetime, times: list[str]) -> datetime | None:
 
 
 def is_active(now_dt: datetime, start_text: str, end_text: str) -> bool:
+    """Activity bounds use minute precision, including the complete end minute."""
     start = parse_datetime(start_text)
     end = parse_datetime(end_text)
     if start and now_dt < start:
         return False
-    if end and now_dt > end:
+    if end and now_dt >= end + timedelta(minutes=1):
         return False
     return True

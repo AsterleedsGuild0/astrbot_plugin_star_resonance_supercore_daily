@@ -15,6 +15,7 @@ import aiohttp
 from astrbot.api import logger
 from cryptography.fernet import Fernet
 
+from . import timeutil
 from .activity_parser import FLOW_KEYS
 from .http_logging import (
     add_session_secrets,
@@ -61,7 +62,7 @@ class ActivityNotConfigured(RuntimeError):
     """尚未设置活动地址或解析编号，本期无法发起任何活动请求。"""
 
 
-def activity_scope(settings: dict | None = None) -> dict:
+def activity_scope(settings: dict | None = None, *, now: datetime | None = None) -> dict:
     """由设置推导本期请求作用域：actId、白名单、Referer 与 via_source。
 
     编号全部来自设置里的 activity_flow_map，代码里不保留任何期的硬编码。
@@ -81,6 +82,12 @@ def activity_scope(settings: dict | None = None) -> dict:
     url = str(settings.get("activity_url") or "")
     if not allowed or act_id <= 0 or not url:
         raise ActivityNotConfigured("尚未设置活动链接，请先设置本期超核活动链接")
+    start_text = str(settings.get("activity_start") or "")
+    end_text = str(settings.get("activity_end") or "")
+    if timeutil.parse_datetime(start_text) is None or timeutil.parse_datetime(end_text) is None:
+        raise ActivityNotConfigured("活动起止时间未完整解析，请重新保存并解析活动链接")
+    if not timeutil.is_active(now or timeutil.now(), start_text, end_text):
+        raise ActivityNotConfigured("活动尚未开始或已经过期，请设置当前有效的活动链接")
 
     referer = _referer_from_url(url)
     origin = _origin_from_url(url)
@@ -91,6 +98,8 @@ def activity_scope(settings: dict | None = None) -> dict:
         "via_source": f"C{act_id}",
         "referer": referer,
         "origin": origin,
+        "activity_start": start_text,
+        "activity_end": end_text,
         "allowed": allowed,
         "allowed_ids": frozenset(allowed.values()),
         "team_ids": frozenset(

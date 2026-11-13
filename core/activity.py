@@ -439,7 +439,7 @@ class ActivityService:
         走已有的错误展示路径，而不是把内部异常直接抛给用户。
         """
         try:
-            return activity_scope(self.store.settings_snapshot())
+            return activity_scope(self.store.settings_snapshot(), now=self.clock())
         except ActivityNotConfigured:
             raise ActivityError("not_configured") from None
 
