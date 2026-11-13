@@ -2305,23 +2305,26 @@ h1 {
   color: var(--accent-strong);
 }
 
-/* 「群设置优先」说明与搜索框同一行：说明占满剩余宽度，搜索框贴面板最右侧。 */
+/* 说明框随文字收缩，搜索框贴面板最右侧；空间不足时说明文字换行。 */
 .notify-view-priority-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   gap: 8px 12px;
   margin: 0 0 18px;
 }
 
 .notify-view-priority-row .notify-view-priority {
-  flex: 1 1 260px;
+  flex: 0 1 auto;
+  min-width: 0;
   margin-top: 0;
 }
 
 .notify-view-priority-row .notify-search-bar {
   flex: none;
+  min-width: 0;
   margin: 0;
+  margin-left: auto;
 }
 
 .notify-view-priority-row .notify-search-bar .search {
@@ -2330,6 +2333,10 @@ h1 {
 
 @media (max-width: 720px) {
   /* 窄屏时说明独占一行，搜索框回到下方铺满。 */
+  .notify-view-priority-row {
+    flex-wrap: wrap;
+  }
+
   .notify-view-priority-row .notify-search-bar {
     flex: 1 1 100%;
   }
