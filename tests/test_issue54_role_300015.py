@@ -14,6 +14,11 @@ import pytest
 from cryptography.fernet import Fernet
 
 from conftest import TEST_FLOW_MAP
+from core.claims import (
+    CHANNEL_APPID_REJECTED_REWARD_MESSAGES,
+    claim_outcome,
+    is_appid_rejection_payload,
+)
 from core.credentials import (
     GAME_CHANNEL_APP_IDS,
     CredentialError,
@@ -1383,3 +1388,515 @@ def test_constant_fallback_appid_rejection_stops_same_day_constant_retries_notif
     assert day2_res["status"] == "claimed"
     plugin.store.record_channel_appid_rejected("990540100", "2026-11-13")
     assert "2026-11-12" not in plugin.store.state["channel_appid_rejected"]
+
+
+def test_registered_team_constant_fallback_50003_on_early_reward_populates_remaining_flows_and_continues_batch(
+    tmp_path, monkeypatch
+):
+    """M1 回归：已登记小队、成员走渠道常量回退、成行礼（或低档）首次被 50003 拒绝且后续还有档位待领时：
+    - 不抛 KeyError；被拒成员 outcomes / rewards 覆盖全部目标 flow（首项 failed，未发出的后续项均为 recent_role_unavailable）；
+    - 同批其他队员的小队奖励与随后的个人路径领取照常执行，不被中断；
+    - 管理页多档位代领与独立成员多档位领取遇到同类停试同样补齐未执行项结果且文案明确；
+    - 同日后续时刻该成员不再用渠道常量重试。
+    """
+    module, plugin, context = setup(tmp_path)
+    client = attach_client(plugin)
+    bot = context.get_platform_inst("aiocqhttp").bot
+    plugin.store.update_settings(
+        {
+            "auto_team_rewards": True,
+            "reminder_times": ["10:00", "17:00", "21:00"],
+        }
+    )
+
+    wx_openid = "oFICTITIOUS00000000000000001"
+    wx_gopenid = "99000000000000000001"
+    wx_role = {**ROLE, "role_id": "9900001", "game_open_id": wx_openid}
+    qq_mate = "990540201"
+    qq_mate_openid = "ABCDEF00000000000000000000000001"
+    qq_mate_role = {**ROLE, "role_id": "8800201", "game_open_id": qq_mate_openid}
+    personal_qq_openid = "ABCDEF00000000000000000000000002"
+    personal_role = {**ROLE, "role_id": "8800202", "game_open_id": personal_qq_openid}
+
+    bot.members.extend(
+        [
+            {"user_id": int(MEMBER_IN_GROUP), "nickname": "虚构甲QQ", "card": "虚构甲QQ"},
+            {"user_id": int(qq_mate), "nickname": "队友乙", "card": "队友乙"},
+            {"user_id": int(PERSONAL_OWNER), "nickname": "独立丙", "card": "独立丙"},
+        ]
+    )
+
+    def two_member_team_info(self_uid: str) -> dict:
+        mates = []
+        for idx, (uid, name, r_info, gopenid) in enumerate(
+            (
+                (WX_UID, "虚构甲", wx_role, wx_gopenid),
+                (qq_mate, "队友乙", qq_mate_role, "9900000000000000001"),
+            ),
+            start=1,
+        ):
+            mates.append(
+                {
+                    "Member_id": 600 + idx,
+                    "uid": uid,
+                    "name": name,
+                    "leader": 1 if idx == 1 else 0,
+                    "self": 1 if uid == self_uid else 0,
+                    "created_at": "2026-11-01T23:00:00+08:00",
+                    "avatar": "https://example.invalid/avatar.jpg",
+                    "roleName": r_info["role_name"],
+                    "roleId": r_info["role_id"],
+                    "partitionName": r_info["partition_name"],
+                    "partitionId": r_info["partition_id"],
+                    "areaId": r_info["area_id"],
+                    "platId": r_info["plat_id"],
+                    "device": r_info["device"],
+                    "gameOpenid": r_info["game_open_id"],
+                    "gameGopenid": gopenid,
+                }
+            )
+        return envelope(
+            {
+                "ret": 0,
+                "status": 0,
+                "data": {
+                    "exist": 1,
+                    "team_id": 71060,
+                    "team_name": "已登记双人小队",
+                    "team_mates": mates,
+                },
+            }
+        )
+
+    def team_reward_quota(
+        *,
+        daily_remain: int = 0,
+        gift_remain: int = 1,
+        tier10_remain: int = 1,
+        tier50_remain: int = 1,
+    ) -> dict:
+        return envelope(
+            {
+                "ret": 0,
+                "holdList": {
+                    str(TEST_FLOW_MAP["daily_checkin"]): {
+                        "remain": daily_remain,
+                        "giftQualified": 1,
+                    },
+                    str(TEST_FLOW_MAP["team_gift"]): {
+                        "remain": gift_remain,
+                        "giftQualified": 1,
+                    },
+                    str(TEST_FLOW_MAP["team_points_10"]): {
+                        "remain": tier10_remain,
+                        "giftQualified": 1,
+                    },
+                    str(TEST_FLOW_MAP["team_points_50"]): {
+                        "remain": tier50_remain,
+                        "giftQualified": 1,
+                    },
+                },
+            }
+        )
+
+    # 微信成员（未核验，走渠道常量回退）、已核验同队 QQ 成员、已核验独立成员
+    plugin.credentials.save(
+        WX_UID,
+        {
+            "T-OPENID": "oLoginOpenid0000000000000060",
+            "T-APPID": "wxfa0c35392d06b82f",
+            "T-ACCESS-TOKEN": "SYNTHETIC_WX_TOKEN_M1",
+            "T-ACCOUNT-TYPE": "wx",
+        },
+        verified=True,
+        consent_at="2026-11-11T21:00:00+08:00",
+        initiator_qq=MEMBER_IN_GROUP,
+        team_id=71060,
+        team_name="已登记双人小队",
+        role={**wx_role, "game_app_id": wx_gopenid},
+        nickname="虚构甲",
+        avatar="https://example.invalid/wx.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+        role_app_id_verified=False,
+    )
+    plugin.credentials.save(
+        qq_mate,
+        {**HEADERS, "T-OPENID": HEADERS["T-OPENID"] + qq_mate},
+        verified=True,
+        consent_at="2026-11-11T21:01:00+08:00",
+        team_id=71060,
+        team_name="已登记双人小队",
+        role={**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]},
+        nickname="队友乙",
+        avatar="https://example.invalid/qq.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+        role_app_id_verified=True,
+    )
+    plugin.credentials.save(
+        PERSONAL_OWNER,
+        {**HEADERS, "T-OPENID": HEADERS["T-OPENID"] + PERSONAL_OWNER},
+        verified=True,
+        consent_at="2026-11-11T21:02:00+08:00",
+        team_id=71061,
+        team_name="独立小队",
+        role={**personal_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]},
+        nickname="独立丙",
+        avatar="https://example.invalid/p.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+        role_app_id_verified=True,
+    )
+
+    # 13 日 09:50 建队（总分 60 -> 成行礼 522113、10 分档 522116、50 分档 522117 均已达标）
+    slot1 = datetime(2026, 11, 13, 9, 50, tzinfo=module.timeutil.TZ)
+    freeze_clock(module, plugin, monkeypatch, slot1)
+    client.responses.extend(
+        [
+            two_member_team_info(qq_mate),
+            envelope(
+                {
+                    "ret": 0,
+                    "status": 0,
+                    "points": "30,30",
+                    "totalPoint": 60,
+                    "errCode": 0,
+                }
+            ),
+        ]
+    )
+    consume(plugin.cmd_create_team(group_event(sender=qq_mate, text="超核小队 建队")))
+    team_id = plugin.store.teams()[0]["team_id"]
+
+    # 1) 直接核验 claim_team_rewards 返回合同：WX_UID 成行礼首次 50003 被拒 -> 10/50 档补 recent_role_unavailable，qq_mate 正常领完
+    client.calls.clear()
+    client.role_responses.extend(
+        [
+            {"ret": 300015, "msg": "get bind role list or recent role list failed"},
+            {"ret": 0, "roles": [{**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+        ]
+    )
+    client.responses.extend(
+        [
+            # WX_UID: 522109 -> 521971 -> 522113(50003) -> 立即 break，不再发 522116/522117
+            two_member_team_info(WX_UID),
+            team_reward_quota(gift_remain=1, tier10_remain=1, tier50_remain=1),
+            {"ret": 50003, "msg": "missing or invalid role", "data": {"ret": -1}},
+            # qq_mate: 522109 -> 521971 -> 522113(0) -> 522116(0) -> 522117(0) -> 复查 521971
+            two_member_team_info(qq_mate),
+            team_reward_quota(gift_remain=1, tier10_remain=1, tier50_remain=1),
+            envelope({"ret": 0, "msg": "ok"}),
+            envelope({"ret": 0, "msg": "ok"}),
+            envelope({"ret": 0, "msg": "ok"}),
+            team_reward_quota(gift_remain=0, tier10_remain=0, tier50_remain=0),
+        ]
+    )
+    reward_rows = asyncio.run(plugin.activity.claim_team_rewards(team_id))
+    by_owner = {row["owner_qq"]: row for row in reward_rows}
+    assert by_owner[WX_UID]["rewards"] == {
+        "gift": "failed",
+        "10": "recent_role_unavailable",
+        "50": "recent_role_unavailable",
+    }
+    assert by_owner[WX_UID]["status"] == "recent_role_unavailable"
+    assert by_owner[qq_mate]["rewards"] == {
+        "gift": "claimed",
+        "10": "claimed",
+        "50": "claimed",
+    }
+    assert by_owner[qq_mate]["status"] == "claimed"
+    assert plugin.store.channel_appid_rejected(WX_UID, "2026-11-13") is True
+    assert plugin.credentials.get(WX_UID)["role_app_id_verified"] is False
+    assert plugin.credentials.get(WX_UID)["role"]["game_app_id"] == wx_gopenid
+
+    # 2) 端到端验证整批调度 _run_claims：清除当天拒绝账以模拟 16:50 批次中首次在小队低档奖励被 50003 拒绝，
+    # 验证同批第二名队员和随后的个人路径（PERSONAL_OWNER）完整执行，且 20:50 同日后续时刻不再用常量重试。
+    plugin.store.state["channel_appid_rejected"].clear()
+    slot2 = datetime(2026, 11, 13, 16, 50, tzinfo=module.timeutil.TZ)
+    freeze_clock(module, plugin, monkeypatch, slot2)
+    client.calls.clear()
+    context.sent.clear()
+    client.role_responses.extend(
+        [
+            # _run_team_claims: WX_UID(300015->常量但今日已签 remain=0), qq_mate(ret=0, remain=0)
+            {"ret": 300015, "msg": "get bind role list or recent role list failed"},
+            {"ret": 0, "roles": [{**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+            # _run_team_rewards: WX_UID(300015->常量，成行礼已领，10分档 50003 被拒，50分档跳过), qq_mate(ret=0)
+            {"ret": 300015, "msg": "get bind role list or recent role list failed"},
+            {"ret": 0, "roles": [{**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+            # _run_personal_claims: PERSONAL_OWNER(ret=0 -> 正常签到成功)
+            {"ret": 0, "roles": [{**personal_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+        ]
+    )
+    client.responses.extend(
+        [
+            # _run_team_claims
+            two_member_team_info(WX_UID),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            two_member_team_info(qq_mate),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=0, tier50_remain=0),
+            # _run_team_rewards: WX_UID 在 10 分档 522116 首次遇到 50003，后面还有 50 分档 522117 待领
+            two_member_team_info(WX_UID),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            {"ret": 50003, "msg": "invalid role", "data": {"ret": -1}},
+            # _run_team_rewards: qq_mate 紧接着执行不受中断
+            two_member_team_info(qq_mate),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=0, tier50_remain=0),
+            # _run_personal_claims: PERSONAL_OWNER 每日签到 + 小队成行礼已领 + 档位查询(0分) 完整执行
+            team_info_with_role(
+                PERSONAL_OWNER,
+                team_id=71061,
+                role_overrides=personal_role,
+            ),
+            team_reward_quota(daily_remain=1, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            envelope({"ret": 0, "msg": "领取成功"}),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            team_points_payload(0),
+        ]
+    )
+    asyncio.run(plugin._run_claims())
+
+    # 522117 未被下发给 WX_UID；同批小队 reward_slots 已记账；个人领取已成功完成
+    assert TEST_FLOW_MAP["team_points_50"] not in client.calls
+    assert "16:50" in plugin.store.day_record(team_id, "2026-11-13")["reward_slots"]
+    assert (
+        plugin.store.owner_claims_today("2026-11-13")[PERSONAL_OWNER]["status"]
+        == "claimed"
+    )
+    assert plugin.store.channel_appid_rejected(WX_UID, "2026-11-13") is True
+
+    # 3) 同日后续时刻 20:50：WX_UID 再次遇到 300015 时，签到与小队奖励均不再启用常量回退（不发 521971 或任何写接口）
+    slot3 = datetime(2026, 11, 13, 20, 50, tzinfo=module.timeutil.TZ)
+    freeze_clock(module, plugin, monkeypatch, slot3)
+    client.calls.clear()
+    client.request_bodies.clear()
+    client.role_responses.extend(
+        [
+            {"ret": 300015, "msg": "get bind role list or recent role list failed"},
+            {"ret": 0, "roles": [{**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+            {"ret": 300015, "msg": "get bind role list or recent role list failed"},
+            {"ret": 0, "roles": [{**qq_mate_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+            {"ret": 0, "roles": [{**personal_role, "game_app_id": GAME_CHANNEL_APP_IDS["qq"]}]},
+        ]
+    )
+    client.responses.extend(
+        [
+            # _run_team_claims: WX_UID 仅读 522109 后因当天已被拒停止；qq_mate 正常读 522109+521971
+            two_member_team_info(WX_UID),
+            two_member_team_info(qq_mate),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=0, tier50_remain=0),
+            # _run_team_rewards: WX_UID 仅读 522109 后停止；qq_mate 正常读 522109+521971
+            two_member_team_info(WX_UID),
+            two_member_team_info(qq_mate),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=0, tier50_remain=0),
+            # _run_personal_claims: PERSONAL_OWNER 今日已签
+            team_info_with_role(
+                PERSONAL_OWNER,
+                team_id=71061,
+                role_overrides=personal_role,
+            ),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            team_points_payload(0),
+        ]
+    )
+    asyncio.run(plugin._run_claims())
+    wx_called_flows = [
+        body["flow_id"]
+        for body in client.request_bodies
+        if body["role"].get("game_app_id") == GAME_CHANNEL_APP_IDS["wx"]
+    ]
+    assert wx_called_flows == []
+    assert (
+        plugin.store.day_record(team_id, "2026-11-13")["claims"]["601"]["status"]
+        == "recent_role_unavailable"
+    )
+
+    # 4) 管理页对被拒成员手动勾选多档位任务（如先清除拒绝账、在 team_point_tiers 首档被 50003 拒绝）：
+    # 未执行档位补记 recent_role_unavailable，且面板返回被拒原因文案
+    plugin.store.state["channel_appid_rejected"].clear()
+    client.role_responses.append(
+        {"ret": 300015, "msg": "get bind role list or recent role list failed"}
+    )
+    client.responses.extend(
+        [
+            two_member_team_info(WX_UID),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            {"ret": 50003, "msg": "invalid role", "data": {"ret": -1}},
+        ]
+    )
+    kind, panel_data = panel_call(
+        module,
+        plugin,
+        "panel_claim_member",
+        args=(team_id,),
+        body={"member_id": "601", "tasks": ["team_point_tiers", "daily_checkin"]},
+    )
+    assert kind == "json"
+    assert panel_data["results"] == [
+        {
+            "task": "team_point_tiers",
+            "status": "failed",
+            "message": CHANNEL_APPID_REJECTED_REWARD_MESSAGES["failed"],
+        },
+        {
+            "task": "daily_checkin",
+            "status": "recent_role_unavailable",
+            "message": CHANNEL_APPID_REJECTED_REWARD_MESSAGES["recent_role_unavailable"],
+        },
+    ]
+
+    # 5) 独立成员路径 claim_one_owner 在多档位奖励首档被 50003 拒绝时，result["rewards"] 也补齐后续档位为 recent_role_unavailable
+    plugin.store.state["channel_appid_rejected"].clear()
+    client.role_responses.append(
+        {"ret": 300015, "msg": "get bind role list or recent role list failed"}
+    )
+    client.responses.extend(
+        [
+            two_member_team_info(WX_UID),
+            team_reward_quota(daily_remain=0, gift_remain=0, tier10_remain=1, tier50_remain=1),
+            envelope(
+                {
+                    "ret": 0,
+                    "status": 0,
+                    "points": "30,30",
+                    "totalPoint": 60,
+                    "errCode": 0,
+                }
+            ),
+            {"ret": 50003, "msg": "invalid role", "data": {"ret": -1}},
+        ]
+    )
+    personal_multi = asyncio.run(
+        plugin.activity.claim_one_owner(WX_UID, tasks=["team_point_tiers"])
+    )
+    assert personal_multi["rewards"] == {
+        "10": "failed",
+        "50": "recent_role_unavailable",
+    }
+    assert personal_multi["tasks"][0]["status"] == "failed"
+
+
+def test_appid_rejection_identifier_tightened_excludes_unconfirmed_300015_300020_and_vague_keywords(
+    tmp_path, monkeypatch
+):
+    """O1 回归：
+    - 领取接口返回业务码 300015 / 300020 附空文案或普通业务文案时，不判为 app ID 拒绝，沿用原有 ineligible 业务分类，不触发当天常量停试；
+    - 单独宽泛词（如 appid、角色信息）不误判为拒绝；
+    - 已有角色拒绝证据的 50003、300011 及明确指向角色/应用 ID 无效的文案仍判为拒绝；
+    - 40006 未登录/已领/不满足条件及 7001 凭证失效保持原有分支不变。
+    """
+    # 1) 纯函数边界核对
+    for biz_code in (300015, 300020):
+        for msg in ("", "抱歉，当前暂不满足活动条件", "系统繁忙，请稍后再试", "角色信息已同步", "appid=1488 活动未开启"):
+            payload = envelope({"ret": biz_code, "msg": msg})
+            assert claim_outcome(payload, flow_id=522116, daily_flow_id=522114) == "ineligible"
+            assert is_appid_rejection_payload(payload) is False
+
+    # 外层 300015 / 300020 带普通文案同样不凭数字判为 app ID 拒绝
+    for outer_code in (300015, 300020):
+        outer_payload = {"ret": outer_code, "msg": "activity busy", "data": {}}
+        assert claim_outcome(outer_payload, flow_id=522114, daily_flow_id=522114) == "failed"
+        assert is_appid_rejection_payload(outer_payload) is False
+
+    # 40006 与 7001 现有门禁分支保持不变
+    for msg, expected_status in (
+        ("请登录游戏后再来", "not_logged_in"),
+        ("很抱歉，领取次数已用完", "already"),
+        ("尚未满足条件", "ineligible"),
+        ("抱歉，仅限超核玩家才可参与", "not_supercore"),
+    ):
+        p_40006 = envelope({"ret": 40006, "msg": msg})
+        assert claim_outcome(p_40006, flow_id=521976, daily_flow_id=522114) == expected_status
+        assert is_appid_rejection_payload(p_40006) is False
+    p_7001 = {"ret": 7001, "msg": "invalid appid token", "data": {}}
+    assert claim_outcome(p_7001, flow_id=522114, daily_flow_id=522114) == "invalid_credential"
+    assert is_appid_rejection_payload(p_7001) is False
+
+    # 宽泛词（单独包含 appid / 角色信息）不误判
+    for non_reject_msg in (
+        "查询角色信息超时，请稍后重试",
+        "获取角色信息失败，网络波动",
+        "current appid activity limit reached",
+        "check game_app_id quota timeout",
+    ):
+        p_vague = envelope({"ret": -3001, "msg": non_reject_msg})
+        assert is_appid_rejection_payload(p_vague) is False
+
+    # 明确角色/应用 ID 拒绝码与明确拒绝文案仍返回 True
+    for reject_payload in (
+        {"ret": 50003, "msg": "", "data": {"ret": -1}},
+        envelope({"ret": 300011, "msg": ""}),
+        envelope({"ret": -1, "msg": "角色不存在"}),
+        envelope({"ret": -1, "msg": "角色信息无效"}),
+        envelope({"ret": -1, "msg": "应用ID无效"}),
+        envelope({"ret": -1, "msg": "invalid role"}),
+        envelope({"ret": -1, "msg": "invalid appid"}),
+        envelope({"ret": -1, "msg": "game_app_id invalid"}),
+    ):
+        assert is_appid_rejection_payload(reject_payload) is True
+
+    # 2) 真实领取链路核对：常量回退下收到业务码 300015 / 300020 附普通文案时，保持 ineligible 分类且不记当天常量拒绝
+    module, plugin, _ = setup(tmp_path)
+    client = attach_client(plugin)
+    freeze_clock(
+        module, plugin, monkeypatch, datetime(2026, 11, 13, 10, 0, tzinfo=module.timeutil.TZ)
+    )
+    wx_openid = "oFICTITIOUS00000000000000001"
+    wx_gopenid = "99000000000000000001"
+    plugin.credentials.save(
+        WX_UID,
+        {
+            "T-OPENID": "oLoginOpenid0000000000000061",
+            "T-APPID": "wxfa0c35392d06b82f",
+            "T-ACCESS-TOKEN": "SYNTHETIC_WX_TOKEN_O1",
+            "T-ACCOUNT-TYPE": "wx",
+        },
+        verified=True,
+        consent_at="2026-11-11T21:00:00+08:00",
+        initiator_qq=PERSONAL_OWNER,
+        team_id=71062,
+        team_name="独立微信小队",
+        role={**ROLE, "game_open_id": wx_openid, "game_app_id": wx_gopenid},
+        nickname="虚构甲",
+        avatar="https://example.invalid/wx.jpg",
+        origin_platform_id="aiocqhttp",
+        origin_group_id=GROUP,
+        role_app_id_verified=False,
+    )
+
+    client.role_responses.append(
+        {"ret": 300015, "msg": "get bind role list or recent role list failed"}
+    )
+    client.responses.extend(
+        [
+            team_info_with_role(
+                WX_UID,
+                team_id=71062,
+                game_gopenid=wx_gopenid,
+                role_overrides={"game_open_id": wx_openid},
+            ),
+            full_quota(daily_remain=1, login_reward_remain=1),
+            envelope({"ret": 300015, "msg": "暂未满足领取条件"}),
+            envelope({"ret": 300020, "msg": "当前不可领取"}),
+        ]
+    )
+    res = asyncio.run(
+        plugin.activity.claim_one_owner(
+            WX_UID, tasks=["daily_login_reward", "paid_checkin"]
+        )
+    )
+    assert [row["status"] for row in res["tasks"]] == ["ineligible", "ineligible"]
+    assert plugin.store.channel_appid_rejected(WX_UID, "2026-11-13") is False
+    assert (
+        plugin.store.flow_conclusion(
+            WX_UID, TEST_FLOW_MAP["daily_login_reward"], "2026-11-13"
+        )
+        == "ineligible"
+    )
+    assert (
+        plugin.store.flow_conclusion(
+            WX_UID, TEST_FLOW_MAP["paid_checkin"], "2026-11-13"
+        )
+        == "ineligible"
+    )
