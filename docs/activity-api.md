@@ -468,6 +468,7 @@ GET https://ams.game.qq.com/ams/userLoginSvr
 - 本次示例保留了常规请求头和完整 CookieJar，未证明最小请求头或最小登录 Cookie 集合。失败时区分网络/HTTP、扫码状态、授权、兑换、活动业务和身份错误，不用一次重试掩盖所有失败。
 - 二维码只用于短期授权，不作为截图或长期调试附件留存。日志按 #29 敏感信息分类处理：任何级别下均遮盖认证秘密（`T-ACCESS-TOKEN`、OAuth `access_token`/`code`/`state`、QQ 登录 Cookie 如 `p_skey`/`skey`/`pt4_token`/`supertoken`/`superkey`/`pt_oauth_token`/`airkey`、扫码票据 `ptsigx`/`qrsig`/`ptqrtoken`/`login_sig`、`qc_code`、`g_tk`）；DEBUG 级别可输出遮盖认证秘密后的请求头、请求体与响应体，INFO 级别仅在请求失败时记录摘要，扫码轮询仅在状态变化时记录。
 - QQ 号、昵称、头像、`T-OPENID` 与各类 openid（含游戏 openid）、`T-APPID`、`T-ACCOUNT-TYPE`、角色 ID 与角色名、区服、积分、小队编号和业务返回码属于非敏感字段，可原样输出；需要保密并遮盖的是 `T-ACCESS-TOKEN`、OAuth `access_token`/`code`/`state`、登录 Cookie 值、扫码票据等认证秘密。
+- 上述“非敏感”是运行时日志分类，不是公开发布许可。向公开仓库或 Issue 提交材料前，仍须移除真实账号、群标识、openid、昵称、角色与小队标识，以及凭据、二维码和内部部署信息；示例统一使用虚构值。
 - 两次探测服务均正常退出，二维码随退出删除；临时脚本仅用于本次调查，不作为插件实现交付。浏览器仅用于经授权的源码取证，已释放连接，没有关闭或修改已有活动标签页的登录态。
 
 ### 8.9 来源
