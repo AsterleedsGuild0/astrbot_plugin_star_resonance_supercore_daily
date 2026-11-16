@@ -637,6 +637,60 @@ def test_issue49_ac2_paid_checkin_default_off_fallback_only_and_last_slot_when_f
     assert plugin.client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 1
 
 
+def test_paid_checkin_account_override_preserves_legacy_and_controls_fallback(tmp_path, monkeypatch):
+    from test_plugin_smoke import consume
+    from test_silent_mode import MEMBER_IN_GROUP, group_event
+
+    module, plugin, _ = setup(tmp_path)
+    freeze_clock(module, plugin, monkeypatch, datetime(2026, 11, 8, 23, 30, tzinfo=module.timeutil.TZ))
+    save_credential(plugin, owner=MEMBER_IN_GROUP, team_id=82002)
+    save_credential(plugin, owner=PERSONAL_OWNER, initiator_qq=MEMBER_IN_GROUP)
+    # 旧版只在关联 QQ 上开启：升级后两个账号仍保持原来的生效状态。
+    plugin.store.update_user_settings("aiocqhttp", MEMBER_IN_GROUP, paid_checkin=True)
+
+    def credential_states():
+        kind, data = panel_call(module, plugin, "panel_credentials")
+        assert kind == "json"
+        return {row["owner_qq"]: row["paid_checkin"] for row in data["credentials"]}
+
+    assert credential_states() == {PERSONAL_OWNER: True, MEMBER_IN_GROUP: True}
+    kind, result = panel_call(module, plugin, "panel_user_settings", body={
+        "platform_id": "aiocqhttp", "qq": MEMBER_IN_GROUP, "paid_checkin": False,
+    })
+    assert kind == "json" and result["paid_checkin"] is False
+    assert credential_states() == {PERSONAL_OWNER: True, MEMBER_IN_GROUP: False}
+    kind, result = panel_call(module, plugin, "panel_user_settings", body={
+        "platform_id": "aiocqhttp", "qq": PERSONAL_OWNER, "paid_checkin": False,
+    })
+    assert kind == "json" and result["paid_checkin"] is False
+    assert credential_states() == {PERSONAL_OWNER: False, MEMBER_IN_GROUP: False}
+
+    # 群命令仍控制所解析的账号，不会把另一个账号重新打开。
+    assert "已开启" in consume(plugin.cmd_paid_checkin(group_event(sender=MEMBER_IN_GROUP), "开"))[0].payload[1]
+    assert credential_states() == {PERSONAL_OWNER: False, MEMBER_IN_GROUP: True}
+    assert "已关闭" in consume(plugin.cmd_paid_checkin(group_event(sender=MEMBER_IN_GROUP), "关"))[0].payload[1]
+    assert credential_states() == {PERSONAL_OWNER: False, MEMBER_IN_GROUP: False}
+    assert "已开启" in consume(plugin.cmd_paid_checkin(group_event(sender=MEMBER_IN_GROUP), "开"))[0].payload[1]
+    assert credential_states() == {PERSONAL_OWNER: False, MEMBER_IN_GROUP: True}
+    reloaded = plugin.store.__class__(plugin.store.users_path.parent, clock=plugin.store._clock)
+    assert reloaded.user_settings("aiocqhttp", PERSONAL_OWNER)["paid_checkin_account"] is False
+
+    plugin.client.responses.extend([
+        team_info(MEMBER_IN_GROUP, team_id=82002), full_quota(daily_remain=0, paid_remain=1),
+        envelope({"ret": 0}), full_quota(daily_remain=0, paid_remain=0),
+        team_info(PERSONAL_OWNER), full_quota(daily_remain=0, paid_remain=1),
+    ])
+    asyncio.run(plugin._run_fallback_claims())
+    assert plugin.client.calls.count(TEST_FLOW_MAP["paid_checkin"]) == 1
+    assert "paid_checkin" not in {row["task"] for row in plugin.store.owner_claim(PERSONAL_OWNER, "fallback")["tasks"]}
+    assert "paid_checkin" in {row["task"] for row in plugin.store.owner_claim(MEMBER_IN_GROUP, "fallback")["tasks"]}
+
+    # 微信授权身份迁移时，显式关闭不能被历史成员开关覆盖。
+    reloaded.update_user_settings("aiocqhttp", "990111003", paid_checkin=True)
+    reloaded.migrate_owner_state(PERSONAL_OWNER, "990111003")
+    assert reloaded.user_settings("aiocqhttp", "990111003")["paid_checkin_account"] is False
+
+
 def test_independent_supercore_schedule_card_badges_and_upgrade_migrations(
     tmp_path, monkeypatch
 ):

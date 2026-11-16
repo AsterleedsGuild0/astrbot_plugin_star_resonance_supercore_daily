@@ -34,7 +34,7 @@ const posted = [];
 const context = vm.createContext({
   window: {AstrBotPluginPage: {apiPost: async (path, body) => {
     posted.push({path, body});
-    return {supercore_reward_times: {daily_login_reward: "21:00", ...body.supercore_reward_times}};
+    return {paid_checkin: body.paid_checkin, supercore_reward_times: {daily_login_reward: "21:00", ...body.supercore_reward_times}};
   }}},
   document: {documentElement: {dataset: {scheme: "light"}}, addEventListener() {},
     getElementById: id => elements[id]},
@@ -69,7 +69,7 @@ vm.runInContext('renderCredentials()', context);
 const html = elements["credentials-list"].innerHTML;
 const wx = html.split('data-owner-row="990000001"')[1].split("</tr>")[0];
 const qq = html.split('data-owner-row="990000002"')[1].split("</tr>")[0];
-const ownerCell = wx.split('</th>')[0];
+const ownerCell = wx.split('class="credential-account-owner"')[1].split('class="credential-initiator"')[0];
 assert(ownerCell.includes('credential-supercore-badge'));
 assert(ownerCell.includes('微信 · UID'));
 assert(!ownerCell.includes('qlogo.cn'), "numeric WeChat UID must not request a QQ avatar");
@@ -79,10 +79,10 @@ assert(!qq.includes('credential-supercore-badge'));
 assert(wx.includes('credential-status is-ok'));
 assert(qq.includes('credential-status is-bad'));
 const head = html.split('</thead>')[0];
-assert(!head.includes('领取方式'));
-assert(head.indexOf('今日领取') < head.indexOf('核对结果'));
-assert(head.indexOf('核对结果') < head.indexOf('超核专属奖励'));
-assert(head.includes('凭证有效') && !head.includes('失效状态'));
+assert(head.includes('账号信息') && head.includes('自动领取设置'));
+assert(head.includes('状态') && head.includes('操作'));
+assert.equal((head.match(/<th scope="col"/g) || []).length, 4);
+assert(wx.includes('今日签到') && wx.includes('核对结果') && wx.includes('凭证有效') && wx.includes('最近成功使用'));
 assert(wx.includes('按个人领取') && wx.includes('投递群：虚构群'));
 assert(wx.includes('data-empty-label="已关闭"') && wx.includes('data-floating="true"'));
 assert(!html.includes('save-rewards') && !html.includes('保存时刻'));
@@ -156,6 +156,33 @@ def test_credential_reward_autosave_patch_lock_rollback_and_clear():
 """)
 
 
+def test_credential_paid_switch_saves_per_account_and_preserves_state_on_error():
+    run_node(r"""
+(async () => {
+  vm.runInContext(`
+    this.syncs = []; this.toasts = [];
+    syncCredentialRewards = (owner, id) => syncs.push({owner, id});
+    showToast = (message, kind) => toasts.push({message, kind});
+    this.button = {id: "credential-paid-990000002", disabled: false,
+      dataset: {owner: "990000002", platform: "preview"}, closest: () => null};
+  `, context);
+  const html = vm.runInContext('credentialSettingsCell(credentials.rows[1])', context);
+  const toggle = html.match(/<button[^>]*data-credential-paid\s[^>]*>/)[0];
+  assert(toggle.includes('aria-checked="false"') && !toggle.includes('disabled'));
+  await vm.runInContext('saveCredentialPaid(button)', context);
+  assert.equal(posted[0].path, 'panel/user-settings');
+  assert.equal(posted[0].body.qq, '990000002');
+  assert.equal(posted[0].body.paid_checkin, true);
+  assert.equal(vm.runInContext('credentials.rows[1].paid_checkin', context), true);
+  assert.equal(vm.runInContext('credentials.rows[0].paid_checkin', context), undefined);
+  vm.runInContext('bridge.apiPost = async () => {throw new Error("模拟失败")}', context);
+  await vm.runInContext('saveCredentialPaid(button)', context);
+  assert.equal(vm.runInContext('credentials.rows[1].paid_checkin', context), true);
+  assert(vm.runInContext('credentials.rewardErrors.get("990000002")', context).includes('模拟失败'));
+})().catch(error => {console.error(error); process.exit(1);});
+""")
+
+
 def test_credential_reward_global_mode_display_save_and_failure_rollback():
     run_node(r"""
 (async () => {
@@ -197,7 +224,7 @@ vm.runInContext(`
   deleteCredential = async owner => deleted.push(owner);
 `, context);
 vm.runInContext('$("credentials-list").addEventListener("click", (event) => {' + handler, context);
-listeners.click({target: {closest: () => ({disabled: false, dataset: {owner: '990000001'}})}});
+listeners.click({target: {closest: selector => selector === '[data-credential-action]' ? {disabled: false, dataset: {owner: '990000001'}} : null}});
 assert.equal(context.deleted.length, 0);
 assert(context.confirmation.title.includes('删除'));
 assert(context.confirmation.text.includes('QQ / 微信授权'));

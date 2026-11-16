@@ -1557,10 +1557,11 @@ assert(editorHTML.includes('class="notify-person-form"'), "editor not rendered")
 const html = editorHTML;
 const visible = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 // 四个分组标题按顺序出现。
-const order = ["提醒队列", "投递范围", "打扰控制", "通知类型", "消费签到"].map((label) => visible.indexOf(label));
+const order = ["提醒队列", "投递范围", "打扰控制", "通知类型"].map((label) => visible.indexOf(label));
 assert(order.every((idx) => idx >= 0), "missing a group");
 assert.deepEqual(order, [...order].sort((a, b) => a - b), "groups out of order");
-assert.equal((html.match(/class="notify-fieldset"/g) || []).length, 5);
+assert.equal((html.match(/class="notify-fieldset"/g) || []).length, 4);
+assert(!visible.includes("消费签到"));
 // 队列分组里是加入/退出，投递范围里是通知群勾选。
 assert(visible.includes("在队列") && html.includes('data-action="notify-queue"'));
 assert(html.includes('data-action="notify-toggle-group"'));
