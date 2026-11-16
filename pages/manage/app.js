@@ -1545,6 +1545,31 @@ function credentialRewardTimesCell(row) {
   </div>`;
 }
 
+function credentialSettingsCell(row) {
+  const owner = String(row.owner_qq || "");
+  const platform = String(row.platform_id || row.delivery_platform_id || "");
+  const busy = credentials.savingRewards.has(owner);
+  const disabled = busy || credentials.loading || credentials.saving || credentials.deleting || credentials.relogging || !credentials.consent;
+  const id = `credential-paid-${encodeURIComponent(owner)}`;
+  return `<div class="credential-claim-settings" aria-busy="${busy}">
+    <div class="credential-paid">
+      <span class="credential-settings-heading">普通自动签到</span>
+      <div class="credential-paid-row">
+        <span class="credential-paid-title">小队消费签到</span>
+        <span class="notify-help">
+          <button class="notify-help-button" type="button" data-credential-paid-help aria-label="小队消费签到说明" aria-expanded="false" aria-controls="${esc(id)}-help" aria-describedby="${esc(id)}-help">?</button>
+          <span class="notify-help-popover" id="${esc(id)}-help" role="tooltip" hidden>默认关闭。开启后，普通自动签到和普通兜底均启用时在兜底时刻尝试；兜底时刻留空时改为当天最后一个普通自动领取时刻。关闭普通兜底但保留兜底时刻时不会自动尝试。关闭不影响手动代领；此项为小队积分，与超核专属每日消费礼无关。</span>
+        </span>
+        <button id="${esc(id)}" class="switch credential-paid-switch" type="button" role="switch" aria-label="${esc(row.nickname || owner)}的小队消费签到" aria-checked="${row.paid_checkin === true}" data-credential-paid data-owner="${esc(owner)}" data-platform="${esc(platform)}" ${disabled ? "disabled" : ""}>
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-label">${row.paid_checkin === true ? "已开启" : "已关闭"}</span>
+        </button>
+      </div>
+      <small class="credential-reward-note">消费满 10 元领小队积分 2 分</small>
+    </div>
+    <div class="credential-exclusive"><span class="credential-settings-heading">超核专属奖励</span>${credentialRewardTimesCell(row)}</div>
+  </div>`;
+}
+
 function enhanceCredentialRewardPickers(container) {
   container.querySelectorAll?.("input[data-reward-task]").forEach((input) => {
     createTimePicker(input, `${input.dataset.rewardLabel}领取时刻`);
@@ -1556,9 +1581,13 @@ function syncCredentialRewards(owner, focusId = "") {
   const cell = $("credentials-list").querySelector(`[data-owner-row="${cssAttr(owner)}"] .credential-rewards-cell`);
   if (!row || !cell) return;
   const restoreFocus = focusId && (cell.contains(document.activeElement) || document.activeElement === document.body);
-  cell.innerHTML = credentialRewardTimesCell(row);
+  cell.innerHTML = credentialSettingsCell(row);
+  cell.setAttribute("aria-busy", "false");
   enhanceCredentialRewardPickers(cell);
-  if (restoreFocus) $(focusId)?.parentNode.querySelector(".picker-trigger")?.focus();
+  if (restoreFocus) {
+    const focused = $(focusId);
+    (focused?.matches?.(".credential-paid-switch") ? focused : focused?.parentNode?.querySelector(".picker-trigger"))?.focus();
+  }
 }
 
 async function saveCredentialReward(input) {
@@ -1575,10 +1604,10 @@ async function saveCredentialReward(input) {
   }
   credentials.savingRewards.add(owner);
   credentials.rewardErrors.delete(owner);
-  const container = input.closest(".credential-rewards");
+  const container = input.closest(".credential-rewards-cell");
   container?.setAttribute("aria-busy", "true");
-  container?.querySelectorAll("input, .picker-trigger").forEach((control) => { control.disabled = true; });
-  const note = container?.querySelector(".credential-reward-note");
+  container?.querySelectorAll("input, .picker-trigger, .credential-paid-switch").forEach((control) => { control.disabled = true; });
+  const note = container?.querySelector(".credential-rewards .credential-reward-note");
   if (note) note.textContent = "正在应用更改…";
   try {
     const res = await bridge.apiPost("panel/user-settings", {
@@ -1601,6 +1630,33 @@ async function saveCredentialReward(input) {
   } finally {
     credentials.savingRewards.delete(owner);
     syncCredentialRewards(owner, input.id);
+  }
+}
+
+async function saveCredentialPaid(button) {
+  const { owner, platform } = button.dataset;
+  if (!owner || !platform || button.disabled || credentials.savingRewards.has(owner)
+    || credentials.loading || credentials.saving || credentials.deleting || credentials.relogging || !credentials.consent) return;
+  const row = (credentials.rows || []).find((item) => String(item.owner_qq) === owner);
+  if (!row) return;
+  const value = row.paid_checkin !== true;
+  credentials.savingRewards.add(owner);
+  credentials.rewardErrors.delete(owner);
+  const container = button.closest(".credential-rewards-cell");
+  container?.setAttribute("aria-busy", "true");
+  container?.querySelectorAll("input, .picker-trigger, .credential-paid-switch").forEach((control) => { control.disabled = true; });
+  try {
+    const res = await bridge.apiPost("panel/user-settings", { platform_id: platform, qq: owner, paid_checkin: value });
+    if (res?.paid_checkin !== value) throw new Error("未确认保存结果，请刷新列表核实。");
+    row.paid_checkin = value;
+    showToast(value ? "已开启小队消费签到" : "已关闭小队消费签到");
+  } catch (error) {
+    const message = error?.message || "未确认保存结果，请刷新列表核实。";
+    credentials.rewardErrors.set(owner, message);
+    showToast(message, "bad");
+  } finally {
+    credentials.savingRewards.delete(owner);
+    syncCredentialRewards(owner, button.id);
   }
 }
 
@@ -1645,7 +1701,7 @@ function renderCredentials() {
       <h3 class="section-title">${esc(team)}${id === null ? "" : ` <span class="cell-sub">小队编号 ${esc(id)}</span>`}</h3>
       <div class="credential-table-wrap" tabindex="0" role="region" aria-label="${esc(team)}凭证列表">
       <table class="bindings credential-table">
-        <thead><tr><th scope="col">扫码账号</th><th scope="col">关联群成员</th><th scope="col" title="今日每日签到积分的领取结果，不代表所有专属奖励">今日领取</th><th scope="col">核对结果</th><th scope="col">超核专属奖励</th><th scope="col">最近成功使用<span class="cell-sub">北京时间</span></th><th scope="col">凭证有效</th><th scope="col" class="credential-action-head">操作</th></tr></thead>
+        <thead><tr><th scope="col">账号信息</th><th scope="col">自动领取设置</th><th scope="col">状态</th><th scope="col" class="credential-action-head">操作</th></tr></thead>
         <tbody>${rows.map((row) => {
           const owner = String(row.owner_qq || "");
           const initiator = String(row.initiator_qq || owner);
@@ -1657,13 +1713,17 @@ function renderCredentials() {
           const initiatorAvatar = String(row.initiator_avatar || "").trim() || qqAvatar(initiator);
           const used = credentialTime(row.last_used_at).split(" ");
           return `<tr data-owner-row="${esc(owner)}" data-claim-mode="${esc(row.claim_mode || "")}" data-supercore-status="${esc(row.supercore_status || "unknown")}">
-            <th scope="row" class="credential-owner" data-label="扫码账号"><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span class="credential-identity-text"><span class="credential-name-line"><span class="cell-title">${esc(ownerName)}</span>${supercoreStatusBadge(row)}</span><span class="cell-sub credential-account-id"><span class="credential-account-type">${esc(accountLabel)}</span><span class="num">${esc(owner)}</span></span></span></span></th>
-            <td class="credential-initiator" data-label="关联群成员"><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span class="credential-identity-text"><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">QQ ${esc(initiator)}</span></span></span><div class="credential-route">${claimModeCell(row)}</div></td>
-            <td class="credential-today" data-label="今日领取">${credentialClaimStatus(row)}</td>
-            <td class="credential-verified" data-label="核对结果">${credentialStatus(row.pending_identity === true ? "warn" : row.verified === true ? "ok" : "warn", row.pending_identity === true ? "活动身份待确认" : row.verified === true ? "已核对" : "未核对", row.pending_identity === true ? "微信无小队登录，加入活动小队后自动确认活动 UID 并迁移个人设置" : row.verified === true ? "已核对" : "未核对")}</td>
-            <td class="credential-rewards-cell" data-label="超核专属奖励">${credentialRewardTimesCell(row)}</td>
-            <td class="credential-last-used" data-label="最近成功使用"><span class="num">${esc(used[0])}</span>${used[1] ? `<span class="cell-sub num">${esc(used[1])}</span>` : ""}</td>
-            <td class="credential-validity" data-label="凭证有效">${credentialStatus(row.invalid === true ? "bad" : row.verified === true ? "ok" : "muted", row.invalid === true ? "已失效" : row.verified === true ? "有效" : "待核对", row.invalid === true ? "凭证已失效，请重新登录" : row.verified === true ? "已核对且未被标记失效；实际有效性以服务端下次响应为准" : "尚未核对凭证")}</td>
+            <th scope="row" class="credential-owner" data-label="账号信息"><div class="credential-accounts">
+              <div class="credential-account-owner"><span class="credential-item-label">扫码账号</span><span class="cell-group credential-identity">${avatar(ownerAvatar, ownerName)}<span class="credential-identity-text"><span class="credential-name-line"><span class="cell-title">${esc(ownerName)}</span>${supercoreStatusBadge(row)}</span><span class="cell-sub credential-account-id"><span class="credential-account-type">${esc(accountLabel)}</span><span class="num">${esc(owner)}</span></span></span></span></div>
+              <div class="credential-initiator"><span class="credential-item-label">关联群成员</span><span class="cell-group credential-identity">${avatar(initiatorAvatar, initiatorName)}<span class="credential-identity-text"><span class="cell-title">${esc(initiatorName)}</span><span class="cell-sub num">QQ ${esc(initiator)}</span></span></span><div class="credential-route">${claimModeCell(row)}</div></div>
+            </div></th>
+            <td class="credential-rewards-cell" data-label="自动领取设置">${credentialSettingsCell(row)}</td>
+            <td class="credential-states-cell" data-label="状态"><div class="credential-states">
+              <div><span class="credential-item-label">今日签到</span>${credentialClaimStatus(row)}</div>
+              <div><span class="credential-item-label">核对结果</span>${credentialStatus(row.pending_identity === true ? "warn" : row.verified === true ? "ok" : "warn", row.pending_identity === true ? "活动身份待确认" : row.verified === true ? "已核对" : "未核对", row.pending_identity === true ? "微信无小队登录，加入活动小队后自动确认活动 UID 并迁移个人设置" : row.verified === true ? "已核对" : "未核对")}</div>
+              <div><span class="credential-item-label">凭证有效</span>${credentialStatus(row.invalid === true ? "bad" : row.verified === true ? "ok" : "muted", row.invalid === true ? "已失效" : row.verified === true ? "有效" : "待核对", row.invalid === true ? "凭证已失效，请重新登录" : row.verified === true ? "已核对且未被标记失效；实际有效性以服务端下次响应为准" : "尚未核对凭证")}</div>
+              <div class="credential-last-used"><span class="credential-item-label">最近成功使用 · 北京时间</span><span class="num">${esc(used.join(" "))}</span></div>
+            </div></td>
             <td class="cell-action credential-actions" data-label="操作"><div class="credential-action-stack">
               <button class="btn btn-quiet btn-small credential-relogin" type="button" data-credential-action="relogin" data-owner="${esc(owner)}" aria-label="重新登录 ${esc(ownerName)}" ${credentials.saving || credentials.deleting || credentials.relogging || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>重新登录</button>
               <button class="btn credential-delete btn-small" type="button" data-credential-action="delete" data-owner="${esc(owner)}" aria-label="删除 ${esc(ownerName)} 的凭证" ${credentials.saving || credentials.deleting || credentials.relogging || credentials.loading || credentials.savingRewards.size || !credentials.consent ? "disabled" : ""}>${ICONS.trash}<span>删除凭证</span></button>
@@ -1784,6 +1844,16 @@ $("credentials-list").addEventListener("change", (event) => {
   if (input) saveCredentialReward(input);
 });
 $("credentials-list").addEventListener("click", (event) => {
+  const help = event.target.closest("[data-credential-paid-help]");
+  if (help) {
+    toggleNotifyHelp(help);
+    return;
+  }
+  const paid = event.target.closest("[data-credential-paid]");
+  if (paid) {
+    saveCredentialPaid(paid);
+    return;
+  }
   const button = event.target.closest("[data-credential-action]");
   if (!button || button.disabled || credentials.loading || credentials.saving || credentials.deleting || credentials.relogging
     || credentials.savingRewards.size || !credentials.consent) return;
@@ -2133,9 +2203,6 @@ function notifySummaryChips(person) {
   chips.push(person.failure_notify !== false
     ? '<span class="notify-tag">失败提醒开</span>'
     : '<span class="notify-tag is-off">失败提醒关</span>');
-  chips.push(person.paid_checkin === true
-    ? '<span class="notify-tag">消费签到开</span>'
-    : '<span class="notify-tag is-off">消费签到关</span>');
   if (person.notify_card === true) chips.push('<span class="notify-tag">附小队卡片</span>');
   return chips.join("");
 }
@@ -2504,14 +2571,6 @@ function notifyPersonEditorHTML(person, data) {
           });
         }).join("")}</div>
       </fieldset>
-      <fieldset class="notify-fieldset">
-        <legend>消费签到</legend>
-        <div class="notify-fieldset-row">${notifyOption({
-          id: "paid_checkin", label: "自动领取消费签到",
-          help: "默认关闭。开启后，插件在兜底时刻尝试一次领取消费签到奖励；未设置兜底时在当天最后一个自动领取时刻尝试。关闭不影响手动代领。",
-          checked: editor.paidCheckin, busy: editor.saving, action: "notify-toggle-paid",
-        })}</div>
-      </fieldset>
       <div class="notify-actions">
         <button class="btn btn-primary btn-small" type="submit" ${editor.saving ? "disabled" : ""}>${editor.saving ? "正在保存…" : "保存设置"}</button>
         <button class="btn btn-quiet btn-small" type="button" data-action="notify-clear-windows" ${editor.saving ? "disabled" : ""}>恢复全天可 @</button>
@@ -2654,7 +2713,6 @@ function notifyEditingFor(button) {
     workdayDnd: person.workday_dnd === true,
     notifyKinds: {...(person.notify_kinds || {})},
     previewGroup: "",
-    paidCheckin: person.paid_checkin === true,
     saving: false,
     error: "",
   };
@@ -2675,7 +2733,6 @@ async function saveNotifyPerson(form) {
       reminder_windows: rawText,
       workday_dnd: Boolean(editor.workdayDnd),
       notify_kinds: editor.notifyKinds,
-      paid_checkin: Boolean(editor.paidCheckin),
       notify_groups: Array.isArray(editor.notifyGroups) ? editor.notifyGroups : [],
       notify_card: Boolean(editor.notifyCard),
     });
@@ -2948,13 +3005,12 @@ $("panel-notifications")?.addEventListener("click", async (event) => {
     } else apply();
     return;
   }
-  if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-paid" || action === "notify-toggle-card") {
+  if (action === "notify-toggle-dnd" || action === "notify-toggle-failure" || action === "notify-toggle-card") {
     if (!onSwitch()) return;
     const editor = notifications.editing;
     if (!editor || editor.saving) return;
     if (action === "notify-toggle-dnd") editor.workdayDnd = !editor.workdayDnd;
     else if (action === "notify-toggle-failure") editor.failureNotify = !editor.failureNotify;
-    else if (action === "notify-toggle-paid") editor.paidCheckin = !editor.paidCheckin;
     else editor.notifyCard = !editor.notifyCard;
     renderNotifications();
     return;
@@ -2986,7 +3042,7 @@ $("notify-content")?.addEventListener("change", (event) => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest?.(".notify-help")) closeNotifyHelp();
 });
-for (const id of ["panel-notifications", "panel-schedule"]) {
+for (const id of ["panel-notifications", "panel-schedule", "panel-credentials"]) {
   $(id)?.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     const button = document.querySelector('.notify-help-button[aria-expanded="true"]');

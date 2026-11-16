@@ -1082,7 +1082,9 @@ class Store:
         return bool(self.user_settings(platform_id, qq).get("failure_notify", True))
 
     def paid_checkin_enabled(self, platform_id: str, qq: str) -> bool:
-        return bool(self.user_settings(platform_id, qq).get("paid_checkin", False))
+        prefs = self.user_settings(platform_id, qq)
+        value = prefs.get("paid_checkin_account")
+        return value if type(value) is bool else bool(prefs.get("paid_checkin", False))
 
     def reminder_windows(self, platform_id: str, qq: str) -> list[str]:
         return list(self.user_settings(platform_id, qq).get("reminder_windows") or [])
@@ -1105,6 +1107,7 @@ class Store:
         failure_notify: bool | None = None,
         notify_kinds: Any = _UNSET,
         paid_checkin: bool | None = None,
+        paid_checkin_account: bool | None = None,
         reminder_windows: str | list[str] | None = None,
         workday_dnd: bool | None = None,
         notify_groups: Any = _UNSET,
@@ -1131,6 +1134,8 @@ class Store:
                 raise SettingsError("个人通知类型或开关无效")
         if paid_checkin is not None and type(paid_checkin) is not bool:
             raise SettingsError("消费签到开关必须是布尔值")
+        if paid_checkin_account is not None and type(paid_checkin_account) is not bool:
+            raise SettingsError("账号消费签到开关必须是布尔值")
         if workday_dnd is not None and type(workday_dnd) is not bool:
             raise SettingsError("工作时间免打扰开关必须是布尔值")
         if notify_card is not None and type(notify_card) is not bool:
@@ -1200,6 +1205,8 @@ class Store:
             entry.pop("failure_notify", None)
             if paid_checkin is not None:
                 entry["paid_checkin"] = paid_checkin
+            if paid_checkin_account is not None:
+                entry["paid_checkin_account"] = paid_checkin_account
             if parsed_windows is not None:
                 entry["reminder_windows"] = parsed_windows
             if workday_dnd is not None:
@@ -1249,7 +1256,7 @@ class Store:
     ) -> dict[str, Any]:
         """写入个人自动领取消费签到开关，保存在每月重置的 state 之外。"""
         return self.update_user_settings(
-            platform_id, qq, paid_checkin=enabled
+            platform_id, qq, paid_checkin_account=enabled
         )
 
     def _migrate_issue49_users(self) -> None:
@@ -2486,6 +2493,11 @@ class Store:
                 for flag in ("failure_notify", "paid_checkin", "workday_dnd", "notify_card"):
                     if old_entry.get(flag):
                         target_entry[flag] = True
+                if (
+                    type(old_entry.get("paid_checkin_account")) is bool
+                    and type(target_entry.get("paid_checkin_account")) is not bool
+                ):
+                    target_entry["paid_checkin_account"] = old_entry["paid_checkin_account"]
                 if old_entry.get("reminder_windows") and not target_entry.get("reminder_windows"):
                     target_entry["reminder_windows"] = copy.deepcopy(old_entry["reminder_windows"])
                 if old_entry.get("notify_groups") is not None and target_entry.get("notify_groups") is None:

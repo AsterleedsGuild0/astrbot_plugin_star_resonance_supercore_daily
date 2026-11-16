@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.13"
+PLUGIN_VERSION = "v0.29.14"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -3042,15 +3042,21 @@ class SupercoreCheckin(Star):
             )
             return
         if choice == "开":
-            self.store.set_paid_checkin(platform_id, sender, True)
-            if owner and owner != sender:
+            if owner:
                 self.store.set_paid_checkin(platform_id, owner, True)
+            else:
+                self.store.update_user_settings(
+                    platform_id, sender, paid_checkin=True, paid_checkin_account=True
+                )
             yield event.plain_result("已开启自动领取消费签到。" + details)
             return
         if choice == "关":
-            self.store.set_paid_checkin(platform_id, sender, False)
-            if owner and owner != sender:
+            if owner:
                 self.store.set_paid_checkin(platform_id, owner, False)
+            else:
+                self.store.update_user_settings(
+                    platform_id, sender, paid_checkin=False, paid_checkin_account=False
+                )
             yield event.plain_result(
                 "已关闭自动领取消费签到：自动领取与兜底不再请求消费签到。"
             )
@@ -4164,16 +4170,14 @@ class SupercoreCheckin(Star):
                 )
                 team_notify_qq = str((team_mate or {}).get("reminder_qq") or initiator_qq)
                 t_notify_prefs = self.store.user_settings(team_plat, team_notify_qq)
-                t_owner_prefs = self.store.user_settings(team_plat, owner_qq)
                 routing[owner_qq] = {
                     "claim_mode": "team",
                     "platform_id": None,
                     "group_id": None,
                     "notify_qq": team_notify_qq,
                     "failure_notify": bool(t_notify_prefs.get("failure_notify", True)),
-                    "paid_checkin": bool(
-                        t_notify_prefs.get("paid_checkin")
-                        or t_owner_prefs.get("paid_checkin")
+                    "paid_checkin": self._member_paid_checkin_enabled(
+                        team_plat, owner_qq, team_notify_qq
                     ),
                 }
                 continue
@@ -4204,9 +4208,8 @@ class SupercoreCheckin(Star):
                 notify_prefs = self.store.user_settings(check_platform, notify_qq)
                 owner_prefs = self.store.user_settings(check_platform, owner_qq)
                 failure_notify = bool(notify_prefs.get("failure_notify", True))
-                paid_checkin = bool(
-                    notify_prefs.get("paid_checkin")
-                    or owner_prefs.get("paid_checkin")
+                paid_checkin = self._member_paid_checkin_enabled(
+                    check_platform, owner_qq, notify_qq
                 )
                 reminder_windows = list(
                     notify_prefs.get("reminder_windows")
@@ -4223,8 +4226,7 @@ class SupercoreCheckin(Star):
                     for plat, _ in bound_pairs
                 ) if bound_pairs else True
                 paid_checkin = any(
-                    self.store.paid_checkin_enabled(plat, notify_qq)
-                    or self.store.paid_checkin_enabled(plat, owner_qq)
+                    self._member_paid_checkin_enabled(plat, owner_qq, notify_qq)
                     for plat, _ in bound_pairs
                 )
                 reminder_windows = []
@@ -4825,10 +4827,15 @@ class SupercoreCheckin(Star):
     def _member_paid_checkin_enabled(
         self, platform_id: str, owner: str, notify_qq: str | None = None
     ) -> bool:
-        if self.store.paid_checkin_enabled(platform_id, owner):
+        prefs = self.store.user_settings(platform_id, owner)
+        # 旧版按通知 QQ 或账号任一开启；账号显式设置后不再受关联 QQ 覆盖。
+        account_setting = prefs.get("paid_checkin_account")
+        if type(account_setting) is bool:
+            return account_setting
+        if prefs.get("paid_checkin"):
             return True
         if notify_qq and notify_qq != owner:
-            return self.store.paid_checkin_enabled(platform_id, notify_qq)
+            return bool(self.store.user_settings(platform_id, notify_qq).get("paid_checkin", False))
         return False
 
     def _is_last_claim_slot(self, slot: str) -> bool:
@@ -6237,8 +6244,8 @@ class SupercoreCheckin(Star):
                 member["failure_notify"] = bool(
                     user_prefs.get("failure_notify", True)
                 )
-                member["paid_checkin"] = bool(
-                    user_prefs.get("paid_checkin", False)
+                member["paid_checkin"] = self._member_paid_checkin_enabled(
+                    team["platform_id"], str(member.get("uid") or qq or ""), qq
                 )
                 member["notify_groups"] = notify.subscribed_groups(
                     team, qq, user_prefs.get("notify_groups")
@@ -6805,7 +6812,7 @@ class SupercoreCheckin(Star):
         if "paid_checkin" in payload:
             if type(payload["paid_checkin"]) is not bool:
                 return error_response("消费签到开关必须是布尔值", status_code=400)
-            kwargs["paid_checkin"] = payload["paid_checkin"]
+            kwargs["paid_checkin_account"] = payload["paid_checkin"]
         if "notify_groups" in payload:
             raw_groups = payload["notify_groups"]
             if raw_groups is not None and not isinstance(raw_groups, list):
@@ -6901,7 +6908,7 @@ class SupercoreCheckin(Star):
             "workday_dnd": bool(updated.get("workday_dnd", False)),
             "failure_notify": bool(updated.get("failure_notify", True)),
             "notify_kinds": updated["notify_kinds"],
-            "paid_checkin": bool(updated.get("paid_checkin", False)),
+            "paid_checkin": self.store.paid_checkin_enabled(platform_id, qq),
             "notify_groups": updated.get("notify_groups"),
             "notify_card": bool(updated.get("notify_card", False)),
         }
@@ -7055,7 +7062,6 @@ class SupercoreCheckin(Star):
                     "workday_dnd": bool(entry.get("workday_dnd", False)),
                     "failure_notify": bool(entry.get("failure_notify", True)),
                     "notify_kinds": entry["notify_kinds"],
-                    "paid_checkin": bool(entry.get("paid_checkin", False)),
                 }
             )
 
@@ -7124,7 +7130,6 @@ class SupercoreCheckin(Star):
                         "workday_dnd": person["workday_dnd"],
                         "failure_notify": person["failure_notify"],
                         "notify_kinds": person["notify_kinds"],
-                        "paid_checkin": person["paid_checkin"],
                     }
                 )
             groups.append(
@@ -7744,7 +7749,11 @@ class SupercoreCheckin(Star):
                 else None
             )
             cred_platform = self._owner_platform(
-                owner_qq, preferred_platform=route_info.get("platform_id")
+                owner_qq,
+                preferred_platform=route_info.get("platform_id") or (
+                    str(matched_team["platform_id"])
+                    if matched_team and route_info.get("claim_mode") == "team" else None
+                ),
             )
             sc_meta = self._supercore_identity_meta(cred_platform, owner_qq)
             rows.append(
@@ -7767,7 +7776,9 @@ class SupercoreCheckin(Star):
                         group_names.get(delivery_pair) if delivery_pair else None
                     ),
                     "failure_notify": bool(route_info.get("failure_notify", True)),
-                    "paid_checkin": bool(route_info.get("paid_checkin", False)),
+                    "paid_checkin": self._member_paid_checkin_enabled(
+                        cred_platform, owner_qq, str(route_info.get("notify_qq") or initiator_qq)
+                    ),
                     "reminder_windows": list(
                         route_info.get("reminder_windows") or []
                     ),
