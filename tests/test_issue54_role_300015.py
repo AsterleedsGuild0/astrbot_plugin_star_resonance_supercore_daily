@@ -882,6 +882,7 @@ def test_infer_game_channel_prefers_role_openid_then_falls_back_to_account_type_
         "wx": "wx5f5e2ad064dcdefc",
     }
 
+    # 本文件的渠道 OpenID、长数字 gameGopenid 及编码角色资料均为保留格式的虚构样本。
     qq_openid_role = {**RAW_ROLE, "game_open_id": "ABCDEF00000000000000000000000001"}
     wx_openid_role = {**RAW_ROLE, "game_open_id": "oFICTITIOUS00000000000000001"}
     synthetic_role = {**RAW_ROLE, "game_open_id": "SYNTHETIC_ROLE_OPENID"}
