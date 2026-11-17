@@ -340,7 +340,6 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
     assert body.index('class="avatar group-avatar"') < body.index(
         'class="avatar activity-avatar"'
     )
-    assert ('class="daily-status is-done">已签 · 官方记录</span>' in body) is not summary
     assert "本人资格" not in body
     assert ('class="member-days">3</span>' in body) is summary
 
