@@ -179,4 +179,4 @@ AstrBot 的普通插件配置页仅显示 `panel_hint` 入口提示；实际设�
 
 缺陷、使用问题与贡献建议请提交 [GitHub Issue](https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_checkin/issues)，附插件版本、脱敏后的复现步骤和错误摘要，不提交原始凭证或抓包。
 
-Copyright (C) 2026 AsterleedsGuild0。本项目采用 [GNU AGPL v3 或更新版本](LICENSE)（`AGPL-3.0-or-later`），不提供任何担保。修改后通过网络提供服务时，须按许可证向交互用户提供对应源码。第三方资源保留各自权利与许可，本许可证不代替其授权。
+Copyright (C) 2026 AsterleedsGuild0。本项目采用 [GNU AGPL v3 或更新版本](LICENSE)（`AGPL-3.0-or-later`），不提供任何担保。修改后通过网络提供服务时，须按许可证向交互用户提供对应源码。logo 由项目维护者原创，随项目以 `AGPL-3.0-or-later` 授权；字体、节假日数据等第三方资源仍保留各自许可，本许可证不代替其授权。

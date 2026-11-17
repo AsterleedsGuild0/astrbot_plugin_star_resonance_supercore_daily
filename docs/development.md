@@ -38,6 +38,28 @@ uv run --extra dev pytest -q
 
 测试不依赖运行中的 AstrBot：通过 `tests/stubs/` 最小桩模拟 OneBot、事件和 Dashboard，使用虚构身份与 HTTP fixture 覆盖扫码登录、三方身份核对、活动页解析、自动领取、提醒调度、管理页面渲染及凭证加密脱敏。
 
+#### 测试身份与夹具约定
+
+用线上故障数据写回归测试时，先替换为约定虚构值。以下是**本仓库测试专用约定**，不表示这些号码在外部服务中未被分配；不得携带真实凭证请求线上接口。
+
+| 字段 | 保留范围或固定样本 |
+| --- | --- |
+| QQ 号、活动成员 UID | 首选 `990` 开头的 9～10 位数字；兼容 1～6 位短数字，以及历史固定样本 `10000000001`、`10000000002`、`1112123139`。微信 UID 使用下列显式 openid 样本格式 |
+| 群号 | 首选 `990` 开头的 9～10 位数字；兼容 1～6 位短数字和固定符号 `g1`、`g2`、`g3` |
+| 小队／成员 ID | 1～4 位短数字、71000～93999、990000～990999；历史固定数字 `88888`、`888888`、`888001`、`880055`、`99100`、`99200`、`990000001`。符号样本：`m1`～`m6`、`m-1`～`m-6`、`t1`～`t6`、`t-1`～`t-6`、`s1`～`s6`、`s-1`～`s-6`、`srv-48`、`sample-server-team`、`fictional-team`、`fictional-captain`、`fictional-other`、`fictional-pending`、`local-sample`、`official`、`server-sample`、`server-team` |
+| QQ 渠道 openid | 32 位大写十六进制样本：`ABCDEF` + 24 个 `0` + 两位数字，例如 `ABCDEF00000000000000000000000001` |
+| 微信 openid | 28 位样本 `oFICTITIOUS00000000000000001`；兼容 `oActH5Uid`、`oActH5UidConfirmed`、`oWebAuthOpenid`、`oWebAuthOpenidNoTeam`、`oLoginOpenid`、`wxSyntheticMember`、`wxSyntheticOpenid`、`wxPersonalPathMember`、`wxRegisteredTeamMember` 加数字后缀的历史样本 |
+| 其他 openid 测试占位符 | `FAKE_`、`SYNTHETIC_`、`SYNTH_`、`fictional-openid-` 前缀；其余固定占位符见检查文件 `OPENID_SAMPLES`。数字型 gameGopenid 使用 `99` + 15～16 个 `0` + 两位数字，兼容固定样本 `1488`、`1112123139` |
+| 角色 UID | 317801～317899、8800201～8800299、9900001～9900099；兼容 `999999` 及检查文件 `ROLE_SAMPLES` 中的符号占位符 |
+| 角色名 | `虚构`、`SYNTH`、`FAKE` 前缀，或 `ROLE_SAMPLES` 固定表中的样本；可以原文或 Base64 编码，`名字#UID` 格式同时检查名字和 UID |
+| 成员昵称、群名片 | `虚构`、`示例`、`测试` 前缀；兼容检查文件 `NAME_SAMPLES` 中的固定样本（如浮光、青岚、晚星） |
+
+无效输入及符号边界用例只能使用 `tests/test_fixture_identifiers.py` 的 `INVALID_IDS` 固定表；不要为了让真实资料通过而扩大范围。新增身份字段、构造函数或夹具格式时，须同时扩展检查及其负向用例。
+
+`tests/test_fixture_identifiers.py` 随全量 pytest 在本地与 CI 运行，不依赖私人黑名单。它按 Python 字典键、关键字参数、赋值目标、函数默认参数、`pytest.mark.parametrize` 参数名，以及 `POSITIONAL_FIELDS` 中常见调用的位置识别身份字段；解析同文件模块常量和简单 `str`／`int`／加法表达式。嵌入源码字符串的 JSON／JavaScript 字段和独立 JSON 夹具也检查；角色名 Base64 会解码，连带检查 `#UID`。不对全文数字扫描，因此时间戳、流程编号、APPID 不会仅因位数而误报。失败只显示文件、行号和字段名，不显示值；嵌入多行字符串以字符串起始行加换行数定位。
+
+覆盖保证限于上述可静态识别的字段及值，不是通用隐私检测器。未知字段别名、未登记的位置参数、自定义编码、运行时拼装、跨模块传参及任意自由文本中的身份可能漏检；代码审查仍须核对。测试文件自身包含故意违规的负向样本，整文件不参与仓库夹具扫描，由该文件的断言验证检查器；其他未知夹具格式一律失败，必须先补充解析支持。固定样本表也是公开代码，双方提交都会受同一检查约束。
+
 ---
 
 ## 活动页地址与流程编号解析
