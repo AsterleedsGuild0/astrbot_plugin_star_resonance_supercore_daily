@@ -210,7 +210,7 @@ wheels = [
 
 [[package]]
 name = "astrbot-plugin-star-resonance-supercore-checkin"
-version = "0.29.14"
+version = "0.29.15"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
