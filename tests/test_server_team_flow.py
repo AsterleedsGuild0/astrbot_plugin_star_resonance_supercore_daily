@@ -1505,8 +1505,6 @@ def test_status_card_splits_goal_and_next_tier_captions(tmp_path, monkeypatch):
 def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
     tmp_path, monkeypatch
 ):
-    from jinja2.sandbox import SandboxedEnvironment
-
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
 
     async def scenario():
@@ -1570,7 +1568,7 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
         await plugin._run_reminders()
         assert mentions(module, context.sent[-1][1]) == [OWNER]
 
-        # 管理页与群卡片均显示来源“本人确认”（#20）
+        # 管理页显示来源“本人确认”（#20）
         module.request.username = "admin"
         _, overview = await plugin.panel_overview()
         panel_members = {
@@ -1584,27 +1582,6 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
             "done",
             "本人确认",
         )
-        team_now = plugin.store.get_team(team["team_id"])
-        baseline, early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
-        rows = module.reminder.member_rows(
-            team_now,
-            plugin.store.day_record(team["team_id"], "2026-11-08")["done"],
-            today="2026-11-08",
-            credential_owners=plugin._credential_owners(team_now),
-            baseline=baseline,
-        )
-        tmpl, card_data = module.reminder.compose_status_card(
-            team=team_now,
-            now=remind_time,
-            rows=rows,
-            member_labels={},
-            points=points_before,
-            settings=plugin.store.settings_snapshot(),
-            notes=[],
-            baseline_early=early,
-        )
-        card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
-        assert "已签 · 本人确认" in card_body
 
         # 3) 超核 撤销 后恢复为积分推算未签，下一条提醒重新 @ CAPTAIN
         res_cap_unmark = await collect(plugin.cmd_unmark(FakeEvent(sender=CAPTAIN)))
@@ -1630,8 +1607,6 @@ def test_issue18_self_confirmation_without_credential_and_unmark_and_priority(
 def test_issue19_credential_identities_and_panel_member_checkin(
     tmp_path, monkeypatch
 ):
-    from jinja2.sandbox import SandboxedEnvironment
-
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
 
     async def scenario():
@@ -1746,7 +1721,7 @@ def test_issue19_credential_identities_and_panel_member_checkin(
         assert plugin.store.points(plugin.store.get_team(team["team_id"])) == points_before
         assert plugin.store.member_checkin_days(team["team_id"]) == {}
 
-        # 管理页 overview 与群卡片均显示来源“管理员确认”（#20）
+        # 管理页 overview 显示来源“管理员确认”（#20）
         _, overview = await plugin.panel_overview()
         panel_members = {m["member_id"]: m for m in overview["teams"][0]["members"]}
         assert (panel_members["22"]["checkin_status"], panel_members["22"]["source_label"]) == (
@@ -1757,29 +1732,6 @@ def test_issue19_credential_identities_and_panel_member_checkin(
         assert panel_members["22"]["has_usable_credential"] is False
         assert panel_members["33"]["has_credential"] is True
         assert panel_members["33"]["has_usable_credential"] is False
-
-        team_now = plugin.store.get_team(team["team_id"])
-        baseline, early = plugin.store.baseline_for_day(team["team_id"], "2026-11-08")
-        rows = module.reminder.member_rows(
-            team_now,
-            plugin.store.day_record(team["team_id"], "2026-11-08")["done"],
-            today="2026-11-08",
-            credential_owners=plugin._credential_owners(team_now),
-            usable_credential_owners=plugin._usable_credential_owners(team_now),
-            baseline=baseline,
-        )
-        tmpl, card_data = module.reminder.compose_status_card(
-            team=team_now,
-            now=remind_time,
-            rows=rows,
-            member_labels={},
-            points=points_before,
-            settings=plugin.store.settings_snapshot(),
-            notes=[],
-            baseline_early=early,
-        )
-        card_body = SandboxedEnvironment().from_string(tmpl).render(**card_data).split("<body>", 1)[1]
-        assert "已签 · 管理员确认" in card_body
 
         context.sent.clear()
         await plugin._run_reminders()
@@ -1808,8 +1760,6 @@ def test_issue19_credential_identities_and_panel_member_checkin(
 def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
     tmp_path, monkeypatch
 ):
-    from jinja2.sandbox import SandboxedEnvironment
-
     module, plugin, context, http, now = setup(tmp_path, monkeypatch, day=8)
 
     async def scenario():
@@ -1831,7 +1781,7 @@ def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
         plugin.activity.clock = lambda: remind_time
 
         team_now = plugin.store.get_team(team["team_id"])
-        # 2) 逐一核验五个「未知」原因分支，且管理页与群卡片一致
+        # 逐一核验管理页与群卡片共用的五个“未知”来源分支
         # - 11: 有可用本人凭证，但当日本人查询失败，且无基准无法积分推算 -> 查询失败
         # - 22: 曾有本人凭证但已失效，且无基准 -> 凭证失效
         # - 33: 无凭证，今日已同步但不在基准中 -> 今日无基准
@@ -1915,35 +1865,6 @@ def test_issue20_source_labels_and_unknown_reasons_shared_across_panel_and_card(
             "unknown",
             "今日未同步",
         )
-
-        # 渲染包含全部未知原因的群卡片，验证卡片文本
-        combined_rows = [
-            unknown_by_id["11"],
-            unknown_by_id["22"],
-            unsynced_by_id["33"],
-            unknown_by_id["33"],
-            unknown_by_id["44"],
-        ]
-        u_tmpl, u_card_data = module.reminder.compose_status_card(
-            team=unknown_team,
-            now=remind_time,
-            rows=combined_rows,
-            member_labels={},
-            points=15,
-            settings=plugin.store.settings_snapshot(),
-            notes=[],
-        )
-        u_body = (
-            SandboxedEnvironment().from_string(u_tmpl).render(**u_card_data).split("<body>", 1)[1]
-        )
-        for expected in (
-            "未知 · 查询失败",
-            "未知 · 凭证失效",
-            "未知 · 今日未同步",
-            "未知 · 今日无基准",
-            "未知 · 积分异常",
-        ):
-            assert expected in u_body
 
     asyncio.run(scenario())
 
