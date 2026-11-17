@@ -10,7 +10,7 @@
 
 ## 效果图
 
-<p><img src="docs/images/status-light.png" width="380" alt="晴空主题：今日签到状态、小队积分与奖品进度"> <img src="docs/images/status-dark.png" width="380" alt="黑曜主题：今日签到状态、小队积分与奖品进度"></p>
+<p><img src="docs/images/status-light.png" width="380" alt="晴空主题：分层签到状态、超核领奖记录、小队积分与奖品进度"> <img src="docs/images/status-dark.png" width="380" alt="黑曜主题：分层签到状态、超核领奖记录、小队积分与奖品进度"></p>
 
 <details>
 <summary>展开查看帮助卡片与管理页面</summary>
