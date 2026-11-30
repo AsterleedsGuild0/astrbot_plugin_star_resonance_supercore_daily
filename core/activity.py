@@ -1583,7 +1583,7 @@ class ActivityService:
                     and str(prev.get("claim_at") or "")[:10] == today
                     and str(prev.get("checked_at") or "")[:10] == today
                     and prev.get("credential_revision") == revision
-                    and prev.get("checkin") in {"done", "pending"}
+                    and prev.get("checkin") == "done"
                 ):
                     state = dict(prev)
                 elif record:
@@ -1599,6 +1599,17 @@ class ActivityService:
                             gift_flow=self.optional_flow("team_gift"),
                             reward_flows=self.reward_flows(),
                         )
+                        if (
+                            reuse_today_claim
+                            and prev_same_month
+                            and str(prev.get("claim_at") or "")[:10] == today
+                            and prev.get("credential_revision") == revision
+                        ):
+                            state.update({
+                                key: prev[key]
+                                for key in ("claim_status", "claim_at")
+                                if key in prev
+                            })
                         self._used(record)
                     except ActivityError as error:
                         logger.warning(f"[超核签到] 成行礼读取失败 code={error.code}")

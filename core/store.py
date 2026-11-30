@@ -789,6 +789,7 @@ class Store:
                     if leader_name and team.get("name") != leader_name:
                         team["name"] = leader_name
                         changed = True
+            changed = self._recover_verified_history() or changed
             if changed:
                 self._save_state()
 
@@ -848,6 +849,61 @@ class Store:
             finally:
                 self._state_write_active = False
                 self._state_write_dirty = False
+
+    def _recover_verified_history(self) -> bool:
+        """Recover missed sign-ins only from later, same-day points snapshots."""
+        changed = False
+        month = self.state["month"]
+        for day, teams in self.state["days"].items():
+            if not day.startswith(f"{month}-"):
+                continue
+            for team_id, bucket in teams.items():
+                team = self.state["teams"].get(team_id) or {}
+                baseline = bucket.get("baseline")
+                points = bucket.get("last_points")
+                baseline_at = str(bucket.get("baseline_at") or "")
+                last_at = str(bucket.get("last_points_at") or "")
+                if (
+                    team.get("server_team_id") is None
+                    or not isinstance(baseline, dict)
+                    or not isinstance(points, dict)
+                    or baseline_at[:10] != day
+                    or last_at[:10] != day
+                    or baseline_at >= last_at
+                ):
+                    continue
+                verified = bucket.get("verified")
+                if verified is None:
+                    verified = {}
+                if not isinstance(verified, dict):
+                    continue
+                dropped = set(bucket.get("points_dropped") or [])
+                members = team.get("activity_members") or {}
+                for member_id, value in points.items():
+                    start = baseline.get(member_id)
+                    if (
+                        member_id not in members
+                        or member_id in dropped
+                        or type(start) is not int
+                        or type(value) is not int
+                        or value - start not in (1, 3)
+                    ):
+                        continue
+                    previous = verified.get(member_id)
+                    if previous is not None:
+                        if not isinstance(previous, dict) or previous.get("status") != "pending":
+                            continue
+                        observed_at = str(previous.get("at") or "")
+                        if observed_at[:10] != day or observed_at >= last_at:
+                            continue
+                    verified[member_id] = {
+                        "status": "done",
+                        "at": last_at,
+                        "source": "delta",
+                    }
+                    bucket["verified"] = verified
+                    changed = True
+        return changed
 
     def snapshot(self) -> dict[str, Any]:
         with self._locked():
@@ -2083,26 +2139,39 @@ class Store:
             team = self.state["teams"].get(team_id)
             if team is None or team.get("server_team_id") is None:
                 raise TeamError("服务器小队不存在")
-            stamp = (at or self._clock()).astimezone(timeutil.TZ).isoformat(
-                timespec="seconds"
-            )
-            day = timeutil.today(at or self._clock())
+            observed_at = (at or self._clock()).astimezone(timeutil.TZ)
+            stamp = observed_at.isoformat(timespec="seconds")
+            day = timeutil.today(observed_at)
             verified = self._day_bucket(team_id, day).setdefault("verified", {})
+            observed_members = set()
             for member_id, state in states.items():
                 if (
                     member_id in team.get("activity_members", {})
                     and str(state.get("checked_at", ""))[:10] == day
                     and state.get("checkin") in ("done", "pending")
                 ):
+                    previous = verified.get(member_id)
+                    if previous and str(previous.get("at") or "") > str(state["checked_at"]):
+                        continue
                     verified[member_id] = {
                         "status": state["checkin"],
                         "at": state["checked_at"],
                     }
+                    observed_members.add(member_id)
             for member_id, status in (inferred_checkins or {}).items():
+                previous = verified.get(member_id)
                 if (
                     member_id in team.get("activity_members", {})
-                    and member_id not in verified
+                    and member_id not in observed_members
                     and status in ("done", "pending")
+                    and (
+                        previous is None
+                        or (
+                            status == "done"
+                            and previous.get("status") == "pending"
+                            and stamp >= str(previous.get("at") or "")
+                        )
+                    )
                 ):
                     verified[member_id] = {
                         "status": status,
