@@ -925,6 +925,40 @@ def test_panel_mapping_validates_current_group_and_authentication(
     asyncio.run(scenario())
 
 
+def test_panel_shows_verified_days_for_each_server_member(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch, day=9)
+
+    async def scenario():
+        team = await create(plugin)
+        team_id = team["team_id"]
+        plugin.store.record_activity_observations(
+            team_id,
+            {"11": {"checkin": "done", "checked_at": "2026-10-31T10:00:00+08:00"}},
+            at=datetime(2026, 10, 31, 10, tzinfo=TZ),
+        )
+        plugin.store.record_activity_observations(
+            team_id,
+            {
+                "11": {"checkin": "done", "checked_at": "2026-11-08T10:00:00+08:00"},
+                "22": {"checkin": "done", "checked_at": "2026-11-08T10:00:00+08:00"},
+            },
+            at=datetime(2026, 11, 8, 10, tzinfo=TZ),
+            inferred_checkins={"33": "pending", "44": "done"},
+        )
+        plugin.store.mark_done(team_id, CAPTAIN, "self")
+        http.daily_done.add(OWNER)
+        module.request.username = "admin"
+        _, overview = await plugin.panel_overview()
+        members = {member["member_id"]: member for member in overview["teams"][0]["members"]}
+        assert {key: row["verified_checkin_days"] for key, row in members.items()} == {
+            "11": 2, "22": 1, "33": 0, "44": 1,
+        }
+        assert members["22"]["source"] == "self"
+        assert members["44"]["mapped"] is False
+
+    asyncio.run(scenario())
+
+
 def test_team_link_removed_and_reminder_uses_clean_activity_url(
     tmp_path, monkeypatch
 ):
@@ -1275,6 +1309,9 @@ def test_issue7_delta_checkin_inference_priority_fallback_and_reuse(
         # 提醒时刻刷 522109 + 522121，但 11 的 521971 复用自动领取结果，不再发 521971
         assert [f for f, _ in http.calls[calls_before_remind:]] == [522109, 522121]
         assert "今日全员已签" in texts(module, context.sent[-1][1])
+        assert plugin.store.member_checkin_days(team["team_id"]) == {
+            "11": 1, "22": 1, "33": 1, "44": 1,
+        }
         sent_count = len(context.sent)
         await plugin._run_reminders()
         assert len(context.sent) == sent_count
@@ -1451,6 +1488,36 @@ def test_issue12_reward_goal_controls_reminders_and_unclaimed_notices(
         await plugin._run_claims()
         assert context.sent == []
         assert plugin.store.day_record(team["team_id"])["claims"]["11"]["status"] == "claimed"
+
+    asyncio.run(scenario())
+
+
+def test_monthly_summary_refreshes_pending_personal_checkin(tmp_path, monkeypatch):
+    module, plugin, _, http, _ = setup(tmp_path, monkeypatch, day=30)
+
+    async def scenario():
+        team = await create(plugin)
+        http.daily_qualified = False
+        await plugin.activity.claim_daily(team["team_id"], slot="09:50", day="2026-11-30")
+        assert plugin.store.member_checkin_days(team["team_id"]) == {}
+
+        http.daily_qualified = True
+        http.daily_done.add(OWNER)
+        noon = datetime(2026, 11, 30, 12, 0, tzinfo=TZ)
+        monkeypatch.setattr(module.timeutil, "now", lambda: noon)
+        plugin.store._clock = lambda: noon
+        plugin.activity.clock = lambda: noon
+        rendered = []
+
+        async def capture(card):
+            rendered.append(card[1])
+            return None
+
+        monkeypatch.setattr(plugin, "_render_card", capture)
+        await plugin._run_monthly_summary()
+        owner = next(row for row in rendered[0]["members"] if row["member_id"] == "11")
+        assert owner["days"] == 1
+        assert rendered[0]["monthly_checkins"] == 1
 
     asyncio.run(scenario())
 

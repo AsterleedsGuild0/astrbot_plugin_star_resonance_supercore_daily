@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -1294,6 +1294,86 @@ def test_daily_status_transitions_ignore_manual_history_and_stale_days(harness):
         assert harness.store.member_checkin_days(team_id) == {"403": 1}
 
     asyncio.run(run())
+
+
+def test_activity_observations_keep_newer_signin_and_use_beijing_day(harness):
+    async def run():
+        harness.clock.value = datetime(2026, 11, 30, 0, 0, tzinfo=TZ)
+        team = await harness.create()
+        team_id = team["team_id"]
+        pending = {
+            "401": {"checkin": "pending", "checked_at": "2026-11-30T00:05:00+08:00"}
+        }
+        harness.store.record_activity_observations(
+            team_id, pending, at=datetime(2026, 11, 29, 16, 5, tzinfo=timezone.utc)
+        )
+        assert harness.store.day_record(team_id, "2026-11-30")["verified"]["401"]["status"] == "pending"
+
+        harness.store.record_activity_observations(
+            team_id,
+            {},
+            at=datetime(2026, 11, 30, 0, 30, tzinfo=TZ),
+            inferred_checkins={"401": "done"},
+        )
+        assert harness.store.member_checkin_days(team_id) == {"401": 1}
+
+        # Replaying an older personal observation must not erase a later sign-in.
+        harness.store.record_activity_observations(
+            team_id, pending, at=datetime(2026, 11, 30, 1, 0, tzinfo=TZ)
+        )
+        assert harness.store.member_checkin_days(team_id) == {"401": 1}
+
+        # A newer personal observation still takes priority over inference.
+        pending["401"]["checked_at"] = "2026-11-30T02:00:00+08:00"
+        harness.store.record_activity_observations(
+            team_id,
+            pending,
+            at=datetime(2026, 11, 30, 2, 0, tzinfo=TZ),
+            inferred_checkins={"401": "done"},
+        )
+        assert harness.store.member_checkin_days(team_id) == {}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("points_for_402", "expected"),
+    [(12, {"401": 1}), (13, {"401": 1, "402": 1})],
+)
+def test_recover_missed_signins_from_later_daily_snapshots(
+    harness, tmp_path, points_for_402, expected
+):
+    team = asyncio.run(harness.create())
+    team_id = team["team_id"]
+    harness.store.record_daily_baseline(
+        team_id,
+        {"401": 10, "402": 10, "403": 10, "404": 10},
+        at=datetime(2026, 11, 3, 0, 0, tzinfo=TZ),
+    )
+    harness.store.record_activity_observations(
+        team_id,
+        {},
+        at=datetime(2026, 11, 3, 10, 0, tzinfo=TZ),
+        inferred_checkins={"401": "pending", "404": "pending"},
+    )
+    harness.store.record_points_only(
+        team_id, {"404": 14}, at=datetime(2026, 11, 3, 15, 0, tzinfo=TZ)
+    )
+    harness.store.record_points_only(
+        team_id,
+        {"401": 11, "402": points_for_402, "403": 11, "404": 13},
+        at=datetime(2026, 11, 3, 20, 0, tzinfo=TZ),
+    )
+    harness.store.record_activity_observations(
+        team_id,
+        {"403": {"checkin": "pending", "checked_at": "2026-11-03T21:00:00+08:00"}},
+        at=datetime(2026, 11, 3, 21, 0, tzinfo=TZ),
+    )
+    harness.clock.value = datetime(2026, 11, 3, 22, 0, tzinfo=TZ)
+
+    restored = Store(tmp_path, clock=harness.clock)
+    assert restored.member_checkin_days(team_id) == expected
+    assert Store(tmp_path, clock=harness.clock).member_checkin_days(team_id) == expected
 
 
 @pytest.mark.parametrize("remain", [None, -1, True, "invalid"])

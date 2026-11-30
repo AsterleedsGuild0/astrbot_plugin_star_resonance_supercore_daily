@@ -290,7 +290,7 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 vm.runInContext(`
 state.overview = {activity: {active: true, days_left: 22}, schedule: {}};
-const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "官方记录", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
+const member = {member_id: "fictional-captain", number: 1, qq: "1002", label: "青岚", group_label: "群中小岚", group_avatar: "https://example.invalid/group.jpg", activity_avatar: "https://example.invalid/activity.jpg", leader: true, points: 31, verified_checkin_days: 27, mapped: true, reminder_enabled: true, checkin_status: "done", source: "server", source_label: "官方记录", mapping_source: "auto", gift_status: "claimed", reward_claims: {"10": "claimed"}};
 const team = {team_id: "local-sample", server_team_id: "server-sample", members: [member], points: 51, next_tier: 100, bound: true, enabled: true, done_today: 1, member_count: 1};
 this.memberHTML = memberRow(member, team);
 this.deltaHTML = memberRow({...member, source: "delta", source_label: "积分推算", checkin_status: "pending", has_credential: false, has_usable_credential: false}, team);
@@ -298,7 +298,7 @@ this.selfHTML = memberRow({...member, source: "self", source_label: "", has_cred
 this.adminHTML = memberRow({...member, source: "admin", source_label: "", has_credential: false, has_usable_credential: false}, team);
 this.caption = progressCaption(team);
 const pendingMember = {...member, member_id: "fictional-pending", number: 2, qq: "1003", label: "晚星", group_label: "群中晚星", leader: false, points: 20, gift_status: "pending", reward_claims: {"10": "unclaimed", "50": "unclaimed", "100": "unclaimed"}};
-const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, mapped: false, reminder_enabled: false, has_credential: false, has_usable_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
+const unmapped = {...member, member_id: "fictional-other", number: 3, label: "浮光", qq: null, leader: false, points: 0, verified_checkin_days: 0, mapped: false, reminder_enabled: false, has_credential: false, has_usable_credential: false, checkin_status: "unknown", mapping_source: null, gift_status: "unknown", reward_claims: {}};
 this.unmappedHTML = memberRow(unmapped, team);
 this.giftHTML = renderGifts({...team, members: [member, pendingMember, unmapped], gifts: [
   {name: "超元气甜品", quantity: 2, image: "data:image/jpeg;base64,YQ=="},
@@ -307,6 +307,7 @@ this.giftHTML = renderGifts({...team, members: [member, pendingMember, unmapped]
 ]});
 this.fallbackHTML = memberRow({...member, group_label: ""}, team);
 this.manualHTML = memberRow({...member, done: true}, {...team, server_team_id: null});
+this.missingDaysHTML = memberRow({...member, verified_checkin_days: undefined}, team);
 this.optedOutHTML = memberRow({...member, reminder_enabled: false}, team);
 this.pendingHTML = memberRow({...member, checkin_status: "pending"}, team);
 this.unknownHTML = memberRow({...member, done: false, checkin_status: "unknown", source: "", source_label: "查询失败"}, team);
@@ -333,6 +334,10 @@ const visible = (html) => html.replace(/<[^>]*>/g, "");
 for (const value of ["captain-crown", "群中小岚", "31"]) assert(context.memberHTML.includes(value), value);
 assert(visible(context.memberHTML).includes("1. 群中小岚"));
 assert(visible(context.memberHTML).includes("青岚"));
+assert(visible(context.memberHTML).includes("本月已核实 27 天"));
+assert(visible(context.unmappedHTML).includes("本月已核实 0 天"));
+assert(visible(context.missingDaysHTML).includes("本月已核实 — 天"));
+assert(!visible(context.manualHTML).includes("本月已核实"));
 assert(context.memberHTML.includes('class="member-daily is-done"') && visible(context.memberHTML).includes("已签 · 官方记录"));
 assert(!visible(context.memberHTML).includes("本人资格"));
 assert(visible(context.deltaHTML).includes("未签 · 积分推算"));

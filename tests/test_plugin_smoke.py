@@ -654,6 +654,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     assert row["bound"] is True and "enabled" not in row
     assert row["members"][0]["qq"] == "1001"
     assert row["members"][0]["done"] is True
+    assert "verified_checkin_days" not in row["members"][0]
     assert row["points"] == 21
     assert row["done_today"] == row["member_count"] == 1
     assert all(isinstance(tier, int) for tier in row["tiers_reached"])
