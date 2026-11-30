@@ -240,8 +240,9 @@ def run_claims(plugin, *, day: int = 2, hhmm: str = "09:50"):
 # ---------------- 验收 1：同群小队成员照常提醒，未登记小队所有者静默领取 ----------------
 
 
+@pytest.mark.parametrize("signed_before_reminder", [False, True])
 def test_same_group_team_members_get_reminders_while_unregistered_owner_is_claimed_silently(
-    tmp_path,
+    tmp_path, monkeypatch, signed_before_reminder,
 ):
     module, plugin, context = setup(tmp_path)
     plugin.store.update_settings(
@@ -290,15 +291,16 @@ def test_same_group_team_members_get_reminders_while_unregistered_owner_is_claim
         == "claimed"
     )
 
-    # 10:00 群提醒：只提醒小队成员 1001，绝不 @ 已静默领取的 1002。
+    # 10:00 重新查询小队成员资格：未签时提醒本人，期间已签则不再提醒。
     fixed = datetime(2026, 11, 2, 10, 0, tzinfo=module.timeutil.TZ)
-    module.timeutil.now = lambda: fixed
+    monkeypatch.setattr(module.timeutil, "now", lambda: fixed)
     plugin.store._clock = lambda: fixed
     plugin.activity.clock = lambda: fixed
     plugin.client.responses.extend(
         [
             team_info(MEMBER_IN_GROUP, team_id=71001),
             team_points_payload(5),
+            quota(0 if signed_before_reminder else 1, qualified=int(signed_before_reminder)),
         ]
     )
     asyncio.run(plugin._run_reminders())
@@ -306,7 +308,7 @@ def test_same_group_team_members_get_reminders_while_unregistered_owner_is_claim
     assert len(context.sent) == 1
     chain = context.sent[0][1].chain
     mentioned = [seg.qq for seg in chain if hasattr(seg, "qq")]
-    assert mentioned == [MEMBER_IN_GROUP]
+    assert mentioned == ([] if signed_before_reminder else [MEMBER_IN_GROUP])
     assert PERSONAL_OWNER not in mentioned
 
 
