@@ -6218,7 +6218,16 @@ class SupercoreCheckin(Star):
                 baseline=baseline,
                 points_dropped=set(day.get("points_dropped") or []),
             )
+            member_days = (
+                self.store.member_checkin_days(team["team_id"])
+                if team.get("server_team_id") is not None
+                else {}
+            )
             for member in members:
+                if team.get("server_team_id") is not None:
+                    member["verified_checkin_days"] = member_days.get(
+                        member.get("member_id"), 0
+                    )
                 qq = member.get("qq")
                 group_label = labels.get(pair, {}).get(qq) or "群成员"
                 member["group_label"] = group_label

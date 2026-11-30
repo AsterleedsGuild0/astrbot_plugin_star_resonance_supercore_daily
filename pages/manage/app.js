@@ -868,6 +868,7 @@ function memberRow(member, team) {
     ${member.mapped ? `<button class="btn btn-small member-unbind" type="button" data-action="member-unbind" data-team="${esc(team.team_id)}" data-member="${esc(member.member_id)}" aria-label="解绑 ${esc(name)} 与 ${esc(groupName)}">解绑</button>` : ""}
     <div class="activity-identity"><span class="identity-avatars${member.mapped ? " is-mapped" : ""}${sc.cls ? ` ${sc.cls}` : ""}"${sc.title ? ` title="${esc(sc.title)}"` : ""}>${portraits}${member.leader ? ICONS.crown : ""}</span>
       <span class="member-name"><span class="member-primary"><span class="member-number">${esc(member.number)}.</span> ${esc(primaryName)}${member.leader ? '<span class="captain-label">队长</span>' : ""}<span class="member-daily is-${daily}">${esc(dailyText)}</span></span>${member.mapped ? `<span class="activity-nickname">活动昵称：${esc(name)}</span>` : ""}</span><span class="personal-points" aria-label="个人累计 ${esc(member.points ?? "未知")} 分"><span class="num">${esc(member.points ?? "—")}</span> 分</span></div>
+    <div class="member-verified" title="统计本实例已核实记录，不含本人或管理员确认">本月已核实 <span class="num">${esc(member.verified_checkin_days ?? "—")}</span> 天</div>
     <div class="member-facts">${!member.mapped ? '<span class="member-reminder">未对应 · 不提醒</span>' : member.reminder_enabled === false ? '<span class="member-reminder">提醒已退出</span>' : ""}${mappingControl(member, team)}</div>
     ${fallbackClaimDetails(member.uid)}
   </li>`;

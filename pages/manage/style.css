@@ -3374,6 +3374,8 @@ h1 {
 .captain-label { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--accent-strong); white-space: nowrap; }
 .personal-points { font-size: 12px; white-space: nowrap; color: var(--ink-2); }
 .personal-points .num { color: var(--ink); font-size: 22px; }
+.member-verified { margin-top: 10px; color: var(--ink-2); font-size: 12px; }
+.member-verified .num { color: var(--ink); font-weight: 600; }
 .member-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 12px; color: var(--ink-2); font-size: 12px; }
 .member-daily { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 400; white-space: nowrap; color: var(--ink-3); }
 .member-daily.is-done { color: var(--signed); }
