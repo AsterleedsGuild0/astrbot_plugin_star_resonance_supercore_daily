@@ -46,7 +46,8 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Run tests
-        run: python -m pytest -q
+        timeout-minutes: 10
+        run: python -m pytest -vv --durations=20
 
       - name: Resolve version
         id: version
