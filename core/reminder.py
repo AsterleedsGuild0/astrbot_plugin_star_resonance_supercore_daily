@@ -199,7 +199,12 @@ def pending_members(rows: list[dict[str, Any]]) -> list[str]:
 def reminder_queue(team: dict[str, Any]) -> set[str]:
     """已对应且未主动退出提醒队列的 QQ。"""
     opted_out = {str(qq) for qq in team.get("opted_out") or []}
-    return {qq for qq in notify.team_people(team) if qq not in opted_out}
+    personal = {
+        str(member.get("reminder_qq"))
+        for member in (team.get("activity_members") or {}).values()
+        if member.get("notification_mode") == "personal"
+    }
+    return {qq for qq in notify.team_people(team) if qq not in opted_out and qq not in personal}
 
 
 def mention_skip_reason(

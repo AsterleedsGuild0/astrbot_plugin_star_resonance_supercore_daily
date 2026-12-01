@@ -163,6 +163,10 @@ def _empty_state(month: str) -> dict[str, Any]:
         "schema_version": STATE_SCHEMA_VERSION,
         "month": month,
         "teams": {},
+        # 身份对应与通知意愿跨期保留，不随本期队伍、签到台账清空。
+        "member_links": {},
+        "activity_key": [],
+        "suppressed_teams": [],
         "days": {},
         # 按凭证所有者的领取台账：claims[day][owner][slot] = {...}
         # 小队与个人两条路径共用，切换路径时同一时刻不重复请求 522114。
@@ -741,6 +745,11 @@ class Store:
         self.state.setdefault("notices", {})
         self.state.setdefault("probes", {})
         self.state.setdefault("supercore_rewards", {})
+        if "member_links" not in self.state:
+            self.state["member_links"] = {}
+            for team in self.state["teams"].values():
+                self._remember_team(team)
+            changed = True
         with self._locked(write=True):
             if "groups" in self.state:
                 self.state.pop("groups", None)
@@ -805,16 +814,43 @@ class Store:
         updated = self.users if users is None else users
         _write_json(self.users_path, updated)
         self.users = updated
+    def _activity_key(self) -> list:
+        if not self.settings.get("act_id"):
+            return []
+        return [
+            self.settings["act_id"],
+            self.settings.get("activity_start") or "",
+            self.settings.get("activity_end") or "",
+        ]
+
     def _roll_month(self) -> None:
         now_dt = self._clock()
         self.expire_activity(now_dt)
         month = timeutil.month_of(now_dt)
+        key = self._activity_key()
+        previous_key = self.state.get("activity_key") or []
+        started = timeutil.is_active(
+            now_dt, self.settings.get("activity_start") or "",
+            self.settings.get("activity_end") or "",
+        )
+        replaced = bool(key and previous_key and key != previous_key and started)
         if (
             self.state.get("month") == month
             and self.state.get("schema_version") == STATE_SCHEMA_VERSION
+            and not replaced
         ):
+            if key and not previous_key:
+                updated = {**self.state, "activity_key": key}
+                _write_json(self.state_path, updated)
+                self.state = updated
             return
         rolled = _empty_state(month)
+        rolled["member_links"] = self.state.get("member_links", {})
+        rolled["activity_key"] = key or previous_key
+        if key and key == previous_key and not replaced:
+            rolled["suppressed_teams"] = self.state.get("suppressed_teams", [])
+            if started:
+                rolled["teams"] = self.state.get("teams", {})
         _write_json(self.state_path, rolled)
         self.state = rolled
 
@@ -1592,9 +1628,121 @@ class Store:
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
 
+    def _remember_team(self, team: dict[str, Any]) -> None:
+        links = self.state.setdefault("member_links", {})
+        opted_out = set(team.get("opted_out", []))
+        for member in (team.get("activity_members") or {}).values():
+            qq = member.get("reminder_qq")
+            if not qq:
+                continue
+            links[member["uid"]] = {
+                "platform_id": team["platform_id"],
+                "group_id": team["group_id"],
+                "qq": qq,
+                "mapping_source": member.get("mapping_source"),
+                "notification_mode": member.get("notification_mode", "team"),
+                "queued": qq not in opted_out,
+                "goal_points": team.get("goal_points", DEFAULT_GOAL_POINTS),
+            }
+
+    def member_links(self) -> dict[str, dict[str, Any]]:
+        with self._locked():
+            return copy.deepcopy(self.state.get("member_links", {}))
+
+    def _detach_members(self, uids: set[str], *, except_team: str | None = None) -> None:
+        for team_id, current in list(self.state["teams"].items()):
+            if team_id == except_team:
+                continue
+            removed = {
+                key for key, mate in (current.get("activity_members") or {}).items()
+                if mate["uid"] in uids
+            }
+            if not removed:
+                continue
+            team = copy.deepcopy(current)
+            qqs = {team["activity_members"][key].get("reminder_qq") for key in removed}
+            for key in removed:
+                team["activity_members"].pop(key)
+                team.get("gift_states", {}).pop(key, None)
+            team["activity_order"] = [key for key in team["activity_order"] if key not in removed]
+            team["members"] = [qq for qq in team["members"] if qq not in qqs]
+            if team.get("captain_qq") in qqs:
+                team["captain_qq"] = None
+            if team["activity_members"]:
+                self._replace_team(team_id, team)
+            else:
+                self.delete_team(team_id, suppress_recovery=False)
+
+    def record_no_team(self, owner: str) -> None:
+        with self._locked(write=True):
+            self._detach_members({owner})
+
+    def register_discovered_team(
+        self, snapshot: dict[str, Any], *, platform_id: str, group_id: str,
+        registrant: str, group_members: list[dict[str, Any]],
+        initial_mappings: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """只登记官方已有队伍；恢复身份不隐含新增提醒权限。"""
+        with self._locked(write=True):
+            if not self.is_bound(platform_id, group_id):
+                return None
+            server_id = snapshot["server_team_id"]
+            if server_id in self.state.get("suppressed_teams", []):
+                return None
+            existing = next((
+                (key, team) for key, team in self.state["teams"].items()
+                if team.get("server_team_id") == server_id
+            ), None)
+            if existing:
+                team_id, current = existing
+                if not current.get("auto_registered"):
+                    current = {**current, "auto_registered": True}
+                if (current["platform_id"], current["group_id"]) != (platform_id, group_id):
+                    return None
+            else:
+                team_id = uuid.uuid4().hex[:12]
+                current = {
+                    "umo": f"{platform_id}:GroupMessage:{group_id}",
+                    "platform_id": platform_id, "group_id": group_id,
+                    "registrant": registrant, "name": "", "members": [],
+                    "opted_out": [], "server_team_id": None,
+                    "auto_registered": True,
+                    "goal_points": DEFAULT_GOAL_POINTS,
+                    "created_at": self._clock().isoformat(timespec="seconds"),
+                }
+            self._detach_members(
+                {mate["uid"] for mate in snapshot["activity_members"].values()},
+                except_team=team_id,
+            )
+            team = self._activity_team(
+                team_id, current, snapshot, group_members,
+                initial_mappings=initial_mappings,
+            )
+            if not existing:
+                uids = {mate["uid"] for mate in snapshot["activity_members"].values()}
+                goals = [
+                    link["goal_points"] for uid, link in self.state["member_links"].items()
+                    if uid in uids and link.get("notification_mode") == "team"
+                    and link.get("goal_points") in rewards.TIER_VALUES
+                ]
+                team["goal_points"] = min(goals, default=DEFAULT_GOAL_POINTS)
+                team["tier_congrats_sent"] = [
+                    tier for tier in rewards.TIER_VALUES
+                    if int(team.get("server_points") or 0) >= tier
+                ]
+            self._record_points_snapshot(team_id, team)
+            self._replace_team(team_id, team)
+            return {"team_id": team_id, **copy.deepcopy(team)}
+
     def _replace_team(self, team_id: str, team: dict[str, Any]) -> None:
         """Stage a complete team in the enclosing state transaction."""
+        if team.get("auto_registered"):
+            team["notifications_enabled"] = any(
+                member.get("notification_mode") == "team" and member.get("reminder_qq")
+                for member in (team.get("activity_members") or {}).values()
+            )
         self.state["teams"][team_id] = team
+        self._remember_team(team)
         self._save_state()
 
     def _activity_team(
@@ -1631,12 +1779,43 @@ class Store:
         for member in members.values():
             member["reminder_qq"] = None
             member["mapping_source"] = None
+            old = next((mate for mate in previous.values() if mate["uid"] == member["uid"]), {})
+            if "notification_mode" in old:
+                member["notification_mode"] = old["notification_mode"]
+        if team.get("auto_registered"):
+            links = self.state.get("member_links", {})
+            for member in members.values():
+                old = next((
+                    mate for mate in previous.values() if mate["uid"] == member["uid"]
+                ), None)
+                link = links.get(member["uid"])
+                member["notification_mode"] = (
+                    old.get("notification_mode", "team") if old is not None
+                    else (link or {}).get("notification_mode", "personal")
+                )
+                if link is not None:
+                    target = link.get("qq")
+                    if (
+                        link["platform_id"] == team["platform_id"]
+                        and (
+                            link["group_id"] == team["group_id"]
+                            or link.get("notification_mode") == "personal"
+                        )
+                        and target in present and available(target)
+                    ):
+                        member.update(
+                            reminder_qq=target, mapping_source=link.get("mapping_source")
+                        )
+                        used.add(target)
         # Explicit manual/QR mapping takes precedence over default same-QQ auto mapping.
         if initial_mappings:
             for member_id in team["activity_order"]:
                 member = members[member_id]
                 target = initial_mappings.get(member["uid"])
-                if target and target in present and available(target):
+                if (
+                    target and target in present and available(target)
+                    and (not team.get("auto_registered") or member["uid"] not in links)
+                ):
                     member.update(reminder_qq=target, mapping_source="manual")
                     used.add(target)
         for member_id in team["activity_order"]:
@@ -1646,6 +1825,7 @@ class Store:
             if (
                 member["reminder_qq"] is None
                 and old.get("mapping_source") == "manual"
+                and old.get("uid") == member["uid"]
                 and qq
                 and available(qq)
             ):
@@ -1664,15 +1844,31 @@ class Store:
                 member["reminder_qq"] is None
                 and (qq in present or already_auto)
                 and available(qq)
+                and (not team.get("auto_registered") or qq not in links)
             ):
                 member.update(reminder_qq=qq, mapping_source="auto")
                 used.add(qq)
         opted_out = set(team.get("opted_out", []))
+        if team.get("auto_registered"):
+            for member in members.values():
+                link = links.get(member["uid"])
+                if link and member.get("reminder_qq"):
+                    if link.get("queued"):
+                        opted_out.discard(member["reminder_qq"])
+                    else:
+                        opted_out.add(member["reminder_qq"])
+            team["opted_out"] = sorted(opted_out)
+            team["notifications_enabled"] = any(
+                member.get("notification_mode") == "team"
+                and member.get("reminder_qq")
+                for member in members.values()
+            )
         team["members"] = [
             members[member_id]["reminder_qq"]
             for member_id in team["activity_order"]
             if members[member_id]["reminder_qq"] in present
             and members[member_id]["reminder_qq"] not in opted_out
+            and members[member_id].get("notification_mode") != "personal"
         ]
         team["captain_qq"] = next(
             (member["reminder_qq"] for member in members.values() if member["leader"]),
@@ -1885,7 +2081,8 @@ class Store:
                     return copy.deepcopy(prev_bucket[field]), True
             return None, False
     def map_member(
-        self, team_id: str, member_id: str, qq: str, group_members: list[dict[str, Any]]
+        self, team_id: str, member_id: str, qq: str, group_members: list[dict[str, Any]],
+        *, join_reminder: bool = True,
     ) -> dict[str, Any]:
         with self._locked(write=True):
             current = self.state["teams"].get(team_id)
@@ -1907,14 +2104,26 @@ class Store:
             if existing and existing["team_id"] != team_id:
                 raise TeamError("这个 QQ 已在其他小队中")
             old_qq = member.get("reminder_qq")
+            link = self.state.get("member_links", {}).get(member["uid"])
+            if not join_reminder and (
+                old_qq not in (None, qq)
+                or link is not None and link.get("qq") != qq
+            ):
+                return {"team_id": team_id, **copy.deepcopy(team)}
             member.update(reminder_qq=qq, mapping_source="manual")
+            if not join_reminder and old_qq is None:
+                member["notification_mode"] = (link or {}).get("notification_mode", "personal")
+            if join_reminder:
+                member["notification_mode"] = "team"
+                team["notifications_enabled"] = True
             if old_qq and old_qq != qq and old_qq in team["members"]:
                 team["members"].remove(old_qq)
-            if qq not in team["members"]:
-                team["members"].append(qq)
-            team["opted_out"] = [
-                value for value in team.get("opted_out", []) if value != qq
-            ]
+            if join_reminder:
+                if qq not in team["members"]:
+                    team["members"].append(qq)
+                team["opted_out"] = [
+                    value for value in team.get("opted_out", []) if value != qq
+                ]
             if member["leader"]:
                 team["captain_qq"] = qq
             self._replace_team(team_id, team)
@@ -1938,6 +2147,9 @@ class Store:
             if expected_qq is not None and qq != expected_qq:
                 raise TeamError("对应关系已变更，请刷新后重新确认")
             member.update(reminder_qq=None, mapping_source=None)
+            link = self.state.setdefault("member_links", {}).get(member["uid"])
+            if link is not None:
+                link.update(qq=None, queued=False)
             team["members"] = [value for value in team["members"] if value != qq]
             team["opted_out"] = [value for value in team.get("opted_out", []) if value != qq]
             if member.get("leader"):
@@ -2008,9 +2220,14 @@ class Store:
             if changed:
                 self._save_state()
 
-    def delete_team(self, team_id: str) -> bool:
+    def delete_team(self, team_id: str, *, suppress_recovery: bool = True) -> bool:
         with self._locked(write=True):
-            removed = self.state["teams"].pop(team_id, None) is not None
+            team = self.state["teams"].pop(team_id, None)
+            removed = team is not None
+            if team and suppress_recovery and team.get("server_team_id") is not None:
+                blocked = self.state.setdefault("suppressed_teams", [])
+                if team["server_team_id"] not in blocked:
+                    blocked.append(team["server_team_id"])
             if removed:
                 for day in self.state["days"].values():
                     day.pop(team_id, None)
@@ -2036,7 +2253,12 @@ class Store:
                 raise TeamError(f"小队已满（最多 {MAX_TEAM_MEMBERS} 人）")
             if qq in team.get("opted_out", []):
                 team["opted_out"].remove(qq)
+            for member in (team.get("activity_members") or {}).values():
+                if member.get("reminder_qq") == qq and team.get("auto_registered"):
+                    member["notification_mode"] = "team"
+                    team["notifications_enabled"] = True
             team["members"].append(qq)
+            self._remember_team(team)
             self._save_state()
 
     def leave_team(self, team_id: str, qq: str) -> None:
@@ -2050,6 +2272,7 @@ class Store:
                 raise TeamError("最后一名队员请使用“解散”删除小队")
             team["members"].remove(qq)
             team["opted_out"] = sorted(set(team.get("opted_out", [])) | {qq})
+            self._remember_team(team)
             today_bucket = self.state["days"].get(timeutil.today(self._clock()), {})
             if team_id in today_bucket:
                 today_bucket[team_id].get("done", {}).pop(qq, None)
@@ -2064,6 +2287,8 @@ class Store:
                 if key in {"members", "umo", "created_at", "link", "congrats_sent"}:
                     raise TeamError(f"不允许修改 {key}")
                 team[key] = value
+            if "goal_points" in changes:
+                self._remember_team(team)
             self._save_state()
             return {"team_id": team_id, **copy.deepcopy(team)}
 

@@ -20,7 +20,7 @@ from astrbot.api.web import error_response, json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .core import avatars, binding, cards, notify, permissions, reminder, rewards, timeutil
-from .core.activity import ActivityError, ActivityService, claim_batch
+from .core.activity import ActivityError, ActivityService, claim_batch, silent_batch
 from .core.activity_parser import (
     ActivityParseError,
     FLOW_KEYS,
@@ -445,6 +445,7 @@ class SupercoreCheckin(Star):
         )
         self._invalid_notice_lock = asyncio.Lock()
         self._checkin_success_lock = asyncio.Lock()
+        self._team_discovery_lock = asyncio.Lock()
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -508,6 +509,11 @@ class SupercoreCheckin(Star):
                     self._run_month_end_reset,
                 ),
                 ScheduledTask(
+                    "team_discovery",
+                    self._next_team_discovery,
+                    self._run_team_discovery,
+                ),
+                ScheduledTask(
                     "credential_check",
                     self._next_credential_check,
                     self._run_credential_check,
@@ -566,6 +572,7 @@ class SupercoreCheckin(Star):
     async def initialize(self) -> None:
         await self._run_month_end_reset()
         await self._backfill_missing_flows()
+        await self._run_team_discovery()
         await self._probe_unknown_credentials_on_startup()
         self._scheduler.start()
         logger.info("[超核签到] 插件已启动")
@@ -846,6 +853,99 @@ class SupercoreCheckin(Star):
         if jitter > 0:
             offset = max(1, interval + random.randint(-jitter, jitter))
         return now + timedelta(minutes=offset)
+    def _next_team_discovery(self, now: datetime) -> datetime:
+        target = now + timedelta(minutes=30)
+        start = timeutil.parse_datetime(
+            self.store.settings_snapshot().get("activity_start") or ""
+        )
+        return start if start and now < start < target else target
+
+    @_onebot_query_batch
+    @silent_batch
+    @claim_batch
+    async def _run_team_discovery(self) -> None:
+        """定期发现本期真实队伍；与领取开关独立，不发送恢复公告。"""
+        async with self._team_discovery_lock:
+            settings = self._activity_settings()
+            if not self._activity_active(timeutil.now(), settings):
+                return
+            rows = self._usable_credential_rows()
+            routing = await self._resolve_credential_routing(rows)
+            points_cache: dict[str, dict] = {}
+            for row in rows:
+                owner = str(row["owner_qq"])
+                route = routing.get(owner) or {}
+                if route.get("claim_mode") not in {"team", "personal", "no_team"}:
+                    continue
+                try:
+                    snapshot = await self.activity.discover_team(owner, points_cache=points_cache)
+                    if snapshot is None:
+                        continue
+                    registered = next((
+                        team for team in self.store.teams()
+                        if team.get("server_team_id") == snapshot["server_team_id"]
+                    ), None)
+                    uids = {mate["uid"] for mate in snapshot["activity_members"].values()}
+                    links = self.store.member_links()
+                    if registered:
+                        pairs = {(registered["platform_id"], registered["group_id"])}
+                    else:
+                        pairs = {
+                            (link["platform_id"], link["group_id"])
+                            for uid, link in links.items()
+                            if uid in uids and link.get("notification_mode") == "team"
+                            and self.store.is_bound(link["platform_id"], link["group_id"])
+                        }
+                        if not pairs:
+                            pairs = {
+                                (info["platform_id"], info["group_id"])
+                                for uid, info in routing.items()
+                                if uid in uids and info.get("platform_id") and info.get("group_id")
+                            }
+                            if route.get("platform_id") and route.get("group_id"):
+                                pairs.add((route["platform_id"], route["group_id"]))
+                    if len(pairs) != 1:
+                        logger.info("[超核签到] stage=team_discovery code=group_ambiguous")
+                        continue
+                    platform_id, group_id = next(iter(pairs))
+                    if not self.store.is_bound(platform_id, group_id):
+                        continue
+                    members = await self._mapping_candidates({
+                        "platform_id": platform_id, "group_id": group_id,
+                    })
+                    if members is None:
+                        continue
+                    registered_members = await self._cached_group_members(platform_id, group_id)
+                    self_id = await self._cached_self_id(platform_id)
+                    present = {str(item.get("user_id")) for item in members}
+                    if not self_id or self_id not in {
+                        str(item.get("user_id")) for item in registered_members or []
+                    }:
+                        continue
+                    identities = {str(row.get("initiator_qq") or owner), owner}
+                    identities.update(
+                        str(link["qq"]) for uid, link in links.items()
+                        if uid in uids and link.get("qq")
+                    )
+                    if not identities & present:
+                        continue
+                    self.activity._require_claim_batch()
+                    initial_mappings = {
+                        str(item["owner_qq"]): str(item.get("initiator_qq") or item["owner_qq"])
+                        for item in self._usable_credential_rows()
+                        if str(item["owner_qq"]) in uids
+                    }
+                    self.store.register_discovered_team(
+                        snapshot, platform_id=platform_id, group_id=group_id,
+                        registrant=str(row.get("initiator_qq") or owner),
+                        group_members=members, initial_mappings=initial_mappings,
+                    )
+                except (ActivityError, CredentialError, TeamError, OSError) as error:
+                    logger.info(
+                        "[超核签到] stage=team_discovery code=%s",
+                        error.code if isinstance(error, ActivityError) else "storage_or_conflict",
+                    )
+
 
     def _next_month_end_reset(self, now: datetime) -> datetime | None:
         value = self.store.settings_snapshot().get("month_end_reset_time") or ""
@@ -1515,6 +1615,8 @@ class SupercoreCheckin(Star):
         initiator: str,
         metadata: dict[str, Any],
         group_members_list: list[dict[str, Any]] | None = None,
+        *,
+        join_reminder: bool | None = None,
     ) -> str | None:
         scanned_uid = metadata.get("owner_qq") or initiator
         if metadata.get("team_id") is None:
@@ -1540,17 +1642,22 @@ class SupercoreCheckin(Star):
             None,
         )
         if mate is not None:
+            if join_reminder is None:
+                join_reminder = not registered.get("auto_registered", False)
             mapped_qq = mate.get("reminder_qq")
-            if mapped_qq is None and scanned_uid == initiator:
+            if mapped_qq is None and scanned_uid == initiator and join_reminder:
                 mapped_qq = initiator
             if mapped_qq == initiator:
                 return None
-            self.store.map_member(
+            updated = self.store.map_member(
                 registered["team_id"],
                 mate["member_id"],
                 initiator,
                 list(group_members_list or []),
+                join_reminder=join_reminder,
             )
+            if updated["activity_members"][mate["member_id"]].get("reminder_qq") != initiator:
+                return None
             return metadata.get("self_name") or mate.get("name") or scanned_uid
         if scanned_uid == initiator:
             return None
@@ -2419,6 +2526,7 @@ class SupercoreCheckin(Star):
         except SettingsError as exc:
             logger.warning(f"[超核签到] 解析结果写入设置失败：{exc}")
             return {}, str(exc)
+        await self._run_team_discovery()
         parsed["activity_url"] = normalized
         logger.info(
             "[超核签到] 活动页已解析：actId=%s 流程=%s 项 时间=%s ~ %s 路由=%s%s",
@@ -3949,6 +4057,7 @@ class SupercoreCheckin(Star):
                                 "self_name": updated.get("nickname") or "",
                             },
                             members,
+                            join_reminder=False,
                         )
                         team, _ = await self._refresh_team(
                             registered, members, owner_qq=new_owner
@@ -4133,6 +4242,23 @@ class SupercoreCheckin(Star):
                 origin_platform, origin_group = None, None
 
             if team_id_str is not None and team_id_str in registered_server_teams:
+                personal_member = next((
+                    mate
+                    for team in self.store.teams()
+                    if str(team.get("server_team_id")) == team_id_str
+                    for mate in (team.get("activity_members") or {}).values()
+                    if mate.get("uid") == owner_qq
+                ), None)
+                personal_delivery = (
+                    personal_member is not None
+                    and personal_member.get("notification_mode") == "personal"
+                )
+            else:
+                personal_delivery = False
+            if (
+                team_id_str is not None and team_id_str in registered_server_teams
+                and not personal_delivery
+            ):
                 matched_team = next(
                     (
                         t
@@ -4909,6 +5035,8 @@ class SupercoreCheckin(Star):
             claimed_any = False
             for member_id in team.get("activity_order", []):
                 mate = (team.get("activity_members") or {}).get(member_id, {})
+                if mate.get("notification_mode") == "personal":
+                    continue
                 owner = str(mate.get("uid") or "").strip()
                 if not owner:
                     continue
@@ -4979,6 +5107,12 @@ class SupercoreCheckin(Star):
     ) -> tuple[str | None, str | None, str]:
         """查找凭证所有者的通知群 (platform_id, group_id, notify_qq)。"""
         initiator = str(row.get("initiator_qq") or owner)
+        route = routing.get(owner) or {}
+        if route.get("claim_mode") in {"personal", "no_team"}:
+            return (
+                route.get("platform_id"), route.get("group_id"),
+                str(route.get("notify_qq") or initiator),
+            )
         team_id_str = (
             str(row["team_id"]) if row.get("team_id") is not None else None
         )
@@ -5316,7 +5450,7 @@ class SupercoreCheckin(Star):
         if start and start > now_dt:
             return
         for team in self.store.teams():
-            self.store.delete_team(team["team_id"])
+            self.store.delete_team(team["team_id"], suppress_recovery=False)
         self.store.clear_activity_url()
         logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
 
@@ -5682,6 +5816,8 @@ class SupercoreCheckin(Star):
         return targets
 
     async def _send_team_reminder(self, team, members, self_id, now_dt, settings) -> None:
+        if team.get("notifications_enabled") is False:
+            return
         if not self.store.is_bound(team["platform_id"], team["group_id"]):
             return
         ok, _, reason = membership_check(members, self_id, team)
@@ -5748,6 +5884,8 @@ class SupercoreCheckin(Star):
         settings, baseline_early, *, registered,
     ) -> None:
         """登记群和订阅群共用段落过滤、发送和记账，避免三者的条件漂移。"""
+        if team.get("notifications_enabled") is False:
+            return
         platform_id = str(team["platform_id"])
         day = self.store.day_record(team["team_id"], today)
         current = self.store.get_team(team["team_id"]) or team
@@ -5890,6 +6028,8 @@ class SupercoreCheckin(Star):
         crossed_tiers: list[int],
         settings: dict[str, Any],
     ) -> None:
+        if team.get("notifications_enabled") is False:
+            return
         platform_id = str(team["platform_id"])
         group_id = str(team["group_id"])
         if not self._notify_enabled("tier_congrats", platform_id, group_id):
@@ -6906,18 +7046,11 @@ class SupercoreCheckin(Star):
                         "group_id": str(team["group_id"]),
                         "group_name": group_name,
                         "bound": self.store.is_bound(platform_id, str(team["group_id"])),
-                        "in_queue": (qq in registered or qq in notify.team_people(team))
-                        and qq not in opted_out,
+                        "in_queue": qq in self._reminder_queue(team),
                         "opted_out": qq in opted_out,
                     }
                 )
         # 个人路径（只有凭证、没有登记小队）也需要出现在通知页。
-        registered_server_teams = {
-            str(team["server_team_id"])
-            for team in all_teams
-            if team.get("server_team_id") is not None
-            and self.store.is_bound(str(team["platform_id"]), str(team["group_id"]))
-        }
         personal_owners: dict[tuple[str, str], str] = {}
         personal_defaults: dict[tuple[str, str], list[dict[str, str]]] = {}
         credential_rows = self._usable_credential_rows()
@@ -6928,10 +7061,7 @@ class SupercoreCheckin(Star):
             owner = str(row.get("owner_qq") or "")
             if not owner:
                 continue
-            if (
-                row.get("team_id") is not None
-                and str(row["team_id"]) in registered_server_teams
-            ):
+            if (routing.get(owner) or {}).get("claim_mode") == "team":
                 continue
             notify_qq = str(row.get("initiator_qq") or owner).strip()
             if not re.fullmatch(r"[1-9]\d{4,11}", notify_qq):

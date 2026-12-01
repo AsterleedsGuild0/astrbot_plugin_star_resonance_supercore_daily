@@ -463,6 +463,19 @@ def claim_batch(method):
             service._claim_batch.reset(token)
     return wrapped
 
+def silent_batch(method):
+    """Background reads/claims record invalidation without opening a message outlet."""
+    @wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        service = getattr(self, "activity", self)
+        token = service._silent_notifications.set(True)
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            service._silent_notifications.reset(token)
+    return wrapped
+
+
 
 class ActivityService:
     def __init__(
@@ -485,6 +498,7 @@ class ActivityService:
         self._locks: dict[str, asyncio.Lock] = {}
         self._slots: dict[str, tuple[str, dict[str, str | None]]] = {}
         self._claim_batch: ContextVar = ContextVar("activity_claim_batch", default=None)
+        self._silent_notifications: ContextVar = ContextVar("activity_silent_notifications", default=False)
 
     def scope(self) -> dict:
         """本期请求作用域：actId、白名单、Referer 均由设置推导。
@@ -884,7 +898,7 @@ class ActivityService:
                     self.store.mark_credential_invalid(team["team_id"], owner)
         except (CredentialError, OSError, TeamError):
             raise ActivityError("storage") from None
-        if callable(self.on_credential_invalid):
+        if not self._silent_notifications.get() and callable(self.on_credential_invalid):
             try:
                 await self.on_credential_invalid(owner)
             except Exception:
@@ -1215,6 +1229,43 @@ class ActivityService:
             )
         return target_owner
 
+    @silent_batch
+    @claim_batch
+    async def discover_team(self, owner_qq: str, *, points_cache: dict | None = None) -> dict | None:
+        """本期身份发现不比较上期缓存的队伍 ID，但仍严格核对唯一本人项。"""
+        record = self.credentials.usable(owner_qq)
+        if record is None:
+            raise ActivityError("no_credential")
+        authorization = record["authorization_id"]
+        async with self._lock(f"owner:{owner_qq}"):
+            record = self.credentials.usable(owner_qq)
+            if record is None or record["authorization_id"] != authorization:
+                raise ActivityError("no_credential")
+            business = await self._query(record, "team_info")
+            try:
+                snapshot = _team_snapshot(business, {**record, "team_id": None})
+            except ActivityError as error:
+                if error.code != "no_team":
+                    raise
+                self._apply_identity_update(owner_qq, record, {
+                    "team_id": None, "team_name": None, "role": record.get("role") or {},
+                    "nickname": record.get("nickname", ""), "avatar": record.get("avatar", ""),
+                })
+                self.store.record_no_team(owner_qq)
+                return None
+            identity = snapshot.pop("identity")
+            if identity is None:
+                raise ActivityError("missing_role")
+            key = snapshot["server_team_id"]
+            points = points_cache.get(key) if points_cache is not None else None
+            if points is None:
+                points = await self._query(record, "team_points")
+                if points_cache is not None:
+                    points_cache[key] = points
+            _attach_points(snapshot, points, self.clock())
+            self._apply_identity_update(owner_qq, record, identity)
+            return snapshot
+
     async def check_no_team_credential(self, owner_qq: str) -> dict | None:
         """对「无小队」凭证读一次 522109；若已加入小队则更新身份（微信同步迁移所有者）并返回新记录。"""
         record = self.credentials.usable(owner_qq)
@@ -1450,9 +1501,28 @@ class ActivityService:
         if record is None:
             raise ActivityError("no_credential")
         snapshot = await self._snapshot(record)
-        self._unique(snapshot)
         fresh = self.credentials.usable(record["owner_qq"]) or record
         self._used(fresh)
+        existing = next((
+            team for team in self.store.teams()
+            if team.get("server_team_id") == snapshot["server_team_id"]
+        ), None)
+        if (
+            existing and existing.get("auto_registered")
+            and (existing["platform_id"], existing["group_id"]) == (platform_id, group_id)
+        ):
+            try:
+                self.store.bind_activity(existing["team_id"], snapshot, group_members)
+                member_id = next(
+                    key for key, mate in snapshot["activity_members"].items()
+                    if mate["uid"] == fresh["owner_qq"]
+                )
+                return self.store.map_member(
+                    existing["team_id"], member_id, registrant, group_members
+                )
+            except OSError:
+                raise ActivityError("storage") from None
+        self._unique(snapshot)
         initial_mappings = (
             {fresh["owner_qq"]: registrant}
             if fresh["owner_qq"] != registrant
@@ -1753,6 +1823,8 @@ class ActivityService:
                 # A prior member's invalidation clears only that member's observations.
                 team = self._team(team_id)
                 member = team.get("activity_members", {}).get(member_id, {})
+                if slot is not None and member.get("notification_mode") == "personal":
+                    continue
                 owner = member.get("uid")
                 result = {
                     "team_id": team_id,
@@ -2280,6 +2352,8 @@ class ActivityService:
 
             for member_id in team.get("activity_order", []):
                 member = (team.get("activity_members") or {}).get(member_id, {})
+                if claim_guard is not None and member.get("notification_mode") == "personal":
+                    continue
                 owner = member.get("uid")
                 record = self._panel_record(team, owner or "")
                 if record and record["authorization_id"] != authorizations.get(str(owner)):
