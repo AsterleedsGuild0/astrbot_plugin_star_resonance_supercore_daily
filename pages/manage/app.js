@@ -683,6 +683,18 @@ function personalClaimTarget(member) {
   return { team: { team_id: `personal/${owner}`, owner_qq: owner }, member: { ...member, member_id: owner } };
 }
 
+function personalOwnerForMember(member, team) {
+  if (!team.bound) return null;
+  for (const binding of state.overview?.bindings || []) {
+    if (binding.platform_id !== team.platform_id) continue;
+    const owner = (binding.personal_members || []).find((row) =>
+      String(row.owner_qq) === String(member.uid)
+      && String(row.team_id) === String(team.server_team_id));
+    if (owner) return owner;
+  }
+  return null;
+}
+
 function resolveClaimTarget(id, memberId) {
   for (const binding of state.overview?.bindings || []) {
     const personal = (binding.personal_members || []).find((row) =>
@@ -805,7 +817,11 @@ function alignOpenClaimMenu() {
 function checkinControl(member, team) {
   if (!team.server_team_id) return "";
   const hasUsable = member.has_usable_credential ?? (member.has_credential || member.source === "server");
-  if (hasUsable) return claimTaskPicker(member, team);
+  if (hasUsable) {
+    const owner = personalOwnerForMember(member, team);
+    const target = owner ? personalClaimTarget(owner) : {member, team};
+    return claimTaskPicker(target.member, target.team);
+  }
   if (!member.mapped) return "";
   const marked = member.source === "self" || member.source === "admin";
   const key = `${team.team_id}:${member.member_id}`;
@@ -1086,6 +1102,7 @@ const ORPHAN_GROUP = "unbound";
 
 const groupKey = (platformId, groupId) => `${platformId}/${groupId}`;
 const personalKey = (group, owner) => JSON.stringify([group, String(owner)]);
+const activityOwnerKey = (platform, team, owner) => JSON.stringify([platform, String(team), String(owner)]);
 
 /** 折叠控件引用的元素 id：保留安全字符，并附上短哈希避免中文名被清理后重名。 */
 function domId(prefix, value) {
@@ -1105,12 +1122,20 @@ function collapseHeader(kind, key, label, collapsed, controls, content) {
 function groupSections() {
   const ov = state.overview;
   const teams = ov.teams;
+  const representedOwners = new Set();
+  for (const team of teams) {
+    if (!team.bound || !team.server_team_id) continue;
+    for (const member of team.members) {
+      if (member.uid) representedOwners.add(activityOwnerKey(team.platform_id, team.server_team_id, member.uid));
+    }
+  }
   const sections = ov.bindings.map((binding) => ({
     key: groupKey(binding.platform_id, binding.group_id),
     platform_id: binding.platform_id,
     group_id: binding.group_id,
     name: binding.group_name,
-    personal_members: binding.personal_members || [],
+    personal_members: (binding.personal_members || []).filter((owner) =>
+      !representedOwners.has(activityOwnerKey(binding.platform_id, owner.team_id, owner.owner_qq))),
     teams: teams.filter((team) => team.platform_id === binding.platform_id && team.group_id === binding.group_id),
   }));
   const orphans = teams.filter((team) => !team.bound);
