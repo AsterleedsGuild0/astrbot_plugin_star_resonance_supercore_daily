@@ -315,17 +315,27 @@ def _team_snapshot(business: dict, record: dict) -> dict:
     }
 
 
-def _attach_points(snapshot: dict, business: dict, at: datetime) -> None:
+def _point_values(business: dict, member_count: int) -> tuple[int, list[int] | None]:
+    if "no_total" in business:
+        return _integer(business["no_total"]), None
     points = business.get("points")
     if not isinstance(points, str):
         raise ActivityError("format")
     parts = points.split(",")
-    if len(parts) != len(snapshot["activity_order"]):
+    if len(parts) != member_count:
         raise ActivityError("format")
     values = [_integer(part) for part in parts]
-    total = _integer(business.get("totalPoint"))
-    for member_id, value in zip(snapshot["activity_order"], values):
-        snapshot["activity_members"][member_id]["points"] = value
+    return _integer(business.get("totalPoint")), values
+
+
+def _attach_points(snapshot: dict, business: dict, at: datetime) -> None:
+    total, values = _point_values(business, len(snapshot["activity_order"]))
+    if values is None:
+        for member in snapshot["activity_members"].values():
+            member.pop("points", None)
+    else:
+        for member_id, value in zip(snapshot["activity_order"], values):
+            snapshot["activity_members"][member_id]["points"] = value
     snapshot["server_points"] = total
     snapshot["synced_at"] = at.astimezone(timeutil.TZ).isoformat(timespec="seconds")
 
@@ -1638,19 +1648,12 @@ class ActivityService:
                 record, "team_points", team_id
             )
             order = list(team.get("activity_order", []))
-            raw_points = business.get("points")
-            if not isinstance(raw_points, str):
-                raise ActivityError("format")
-            parts = raw_points.split(",")
-            if len(parts) != len(order):
-                raise ActivityError("format")
-            values = [_integer(part) for part in parts]
-            total = _integer(business.get("totalPoint"))
+            total, values = _point_values(business, len(order))
             self._used(record)
-            points_map = dict(zip(order, values))
+            points_map = dict(zip(order, values)) if values is not None else None
             at = self.clock().astimezone(timeutil.TZ)
             try:
-                if (at.hour, at.minute) == (23, 59):
+                if points_map is None or (at.hour, at.minute) == (23, 59):
                     return self.store.record_points_only(
                         team_id,
                         points_map,

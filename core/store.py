@@ -2105,6 +2105,8 @@ class Store:
             if total_points is not None:
                 team["server_points"] = max(0, int(total_points))
             team["synced_at"] = stamp
+            team["points_updated"] = True
+            team["points_error"] = None
             self._record_points_snapshot(team_id, team, as_baseline=True)
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
@@ -2112,12 +2114,12 @@ class Store:
     def record_points_only(
         self,
         team_id: str,
-        points_map: dict[str, int],
+        points_map: dict[str, int] | None,
         *,
         total_points: int | None = None,
         at: datetime | None = None,
     ) -> dict[str, Any]:
-        """Update current member points and day snapshot without setting day baseline."""
+        """Update scores without a baseline; None means member scores are unknown."""
         with self._locked(write=True):
             current = self.state["teams"].get(team_id)
             if current is None or current.get("server_team_id") is None:
@@ -2126,13 +2128,19 @@ class Store:
             stamp = stamp_dt.isoformat(timespec="seconds")
             team = copy.deepcopy(current)
             members = team.get("activity_members", {})
-            for member_id, value in points_map.items():
-                key = str(member_id)
-                if key in members:
-                    members[key]["points"] = max(0, int(value))
+            if points_map is None:
+                for member in members.values():
+                    member.pop("points", None)
+            else:
+                for member_id, value in points_map.items():
+                    key = str(member_id)
+                    if key in members:
+                        members[key]["points"] = max(0, int(value))
             if total_points is not None:
                 team["server_points"] = max(0, int(total_points))
             team["synced_at"] = stamp
+            team["points_updated"] = True
+            team["points_error"] = None
             self._record_points_snapshot(team_id, team, as_baseline=False)
             self._replace_team(team_id, team)
             return {"team_id": team_id, **copy.deepcopy(team)}
