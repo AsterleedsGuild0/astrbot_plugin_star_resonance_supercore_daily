@@ -27,9 +27,9 @@ from .claims import (
 )
 from .credentials import (
     ActivityNotConfigured, CredentialError, CredentialStore, _wx_uid,
-    activity_scope, channel_fallback_role, refresh_wechat_token,
-    request_activity, resolve_claim_role, role_from_member,
-    verified_fallback_role,
+    activity_scope, channel_fallback_role, is_unbound_team_member_role,
+    refresh_wechat_token, request_activity, resolve_claim_role,
+    role_from_member, verified_fallback_role,
 )
 from .store import MAX_TEAM_MEMBERS, Store, TeamError
 
@@ -270,16 +270,23 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         if raw["self"]:
             selves.append(uid)
             try:
+                member_role = role_from_member(raw)
+            except CredentialError as error:
+                if error.reason == "missing_role" and is_unbound_team_member_role(raw):
+                    member_role = {}
+                else:
+                    # Team-wide reads retain their previous compatibility; personal flows
+                    # report a missing role instead of sending a request without identity.
+                    member_role = None
+            if member_role is not None:
                 identity = {
                     "team_id": team.get("team_id"),
                     "team_name": team.get("team_name"),
-                    "role": role_from_member(raw),
+                    "role": member_role,
                     "nickname": raw["name"],
                     "avatar": raw["avatar"],
                 }
-            except CredentialError:
-                # Team-wide reads retain their previous compatibility; personal flows
-                # report a missing role instead of sending a request without identity.
+            else:
                 identity = None
         members[member_id] = member
         order.append(member_id)
@@ -905,7 +912,9 @@ class ActivityService:
         day = claim_day or timeutil.today(self.clock())
         fallback_role: dict | None = None
         constant_channel: str | None = None
-        if has_team_self:
+        has_role_candidate = bool(role)
+        require_unique_role = bool(has_team_self and not has_role_candidate)
+        if has_team_self and has_role_candidate:
             fallback_role = verified_fallback_role(source_record, role)
             if fallback_role is None and (
                 not owner or not self.store.channel_appid_rejected(owner, day)
@@ -927,6 +936,7 @@ class ActivityService:
                 scope=self.scope(),
                 fallback_role=fallback_role,
                 on_fallback=mark_fallback,
+                require_unique_role=require_unique_role,
             )
         except CredentialError as error:
             self._require_same_authorization(record)
@@ -941,6 +951,7 @@ class ActivityService:
                             scope=self.scope(),
                             fallback_role=fallback_role,
                             on_fallback=mark_fallback,
+                            require_unique_role=require_unique_role,
                         )
                     else:
                         raise error
@@ -1288,10 +1299,11 @@ class ActivityService:
                         raise ActivityError("missing_role")
                     role = identity["role"]
                     has_team_self = True
-                    actual_owner = self._apply_identity_update(
-                        actual_owner, record, identity
-                    )
-                    record = self.credentials.usable(actual_owner) or record
+                    if role:
+                        actual_owner = self._apply_identity_update(
+                            actual_owner, record, identity
+                        )
+                        record = self.credentials.usable(actual_owner) or record
                 corrected_role, constant_channel = await self._claim_role_info(
                     record,
                     role,
@@ -1389,6 +1401,8 @@ class ActivityService:
         _attach_points(snapshot, business, self.clock())
         identity = snapshot.pop("identity")
         if identity is not None:
+            if not identity.get("role") and record.get("role"):
+                identity = {**identity, "role": record["role"]}
             try:
                 new_owner = self._apply_identity_update(
                     record["owner_qq"], record, identity

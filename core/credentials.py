@@ -452,6 +452,24 @@ def _headers(value: object) -> dict[str, str]:
     return {name: value[name] for name in HEADER_NAMES}
 
 
+def is_unbound_team_member_role(member: dict) -> bool:
+    """Return True when a team_mates entry is an official unbound-role snapshot."""
+    return (
+        isinstance(member, dict)
+        and member.get("roleId") == ""
+        and member.get("roleName") == ""
+        and member.get("partitionName") == ""
+        and type(member.get("areaId")) is int
+        and member.get("areaId") == 0
+        and type(member.get("partitionId")) is int
+        and member.get("partitionId") == 0
+        and type(member.get("platId")) is int
+        and member.get("platId") == 0
+        and isinstance(member.get("gameOpenid"), str)
+        and bool(member.get("gameOpenid"))
+    )
+
+
 def role_from_member(member: dict) -> dict:
     """Map the self member of the team_info flow to the SDK role schema."""
     if not isinstance(member, dict):
@@ -1248,11 +1266,18 @@ def _verify_payload(
         for secret in (headers["T-OPENID"], headers["T-ACCESS-TOKEN"])
     ):
         raise CredentialError("identity", "malformed_identity")
+    try:
+        member_role = role_from_member(self_mate)
+    except CredentialError as error:
+        if error.reason == "missing_role" and is_unbound_team_member_role(self_mate):
+            member_role = {}
+        else:
+            raise
     result = {
         "verified": verified,
         "team_id": team_id,
         "team_name": team_name,
-        "role": role_from_member(self_mate),
+        "role": member_role,
         "nickname": self_mate.get("name", ""),
         "avatar": self_mate.get("avatar", ""),
     }
@@ -1291,7 +1316,16 @@ async def verify_owner(
     payload = await request_activity(
         headers, team_info, client=client, scope=scope
     )
-    return _verify_payload(payload, owner_qq or "", scanned_qq, headers)
+    result = _verify_payload(payload, owner_qq or "", scanned_qq, headers)
+    if result.get("team_id") is not None and not result.get("role"):
+        result["role"] = await resolve_claim_role(
+            headers,
+            role=None,
+            client=client,
+            scope=scope,
+            require_unique_role=True,
+        )
+    return result
 
 
 async def resolve_claim_role(
@@ -1302,6 +1336,7 @@ async def resolve_claim_role(
     scope: dict,
     fallback_role: dict | None = None,
     on_fallback=None,
+    require_unique_role: bool = False,
 ) -> dict:
     """Read the canonical role from GetRecentRoleList."""
     headers = _headers(headers)
@@ -1318,6 +1353,7 @@ async def resolve_claim_role(
                 scope=scope,
                 fallback_role=clean_fallback or None,
                 on_fallback=on_fallback,
+                require_unique_role=require_unique_role,
             )
     url = "https://bgw.xinyue.qq.com/amp2.RoleSrv/GetRecentRoleList"
     request_headers = {
@@ -1375,15 +1411,21 @@ async def resolve_claim_role(
     if not isinstance(roles, list):
         raise CredentialError("identity", "missing_role")
     if not role:
+        deduped: dict[str, dict] = {}
         for candidate in roles:
             if not isinstance(candidate, dict):
                 continue
             if not isinstance(candidate.get("game_app_id"), str) or not candidate["game_app_id"]:
                 continue
             try:
-                return role_from_member(candidate)
+                parsed = role_from_member(candidate)
             except CredentialError:
                 continue
+            if not require_unique_role:
+                return parsed
+            deduped.setdefault(parsed["role_id"], parsed)
+        if require_unique_role and len(deduped) == 1:
+            return next(iter(deduped.values()))
         raise CredentialError("identity", "missing_role")
     matches = [
         candidate for candidate in roles if isinstance(candidate, dict)
