@@ -6,7 +6,7 @@
 
 支持 `aiocqhttp`（OneBot 11）普通 QQ 群。设置、群绑定和代领操作都在 AstrBot 内的「超核签到管理」页面完成，无需另开管理服务。
 
-> **[快速开始](#快速开始) · [支持范围](#支持范围) · [常用命令](#常用命令) · [提交问题](https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_checkin/issues)**
+> **[快速开始](#快速开始) · [支持范围](#支持范围) · [常用命令](#常用命令) · [提交问题](https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_daily/issues)**
 
 ## 效果图
 
@@ -49,7 +49,7 @@
 
 | 方式 | 操作 |
 | --- | --- |
-| WebUI 仓库安装 | 在插件管理的仓库地址安装入口填写 `https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_checkin` |
+| WebUI 仓库安装 | 在插件管理的仓库地址安装入口填写 `https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_daily` |
 | ZIP 安装 | 按[打包说明](docs/development.md#本地环境与打包)生成插件包，在 WebUI 选择“从文件安装”并上传 |
 
 安装后加载或重载插件，确认插件列表显示已加载。插件市场上架前，请使用以上方式安装。
@@ -177,6 +177,6 @@ AstrBot 的普通插件配置页仅显示 `panel_hint` 入口提示；实际设�
 
 ## 反馈与 License
 
-缺陷、使用问题与贡献建议请提交 [GitHub Issue](https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_checkin/issues)，附插件版本、脱敏后的复现步骤和错误摘要，不提交原始凭证或抓包。
+缺陷、使用问题与贡献建议请提交 [GitHub Issue](https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_daily/issues)，附插件版本、脱敏后的复现步骤和错误摘要，不提交原始凭证或抓包。
 
 Copyright (C) 2026 AsterleedsGuild0。本项目采用 [GNU AGPL v3 或更新版本](LICENSE)（`AGPL-3.0-or-later`），不提供任何担保。修改后通过网络提供服务时，须按许可证向交互用户提供对应源码。logo 由项目维护者原创，随项目以 `AGPL-3.0-or-later` 授权；字体、节假日数据等第三方资源仍保留各自许可，本许可证不代替其授权。
