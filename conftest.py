@@ -1,5 +1,9 @@
+from datetime import datetime
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
 
 PLUGIN_ROOT = Path(__file__).resolve().parent
 if str(PLUGIN_ROOT) not in sys.path:
@@ -45,6 +49,15 @@ TEST_FLOW_MAP = {
     "spend_3280": 521983,
 }
 TEST_ACT_ID = 31015
+TEST_NOW = datetime(2026, 11, 2, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+@pytest.fixture(autouse=True)
+def freeze_activity_test_clock(monkeypatch):
+    """默认时钟与活动夹具同期；各用例可覆盖，结束后由 monkeypatch 还原。"""
+    from core import timeutil
+
+    monkeypatch.setattr(timeutil, "now", lambda: TEST_NOW)
 
 
 def apply_test_activity(store) -> None:

@@ -404,7 +404,7 @@ def test_closing_then_reopening_mode_still_invalidates_old_sessions(tmp_path, mo
         monkeypatch.setattr(plugin, "_cancel_login", delayed_cancel)
         module.request.body = {"group_login_enabled": False}
         closing = asyncio.create_task(plugin.panel_save_settings())
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         plugin.store.update_settings({"group_login_enabled": True})
         assert not await reply(plugin, event(), confirm)
         assert plugin.credentials.get(OWNER) is not None
@@ -450,7 +450,7 @@ def test_confirmation_or_switch_closure_cancels_qr_poll(tmp_path, monkeypatch, a
     async def scenario():
         await collect(plugin.cmd_login(event(group="", text="超核凭证 登录")))
         await reply(plugin, event(group=""), "同意")
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=2)
         if action == "delete":
             confirm, _ = await begin(plugin, event(group=""))
             assert plugin.credentials.get(OWNER) is not None and not cancelled.is_set()

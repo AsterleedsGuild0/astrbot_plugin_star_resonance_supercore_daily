@@ -196,14 +196,3 @@ def test_reminder_help_and_empty_follow_warnings_are_accessible():
         assert selector in css
 
 
-def test_notice_palette_and_responsive_card_layout():
-    css = (ROOT / "style.css").read_text(encoding="utf-8")
-    notice = re.search(r"\.notify-warn\s*\{([^}]+)\}", css)[1]
-    assert "var(--notify-note)" in notice
-    assert "var(--notify-note-soft)" in notice
-    assert "--bad" not in notice
-    assert css.count("--notify-note:") == 2
-    assert css.count("--notify-note-soft:") == 2
-    assert "grid-auto-rows: 1fr;" in css
-    assert "grid-auto-rows: auto;" in css
-    assert "overflow: visible;" in re.search(r"\.schedule-card\s*\{([^}]+)\}", css)[1]

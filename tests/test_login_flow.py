@@ -169,7 +169,7 @@ def test_consent_waits_for_notice_and_does_not_reply_after_cancel(tmp_path, canc
 
         plugin.html_render = render
         reply = asyncio.create_task(collect(plugin.cmd_login(private())))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         assert not plugin._consent_pending("aiocqhttp", OWNER)
         assert await collect(plugin.credential_message(private("同意"))) == []
         assert plugin._login_sessions[OWNER]["task"] is None
@@ -236,7 +236,7 @@ def test_delete_cancels_scan_preventing_late_save(tmp_path, monkeypatch):
     async def scenario():
         await collect(plugin.cmd_login(private()))
         await collect(plugin.credential_message(private("同意")))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         plugin.store.update_settings({"bindings": []})
         assert await confirm_private_delete(plugin)
         assert disposed == [True]

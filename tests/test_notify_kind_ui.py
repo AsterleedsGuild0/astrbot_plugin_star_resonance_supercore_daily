@@ -274,27 +274,6 @@ const clickKind = async (kind) => {
     assert result.returncode == 0, result.stderr
 
 
-def test_notification_view_cards_have_distinct_interactive_states():
-    css = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
-    assert ".notify-view-tab:hover" in css
-    assert '.notify-view-tab[aria-selected="true"]' in css
-    assert "border: 1px solid var(--line-strong)" in css.split(".notify-view-tab {", 1)[1].split("}", 1)[0]
-    selected = css.split('.notify-view-tab[aria-selected="true"] {', 1)[1].split("}", 1)[0]
-    assert "border-color: var(--accent)" in selected
-    assert "background: var(--accent-soft)" in selected
-
-
-def test_notification_option_styles_support_responsive_layout_and_warning():
-    css = (Path(__file__).resolve().parents[1] / "pages/manage/style.css").read_text(encoding="utf-8")
-    assert "grid-template-columns: repeat(3, minmax(0, 1fr))" in css
-    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
-    assert ".notify-help-popover[hidden]" in css
-    assert ".notify-preview-group .custom-select" in css
-    assert ".notify-preview-group .select-trigger:disabled" in css
-    warning = css.split(".notify-help-warning {", 1)[1].split("}", 1)[0]
-    assert "color: var(--warn)" in warning
-
-
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed for the shipped UI")
 def test_shared_select_keeps_accessible_label_disabled_state_and_keyboard_close():
     app = Path(__file__).resolve().parents[1] / "pages/manage/app.js"

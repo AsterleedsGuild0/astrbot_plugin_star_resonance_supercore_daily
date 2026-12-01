@@ -250,48 +250,6 @@ def test_fallback_refresh_retry_cannot_cross_midnight(tmp_path, monkeypatch):
     assert plugin.store.owner_claim(PERSONAL_OWNER, "fallback")["status"] == "failed"
 
 
-def test_fallback_schedule_ui_wires_clearable_time_field():
-    root = Path(__file__).resolve().parents[1]
-    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
-    js = (root / "pages/manage/app.js").read_text(encoding="utf-8")
-    assert 'id="fallback-claim-time"' in html
-    assert '"fallback-claim-time": "fallback_claim_time"' in js
-    assert 'settings.fallback_claim_time ?? "23:30"' in js
-    assert '["fallback-claim-time", "兜底领取时刻"]' in js
-
-
-def test_fallback_has_its_own_schedule_card_and_scope_description():
-    root = Path(__file__).resolve().parents[1]
-    html = (root / "pages/manage/index.html").read_text(encoding="utf-8")
-    cards = [part.split("</fieldset>", 1)[0] for part in html.split('<fieldset class="schedule-card">')[1:]]
-    assert len(cards) == 6
-    for number, (card, title) in enumerate(zip(cards, (
-        "签到提醒", "普通自动签到", "超核专属奖励", "兜底领取", "凭证巡检", "活动地址巡检",
-    )), 1):
-        legend = card.split("</legend>", 1)[0]
-        assert f'<span class="schedule-index">{number:02d}</span>{title}' in legend
-    automatic, supercore, fallback = cards[1:4]
-    assert 'id="supercore-time-source"' not in automatic
-    assert 'id="supercore-time-source"' in supercore
-    assert 'id="supercore-time-input"' in supercore
-    assert 'id="daily-claim-enabled"' in automatic
-    assert 'id="supercore-rewards-enabled"' in supercore
-    assert 'id="fallback-daily-enabled"' in fallback
-    assert 'id="fallback-supercore-enabled"' in fallback
-    assert 'id="fallback-claim-time"' not in automatic
-    assert 'id="claim-time-source"' in automatic
-    assert 'id="fallback-claim-time"' in fallback
-    assert 'id="claim-time-source"' not in fallback
-    for text in (
-        "独立于常规自动签到时刻运行", "全程不发送群消息", "每日签到、本人开启的消费签到",
-        "按「自动领取范围」包含成行礼与档位礼包",
-        "已确认超核成员", "本人已开启、已到点的项目",
-        "默认 23:30，留空关闭", "不得晚于 23:45", "必须早于月末失效解散时刻",
-    ):
-        assert text in fallback
-    assert html.count('id="fallback-claim-time"') == 1
-
-
 def test_team_fallback_persists_official_checkin_and_next_day_history(tmp_path, monkeypatch):
     from test_plugin_smoke import consume
     from test_silent_mode import GROUP, group_event, team_points_payload

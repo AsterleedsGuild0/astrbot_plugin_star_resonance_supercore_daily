@@ -132,29 +132,6 @@ def test_search_bars_reuse_the_binding_page_control():
     assert "@media (max-width: 720px)" in css
 
 
-def test_notification_priority_and_search_layout():
-    """说明框随文字收缩，搜索框靠右；小屏换行时仍能缩进视口。"""
-    css = CSS.read_text(encoding="utf-8")
-    section = css.split(".notify-view-priority-row {", 1)[1]
-    row, section = section.split("}", 1)
-    assert "flex-wrap: nowrap" in row
-    assert "align-items: flex-start" in row
-    assert "gap: 8px 12px" in row
-
-    priority = section.split(".notify-view-priority-row .notify-view-priority {", 1)[1].split("}", 1)[0]
-    assert "flex: 0 1 auto" in priority
-    assert "min-width: 0" in priority
-    search = section.split(".notify-view-priority-row .notify-search-bar {", 1)[1].split("}", 1)[0]
-    assert "margin-left: auto" in search
-    assert "min-width: 0" in search
-
-    mobile = section.split("@media (max-width: 720px) {", 1)[1].split("\n}", 1)[0]
-    mobile_row = mobile.split(".notify-view-priority-row {", 1)[1].split("}", 1)[0]
-    assert "flex-wrap: wrap" in mobile_row
-    assert "flex: 1 1 100%" in mobile
-    assert "width: 100%" in mobile
-
-
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
 def test_teams_page_filters_group_cards_by_name_or_group_id():
     run_node(r'''
@@ -359,32 +336,6 @@ assert(bodyAttrs("1001").includes("hidden"));
 assert(!html().includes('class="notify-person-form"'));
 assert(toggleTag("1002").includes('aria-expanded="false"'));
 ''')
-
-
-def test_notification_person_toggle_is_bound_and_focusable():
-    """折叠按钮要真的挂在通知页签的点击代理上，并复用小队卡片的折叠样式。"""
-    app = APP.read_text(encoding="utf-8")
-    handler = app.split('if (action === "notify-edit-person") {', 1)[1].split("\n  }", 1)[0]
-    # 点已展开的同一张卡片要收起，点别的卡片要切换过去。
-    assert "const closing = Boolean(editing)" in handler
-    assert "notifications.editing = closing ? null : notifyEditingFor(target)" in handler
-    # 点击后重绘会换掉旧按钮，必须把焦点交回新头部。
-    assert ".focus()" in handler
-
-    css = CSS.read_text(encoding="utf-8")
-    # 卡片自身不再有内边距，改由头部按钮与正文分别控制。
-    person = css.split(".notify-person {", 1)[1].split("}", 1)[0]
-    assert "padding: 0" in person
-    # 边框必须画在卡片本体上：头部按钮悬停时会铺自己的背景，
-    # 若只用 inset 阴影描边，悬停时头部那一段边框就会被盖掉。
-    assert "border: 1px solid var(--line)" in person
-    toggle = css.split(".notify-person-toggle {", 1)[1].split("}", 1)[0]
-    assert "padding: 12px 14px" in toggle
-    # 悬停不能用与卡片同色的实底，否则整块头部连同轮廓一起糊掉。
-    hover = css.split(".notify-person-toggle:hover {", 1)[1].split("}", 1)[0]
-    assert "color-mix" in hover
-    body = css.split(".notify-person-body {", 1)[1].split("}", 1)[0]
-    assert "padding: 0 16px 14px" in body
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")

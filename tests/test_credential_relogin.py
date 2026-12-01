@@ -376,7 +376,7 @@ def test_refresh_disposes_old_qr_and_cannot_save_its_late_result(env):
         await asyncio.sleep(0)
         second = env.control.instances[-1]
         assert second is not first
-        await second.ready.wait()
+        await asyncio.wait_for(second.ready.wait(), timeout=1)
         env.control.headers["T-ACCESS-TOKEN"] = "FAKE_FRESH_QR_TOKEN"
         assert (await finish(env, sid, second))["status"] == "saved"
         assert env.plugin.credentials.get(OWNER)["headers"]["T-ACCESS-TOKEN"] == "FAKE_FRESH_QR_TOKEN"

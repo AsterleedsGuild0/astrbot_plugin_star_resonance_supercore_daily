@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from conftest import TEST_FLOW_MAP, apply_test_activity
+from conftest import TEST_FLOW_MAP, TEST_NOW, apply_test_activity
 
 TZ = ZoneInfo("Asia/Shanghai")
-FIXED = datetime(2026, 11, 2, 10, 0, tzinfo=TZ)
+FIXED = TEST_NOW
 
 AT_QQ = "1042"
 LINK = (
@@ -316,6 +316,8 @@ def load_plugin(tmp_path: Path):
     import importlib
 
     module = importlib.import_module(f"{plugin_root.name}.main")
+    # install_stubs 每次重载插件包，新模块也必须使用与 Store 相同的测试时钟。
+    module.timeutil.now = lambda: FIXED
     context = sys.modules["astrbot.api.star"].Context()
     plugin = module.SupercoreCheckin(context)
     from importlib import import_module
