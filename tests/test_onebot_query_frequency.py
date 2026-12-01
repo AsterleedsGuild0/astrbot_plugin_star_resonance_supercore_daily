@@ -262,7 +262,11 @@ def test_next_reminder_filters_departed_members_even_with_warm_panel_cache(tmp_p
 
 def stub_successful_claims(plugin, monkeypatch):
     for team in plugin.store.state["teams"].values():
-        team["server_team_id"] = team["registrant"]
+        count = len(team["members"])
+        team.update(
+            server_team_id=team["registrant"], formation_state="ready",
+            confirmed=True, current_mate=count, limit_mate=count,
+        )
     monkeypatch.setattr(plugin.activity, "claim_daily", AsyncMock(return_value=[{"status": "claimed"}]))
     monkeypatch.setattr(plugin.activity, "claim_team_rewards", AsyncMock(return_value=[{"status": "claimed"}]))
     monkeypatch.setattr(plugin, "_refresh_team", AsyncMock(side_effect=lambda team, members: (team, None)))
