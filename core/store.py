@@ -1660,6 +1660,9 @@ class Store:
             if not removed:
                 continue
             team = copy.deepcopy(current)
+            for member in team["activity_members"].values():
+                member.setdefault("notification_mode", "team")
+            team["auto_registered"] = True
             qqs = {team["activity_members"][key].get("reminder_qq") for key in removed}
             for key in removed:
                 team["activity_members"].pop(key)
@@ -1668,6 +1671,14 @@ class Store:
             team["members"] = [qq for qq in team["members"] if qq not in qqs]
             if team.get("captain_qq") in qqs:
                 team["captain_qq"] = None
+            # 只确认这些成员已离队，余下名单未经重新核验，不能继续催签。
+            team.update(self._formation_fields(current, {
+                "formation_state": "unknown",
+                "current_mate": len(team["activity_members"]),
+                "limit_mate": current.get("limit_mate", MAX_TEAM_MEMBERS),
+            }))
+            team["points_updated"] = False
+            self._day_bucket(team_id)["all_done_sent"] = False
             if team["activity_members"]:
                 self._replace_team(team_id, team)
             else:

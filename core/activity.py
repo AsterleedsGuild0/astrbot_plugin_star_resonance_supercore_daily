@@ -1289,7 +1289,11 @@ class ActivityService:
         snapshot["points_error"] = None
         if not formation.ready(snapshot):
             return
-        key = snapshot["server_team_id"]
+        # 积分按名单位置返回；换人或重排后不能复用旧位置的分数。
+        key = (
+            snapshot["server_team_id"],
+            tuple(snapshot["activity_members"][mid]["uid"] for mid in snapshot["activity_order"]),
+        ) if points_cache is not None else None
         try:
             points = points_cache.get(key) if points_cache is not None else None
             if points is None:

@@ -871,7 +871,7 @@ class SupercoreCheckin(Star):
                 return
             rows = self._usable_credential_rows()
             routing = await self._resolve_credential_routing(rows)
-            points_cache: dict[str, dict] = {}
+            points_cache: dict = {}
             for row in rows:
                 owner = str(row["owner_qq"])
                 route = routing.get(owner) or {}
@@ -965,7 +965,7 @@ class SupercoreCheckin(Star):
             return
         rows = self._usable_credential_rows()
         routing = await self._resolve_credential_routing(rows)
-        points_cache: dict[str, dict] = {}
+        points_cache: dict[str, int] = {}
         latest_attempts = self.store.formation_attempts(today)
         for team in self.store.teams():
             if (
