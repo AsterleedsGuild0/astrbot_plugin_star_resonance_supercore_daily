@@ -179,6 +179,40 @@ def test_new_roster_is_saved_without_erasing_last_known_points_on_outage(env):
     assert env.context.sent == []
 
 
+@pytest.mark.parametrize("total", [0, 23])
+def test_total_only_points_reach_panel_without_member_scores_or_notifications(
+    env, monkeypatch, total,
+):
+    plugin = env.plugin
+    save(plugin, K)
+    enable_success_notice(env, K)
+    roster(env, [K, L, M, N, O], confirm=1)
+    original_query = plugin.activity._query
+    totals = iter([total, total + 7])
+
+    async def query(record, key, team_id=None):
+        if key == "team_points":
+            return {"ret": 0, "status": 0, "no_total": next(totals), "total": 999, "min": 0}
+        return await original_query(record, key, team_id)
+
+    monkeypatch.setattr(plugin.activity, "_query", query)
+    discover(env)
+    team = plugin.store.teams()[0]
+    kind, overview = panel_call(env.module, plugin, "panel_overview")
+    assert kind == "json"
+    assert overview["teams"][0]["points_known"] is True
+    assert overview["teams"][0]["points"] == total
+    assert all(row["points"] is None for row in overview["teams"][0]["members"])
+    kind, synced = panel_call(
+        env.module, plugin, "panel_sync_points", args=(team["team_id"],), body={},
+    )
+    assert kind == "json" and synced["points"] == total + 7
+    current = plugin.store.get_team(team["team_id"])
+    assert all(member.get("points") is None for member in current["activity_members"].values())
+    assert writes(env) == []
+    assert env.context.sent == []
+
+
 def test_last_trusted_roster_and_readiness_survive_a_team_info_network_failure(env):
     save(env.plugin, K)
     roster(env, [K, L, M, N, O], confirm=1)

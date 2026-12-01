@@ -11,6 +11,7 @@ from core.activity import ActivityError, ActivityService, reward_targets
 from core.claims import claim_outcome
 from core.credentials import CredentialError, CredentialStore
 from core.store import Store, TeamError
+from core.reminder import member_rows
 from core.timeutil import TZ
 
 OWNER = "990111001"
@@ -116,6 +117,10 @@ def points(values="2,8,5,3", total=18, *, encoded=True):
         {"ret": 0, "status": 0, "errCode": 0, "points": values, "totalPoint": total},
         encoded,
     )
+
+
+def aggregate_points(total):
+    return envelope({"ret": 0, "status": 0, "no_total": total, "total": 999, "min": 0})
 
 
 def quota(remain=1, *, rewards=None):
@@ -291,6 +296,98 @@ def test_create_decodes_nested_string_and_maps_points_before_display_sort(harnes
         "522109",
         "522121",
     ]
+
+
+@pytest.mark.parametrize("total", [0, 23, "23"])
+def test_create_accepts_aggregate_points_without_inventing_member_scores(harness, total):
+    async def run():
+        harness.save()
+        harness.client.responses.extend([info(), aggregate_points(total)])
+        team = await harness.service.create_team(
+            umo="adapter:GroupMessage:991", platform_id="adapter", group_id="991",
+            registrant=OWNER, group_members=GROUP,
+        )
+        assert harness.store.points(team) == int(total)
+        assert team["points_updated"] is True
+        assert team["points_error"] is None
+        assert team["synced_at"] == harness.clock().isoformat(timespec="seconds")
+        assert all(member.get("points") is None for member in team["activity_members"].values())
+        assert harness.store.day_record(team["team_id"])["last_points"] == {}
+        assert harness.store.member_checkin_days(team["team_id"]) == {}
+
+    asyncio.run(run())
+
+
+def test_aggregate_refresh_clears_stale_member_scores_and_legacy_scores_can_recover(harness):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        baseline = {"401": 2, "402": 8, "403": 5, "404": 3}
+        harness.store.record_daily_baseline(
+            team_id, baseline, at=harness.clock().replace(hour=0),
+        )
+        harness.client.responses.extend([info(), aggregate_points(23)])
+        refreshed = await harness.service.refresh(team_id, GROUP)
+        assert harness.store.points(refreshed) == 23
+        assert refreshed["members"] == team["members"]
+        assert all(member.get("points") is None for member in refreshed["activity_members"].values())
+        rows = member_rows(refreshed, {}, today="2026-11-03", baseline=baseline)
+        assert all(row["points"] is None and row["checkin_status"] == "unknown" for row in rows)
+        assert all(row["source"] != "delta" for row in rows)
+        assert harness.store.day_record(team_id)["last_points"] == {}
+        assert harness.store.member_checkin_days(team_id) == {}
+        restored = Store(harness.store.data_dir, clock=harness.clock).get_team(team_id)
+        assert restored["server_points"] == 23
+        assert all(member.get("points") is None for member in restored["activity_members"].values())
+
+        harness.client.responses.extend([info(), points("4,10,7,5", total=26)])
+        recovered = await harness.service.refresh(team_id, GROUP)
+        assert recovered["server_points"] == 26
+        assert {key: member["points"] for key, member in recovered["activity_members"].items()} == {
+            "401": 4, "402": 10, "403": 7, "404": 5,
+        }
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hour,minute", [(0, 0), (23, 59)])
+def test_aggregate_midnight_read_updates_total_without_creating_member_baseline(
+    harness, hour, minute,
+):
+    async def run():
+        team = await harness.create()
+        team_id = team["team_id"]
+        harness.clock.value = datetime(2026, 11, 4, hour, minute, tzinfo=TZ)
+        harness.store.update_team(team_id, points_updated=False, points_error="network")
+        harness.client.responses.append(aggregate_points(23))
+        refreshed = await harness.service.refresh_baseline(team_id)
+        assert refreshed["server_points"] == 23
+        assert refreshed["points_updated"] is True and refreshed["points_error"] is None
+        assert refreshed["synced_at"] == harness.clock().isoformat(timespec="seconds")
+        assert all(member.get("points") is None for member in refreshed["activity_members"].values())
+        day = harness.store.day_record(team_id, "2026-11-04")
+        assert "baseline" not in day and "baseline_at" not in day
+        assert day["last_points"] == {}
+        assert harness.store.member_checkin_days(team_id) == {}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalid_total", [None, -1, True, 1.5, "bad", ""])
+def test_invalid_aggregate_total_does_not_fall_back_to_other_score_fields(harness, invalid_total):
+    async def run():
+        team = await harness.create()
+        payload = json.loads(points()["data"])
+        payload["no_total"] = invalid_total
+        harness.client.responses.extend([info(), envelope(payload)])
+        refreshed = await harness.service.refresh(team["team_id"], GROUP)
+        assert refreshed["points_updated"] is False and refreshed["points_error"] == "format"
+        assert refreshed["server_points"] == team["server_points"]
+        assert {key: member.get("points") for key, member in refreshed["activity_members"].items()} == {
+            key: member.get("points") for key, member in team["activity_members"].items()
+        }
+
+    asyncio.run(run())
 
 
 def test_claim_daily_success_refreshes_identity_and_confirms_quota(harness):
