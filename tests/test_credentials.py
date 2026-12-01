@@ -958,3 +958,87 @@ def test_v0142_encrypted_credentials_upgrade_compatibility(tmp_path):
     assert "refresh_token" not in store.usable(OWNER)
     assert store.usable(OTHER) is not None
     assert {row["owner_qq"] for row in store.rows()} == {OWNER, OTHER}
+
+
+def test_verify_owner_resolves_unique_role_when_team_snapshot_is_unbound():
+    class SequentialClient:
+        def __init__(self, payloads):
+            self.payloads = list(payloads)
+            self.calls = []
+
+        def post(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            payload = self.payloads.pop(0)
+
+            class Resp:
+                status = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def json(self, content_type=None):
+                    return payload
+
+            return Resp()
+
+    unbound_member = member(
+        partitionName="",
+        partitionId=0,
+        roleName="",
+        roleId="",
+        areaId=0,
+        platId=0,
+    )
+    team_res = {
+        "ret": 0,
+        "data": {
+            "ret": 0,
+            "status": 0,
+            "data": {
+                "exist": 1,
+                "team_id": 123,
+                "team_name": "虚构测试队",
+                "team_mates": [
+                    {"self": 0, "uid": OTHER},
+                    {"self": 1, "uid": OWNER, **unbound_member},
+                ],
+            },
+        },
+    }
+    # Same role_id appearing twice (e.g. iOS + Android) deduplicates to one unique role.
+    ios_dup = {**ROLE, "plat_id": 0, "device": "ios"}
+    client = SequentialClient([team_res, {"ret": 0, "roles": [ios_dup, dict(ROLE)]}])
+    result = asyncio.run(
+        verify_owner(HEADERS, OWNER, scanned_qq=OWNER, client=client, scope=scope())
+    )
+    assert result["verified"] is True
+    assert result["team_id"] == 123
+    assert result["role"] == ios_dup
+    assert len(client.calls) == 2
+    assert "GetRecentRoleList" in client.calls[1][0]
+
+    # Distinct role_ids remain rejected so multi-role accounts are never guessed.
+    second_role = {**ROLE, "role_id": "999888", "role_name": "U2Vjb25kUm9sZQ=="}
+    multi_client = SequentialClient(
+        [team_res, {"ret": 0, "roles": [dict(ROLE), second_role]}]
+    )
+    with pytest.raises(CredentialError) as error:
+        asyncio.run(
+            verify_owner(
+                HEADERS, OWNER, scanned_qq=OWNER, client=multi_client, scope=scope()
+            )
+        )
+    assert error.value.reason == "missing_role"
+
+    # Empty role list also raises missing_role.
+    empty_client = SequentialClient([team_res, {"ret": 0, "roles": []}])
+    with pytest.raises(CredentialError) as error:
+        asyncio.run(
+            verify_owner(
+                HEADERS, OWNER, scanned_qq=OWNER, client=empty_client, scope=scope()
+            )
+        )
+    assert error.value.reason == "missing_role"

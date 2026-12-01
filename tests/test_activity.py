@@ -479,6 +479,50 @@ def test_reward_flows_recorrect_game_app_id_overwritten_by_team_refresh(harness)
     asyncio.run(run())
 
 
+def test_claim_daily_and_refresh_handle_unbound_team_role_via_unique_recent_role(harness):
+    async def run():
+        team = await harness.create()
+        unbound_members = mates()
+        unbound_members[2].update(
+            {
+                "partitionName": "",
+                "partitionId": 0,
+                "roleName": "",
+                "roleId": "",
+                "areaId": 0,
+                "platId": 0,
+            }
+        )
+        ios_dup = {**ROLE, "plat_id": 0, "device": "ios"}
+        harness.client.role_response = {"ret": 0, "roles": [ios_dup, dict(ROLE)]}
+        harness.client.responses.extend([
+            info(members=unbound_members),
+            quota(rewards={"522114": {"remain": 1}}),
+            envelope({"ret": 0}),
+            quota(rewards={"522114": {"remain": 0}}),
+        ])
+        result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert result["status"] == "claimed"
+        assert harness.credentials.usable(OWNER)["role"] == ios_dup
+
+        # Team refresh seeing the same unbound snapshot preserves the verified role.
+        harness.client.responses.extend([
+            info(members=unbound_members),
+            points("0,0,1,0"),
+        ])
+        await harness.service.refresh(team["team_id"], set())
+        assert harness.credentials.usable(OWNER)["role"] == ios_dup
+
+        # Distinct role_ids on an unbound team snapshot must not guess and returns no_role.
+        second_role = {**ROLE, "role_id": "999888", "role_name": "U2Vjb25kUm9sZQ=="}
+        harness.client.role_response = {"ret": 0, "roles": [dict(ROLE), second_role]}
+        harness.client.responses.append(info(members=unbound_members))
+        multi_result = (await harness.service.claim_daily(team["team_id"]))[2]
+        assert multi_result["status"] == "no_role"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("payload,status", [
     ({"ret": 0, "roles": []}, "no_role"),
     ({"ret": 0, "roles": [ROLE, ROLE]}, "no_role"),
