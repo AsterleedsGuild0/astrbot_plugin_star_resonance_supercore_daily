@@ -247,6 +247,10 @@ def test_legacy_v0101_and_v0110_settings_and_state_upgrade_cleanly(tmp_path):
     assert snap_101["bindings"] == [{"platform_id": "bot-main", "group_id": "990100001"}]
     assert snap_101["claim_time_source"] == "derive"
     assert snap_101["auto_team_rewards"] is True
+    assert "monthly_summary_time" not in snap_101
+    assert "monthly_summary_time" not in json.loads(
+        upgraded_101.settings_path.read_text(encoding="utf-8")
+    )
     assert upgraded_101.snapshot()["claims"] == {}
     assert upgraded_101.snapshot()["notices"] == {}
 
@@ -521,11 +525,11 @@ def test_bindings_limit_applies_after_deduplication(tmp_path):
     assert store.settings_snapshot()["bindings"] == saved
 
 
-def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
+def test_member_checkin_days_ignore_calibration_and_other_months(tmp_path):
     store, clock = make_store(tmp_path)
     team = create(store)
     team_id = team["team_id"]
-    assert store.monthly_checkins(team_id) == 0
+    assert store.member_checkin_days(team_id) == {}
     store.mark_done(team_id, "1001")
     store.mark_done(team_id, "1001")
     store.join_team(team_id, "1002")
@@ -534,37 +538,32 @@ def test_monthly_checkins_ignore_calibration_and_other_months(tmp_path):
     store.mark_done(team_id, "1001")
     clock.value = datetime(2026, 11, 3, 10, 1, tzinfo=TZ)
     store.calibrate(team_id, 100)
-    assert store.monthly_checkins(team_id) == 3
     assert store.manual_points(store.get_team(team_id)) == 100
     store.state["days"]["2026-10-31"] = {team_id: {"done": {"1001": {}}}}
     store.state["days"]["2026-12-01"] = {team_id: {"done": {"1001": {}}}}
     store.state["days"]["2026-11-01"] = {"other-team": {"done": {"2001": {}}}}
-    assert store.monthly_checkins(team_id) == 3
     assert store.member_checkin_days(team_id) == {"1001": 2, "1002": 1}
-    assert store.monthly_checkins("missing") == 0
+    assert store.member_checkin_days("missing") == {}
     assert store.unmark_done(team_id, "1001")
-    assert store.monthly_checkins(team_id) == 2
+    assert store.member_checkin_days(team_id) == {"1001": 1, "1002": 1}
     clock.value = datetime(2026, 12, 1, 10, 0, tzinfo=TZ)
-    assert store.monthly_checkins(team_id) == 0
+    assert store.member_checkin_days(team_id) == {}
     assert store.state["teams"] == store.state["days"] == {}
 
 
-def test_goal_tier_congrats_and_monthly_summary_defaults_and_persist(tmp_path):
+def test_goal_and_tier_congrats_defaults_and_persist(tmp_path):
     store, clock = make_store(tmp_path)
     team = create(store)
     assert "congrats_sent" not in team
     assert team["goal_points"] == 100
     assert team["tier_congrats_sent"] == []
-    assert team["monthly_summary_sent"] is False
     with pytest.raises(TeamError):
         store.set_goal(team["team_id"], 80)
     store.set_goal(team["team_id"], 200)
     store.mark_tier_congrats_sent(team["team_id"], [10, 50])
-    store.mark_monthly_summary_sent(team["team_id"])
     restored = Store(tmp_path, clock=clock).get_team(team["team_id"])
     assert restored["goal_points"] == 200
     assert restored["tier_congrats_sent"] == [10, 50]
-    assert restored["monthly_summary_sent"] is True
 
 
 def test_legacy_congrats_sent_stripped_and_new_fields_migrated(tmp_path):
@@ -574,14 +573,16 @@ def test_legacy_congrats_sent_stripped_and_new_fields_migrated(tmp_path):
     state["teams"][team["team_id"]]["congrats_sent"] = True
     state["teams"][team["team_id"]].pop("goal_points", None)
     state["teams"][team["team_id"]].pop("tier_congrats_sent", None)
-    state["teams"][team["team_id"]].pop("monthly_summary_sent", None)
+    state["teams"][team["team_id"]]["monthly_summary_sent"] = True
     store.state_path.write_text(json.dumps(state), encoding="utf-8")
     restored = Store(tmp_path, clock=clock)
     saved = restored.get_team(team["team_id"])
     assert "congrats_sent" not in saved
     assert saved["goal_points"] == 100
     assert saved["tier_congrats_sent"] == []
-    assert saved["monthly_summary_sent"] is False
+    assert "monthly_summary_sent" not in saved
+    persisted = json.loads(restored.state_path.read_text(encoding="utf-8"))
+    assert "monthly_summary_sent" not in persisted["teams"][team["team_id"]]
 
 def test_legacy_team_link_is_stripped_on_load_and_activity_url_rejects_query(tmp_path):
     store, clock = make_store(tmp_path)
@@ -606,13 +607,14 @@ def test_schedule_settings_normalize_optional_jobs_and_flow_map(tmp_path):
     store, _ = make_store(tmp_path)
     saved = store.update_settings({
         "claim_before_minutes": 15,
-        "monthly_summary_time": "9:05",
+        "month_end_reset_time": "9:05",
+        "fallback_claim_time": "",
         "daily_task_time": "18:30",
         "activity_flow_map": {"paid_checkin": 522115},
         "web_theme": "dark",
     })
     assert saved["claim_before_minutes"] == 15
-    assert saved["monthly_summary_time"] == "09:05"
+    assert saved["month_end_reset_time"] == "09:05"
     assert "daily_task_time" not in saved
     assert saved["activity_flow_map"]["paid_checkin"] == 522115
     # 只保留传入的键：代码里没有内置编号，不再自动补齐其它流程。

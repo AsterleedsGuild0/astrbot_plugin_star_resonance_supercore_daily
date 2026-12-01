@@ -1275,7 +1275,7 @@ def test_set_activity_url_command_works_in_private_and_unbound_group(tmp_path, m
     assert plugin.store.settings_snapshot()["activity_url"] == url
 
 
-def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path):
+def test_month_end_reset_time_is_configurable(tmp_path):
     module, plugin, _ = load_plugin(tmp_path)
     settings = plugin.store.settings_snapshot()
     assert settings["month_end_reset_time"] == "23:59"
@@ -1292,13 +1292,6 @@ def test_month_end_reset_time_is_configurable_and_ordered_after_summary(tmp_path
     # 留空表示不重置
     plugin.store.update_settings({"month_end_reset_time": ""})
     assert plugin._next_month_end_reset(datetime(2026, 11, 2, 10, 0, tzinfo=TZ)) is None
-
-    # 月末总结必须早于重置
-    for summary, reset in (("23:59", "23:59"), ("23:00", "12:00")):
-        with pytest.raises(module.SettingsError):
-            plugin.store.update_settings(
-                {"monthly_summary_time": summary, "month_end_reset_time": reset}
-            )
 
 
 def test_credential_check_schedule_defaults_and_interval(tmp_path):

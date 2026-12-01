@@ -1492,63 +1492,6 @@ def test_issue12_reward_goal_controls_reminders_and_unclaimed_notices(
     asyncio.run(scenario())
 
 
-def test_monthly_summary_refreshes_pending_personal_checkin(tmp_path, monkeypatch):
-    module, plugin, _, http, _ = setup(tmp_path, monkeypatch, day=30)
-
-    async def scenario():
-        team = await create(plugin)
-        http.daily_qualified = False
-        await plugin.activity.claim_daily(team["team_id"], slot="09:50", day="2026-11-30")
-        assert plugin.store.member_checkin_days(team["team_id"]) == {}
-
-        http.daily_qualified = True
-        http.daily_done.add(OWNER)
-        noon = datetime(2026, 11, 30, 12, 0, tzinfo=TZ)
-        monkeypatch.setattr(module.timeutil, "now", lambda: noon)
-        plugin.store._clock = lambda: noon
-        plugin.activity.clock = lambda: noon
-        rendered = []
-
-        async def capture(card):
-            rendered.append(card[1])
-            return None
-
-        monkeypatch.setattr(plugin, "_render_card", capture)
-        await plugin._run_monthly_summary()
-        owner = next(row for row in rendered[0]["members"] if row["member_id"] == "11")
-        assert owner["days"] == 1
-        assert rendered[0]["monthly_checkins"] == 1
-
-    asyncio.run(scenario())
-
-
-def test_issue12_monthly_summary_at_end_day_noon_once_per_server_team(
-    tmp_path, monkeypatch
-):
-    module, plugin, context, http, _ = setup(tmp_path, monkeypatch, day=30)
-    http.scores = "15,25,10,8"  # total 58 (< 100, still receives monthly summary)
-
-    async def scenario():
-        team = await create(plugin)
-        # 验证 _next_summary 计算为活动结束日 12:00
-        morning = datetime(2026, 11, 30, 10, 0, tzinfo=TZ)
-        assert plugin._next_summary(morning) == datetime(2026, 11, 30, 12, 0, tzinfo=TZ)
-        afternoon = datetime(2026, 11, 30, 12, 1, tzinfo=TZ)
-        assert plugin._next_summary(afternoon) is None
-
-        await plugin._run_monthly_summary()
-        assert len(context.sent) == 1
-        text = texts(module, context.sent[-1][1])
-        assert "本月集结助力总结：总积分 58 分（达成 10 / 50 分档）" in text
-        assert plugin.store.get_team(team["team_id"])["monthly_summary_sent"] is True
-
-        # 每个小队只发一次
-        await plugin._run_monthly_summary()
-        assert len(context.sent) == 1
-
-    asyncio.run(scenario())
-
-
 def test_status_card_splits_goal_and_next_tier_captions(tmp_path, monkeypatch):
     module, plugin, _, _, _ = setup(tmp_path, monkeypatch, day=8)
 

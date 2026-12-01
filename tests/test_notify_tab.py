@@ -56,7 +56,7 @@ def test_panel_notifications_reports_schedule_switches_and_kinds(
         assert schedule["reminder_times"] == ["10:00", "17:00", "21:00"]
         assert schedule["claim_times"] == ["09:50", "16:50", "20:50"]
         assert schedule["next_reminder"] and schedule["next_claim"]
-        assert schedule["monthly_summary_time"] == "12:00"
+        assert "monthly_summary_time" not in schedule
         assert schedule["month_end_reset_time"] == "23:59"
         assert schedule["activity_link_check_times"] == ["12:00", "18:00"]
         assert schedule["card_theme"] == "light"
@@ -67,6 +67,7 @@ def test_panel_notifications_reports_schedule_switches_and_kinds(
         assert groups == ["queue", "delivery", "quiet", "failure", "kinds"]
         assert all(item["label"] and item["note"] for item in payload["person_groups"])
         assert any(item["id"] == "checkin_success" for item in payload["kinds"])
+        assert all(item["id"] != "monthly_summary" for item in payload["kinds"])
 
         plugin.store.update_settings({"notify_link_missing": False})
         payload = (await plugin.panel_notifications())[1]

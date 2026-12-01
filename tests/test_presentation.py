@@ -243,8 +243,7 @@ def test_milestone_progress_uses_current_threshold_interval(points, fills):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("summary", [False, True])
-def test_cards_render_flat_milestones_without_personal_claim_details(theme, summary):
+def test_cards_render_flat_milestones_without_personal_claim_details(theme):
     member = {
         "label": "活动<昵称>",
         "group_label": "群内<昵称>",
@@ -258,7 +257,6 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         "activity_avatar_data": "data:image/jpeg;base64,Yg==",
         "done": True,
         "checkin_status": "done",
-        "days": 3,
         "source": "server",
         "source_label": "官方记录",
         "gift_label": "CLAIM_DETAIL_SENTINEL",
@@ -283,11 +281,8 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         "caption": "下一档 200 分，还差 75 分",
         "projection": "",
         "source_note": "服务器",
-        "monthly_checkins": 3,
         "goal_points": 100,
         "goal_reached": True,
-        "top_tier": 100,
-        "tiers_reached_label": "已达成 10 / 50 / 100 分档",
         "gifts": rewards.gift_metadata(embedded=True),
         "gift_claimers": [
             {"name": "群内<昵称>", "initial": "群", "avatar_data": "data:image/jpeg;base64,YQ==", "state": "claimed"},
@@ -296,8 +291,7 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         "tiers": tiers,
         "notes": ["GENERIC_CLAIM_ADVICE_SENTINEL"],
     }
-    templates = cards.MONTHLY_SUMMARY_TEMPLATES if summary else cards.STATUS_TEMPLATES
-    html = SandboxedEnvironment().from_string(templates[theme]).render(**data)
+    html = SandboxedEnvironment().from_string(cards.STATUS_TEMPLATES[theme]).render(**data)
     body = html.split("<body>", 1)[1]
     rows = re.findall(r'<li class="milestone is-([^"]+)"[^>]*>(.*?)</li>', body, re.S)
     assert [state for state, _ in rows] == [
@@ -341,7 +335,6 @@ def test_cards_render_flat_milestones_without_personal_claim_details(theme, summ
         'class="avatar activity-avatar"'
     )
     assert "本人资格" not in body
-    assert ('class="member-days">3</span>' in body) is summary
 
 
 @pytest.mark.parametrize("status", ["done", "pending", "unknown"])

@@ -369,39 +369,19 @@ def test_all_sections_filtered_is_silent_and_retains_pending(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
-def test_monthly_summary_gate_does_not_book_when_disabled(tmp_path, monkeypatch):
-    module, plugin, context, _, _ = setup(tmp_path, monkeypatch, day=9)
-    bind(plugin, GROUP_A)
-    set_bot_members(module, plugin, {GROUP_A: members(OWNER)})
-
-    async def scenario():
-        team = await create(plugin)
-        plugin.store.set_notify_muted(PLATFORM, GROUP_A, "monthly_summary", True)
-        context.sent.clear()
-        await plugin._run_monthly_summary()
-        assert context.sent == []
-        assert not plugin.store.get_team(team["team_id"])["monthly_summary_sent"]
-        plugin.store.set_notify_muted(PLATFORM, GROUP_A, "monthly_summary", False)
-        await plugin._run_monthly_summary()
-        assert len(sent_to(context, GROUP_A)) == 1
-        assert plugin.store.get_team(team["team_id"])["monthly_summary_sent"]
-
-    asyncio.run(scenario())
-
-
 def test_panel_lists_all_kinds_and_independent_group_settings(tmp_path, monkeypatch):
     module, plugin, _, _, _ = setup(tmp_path, monkeypatch, day=9)
     bind(plugin, GROUP_A, GROUP_B)
     module.request.username = "admin"
 
     async def scenario():
-        module.request.body = {"platform_id": PLATFORM, "group_id": GROUP_A, "kind": "monthly_summary", "muted": True}
+        module.request.body = {"platform_id": PLATFORM, "group_id": GROUP_A, "kind": "tier_congrats", "muted": True}
         assert (await plugin.panel_group_notify())[0] == "json"
         data = (await plugin.panel_notifications())[1]
         assert {item["id"] for item in data["kinds"]} == {item["id"] for item in notify.NOTIFY_KINDS}
         assert all({"id", "label", "note", "group_only", "user_level", "admin_only", "accounting"} <= item.keys() for item in data["kinds"])
         groups = {row["group_id"]: row for row in data["groups"]}
-        assert groups[GROUP_A]["disabled"] == ["monthly_summary"]
+        assert groups[GROUP_A]["disabled"] == ["tier_congrats"]
         assert groups[GROUP_B]["disabled"] == []
         assert data["switches"] == {"notify_link_missing": True}
         module.request.body["kind"] = "link_missing"

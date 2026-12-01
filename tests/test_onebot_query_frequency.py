@@ -287,22 +287,6 @@ def test_daily_and_team_reward_refreshes_share_one_query_per_group(tmp_path, mon
     asyncio.run(scenario())
 
 
-def test_monthly_summary_reuses_group_and_bot_checks(tmp_path, monkeypatch):
-    _, plugin, context, bot = setup(tmp_path, monkeypatch)
-    stub_successful_claims(plugin, monkeypatch)
-
-    async def scenario():
-        await plugin._run_monthly_summary()
-        assert counts(bot)["get_group_member_list"] == 1
-        assert counts(bot)["get_login_info"] == 1
-        assert len(context.sent) == 2
-        await plugin._run_monthly_summary()
-        assert counts(bot)["get_group_member_list"] == 1
-        assert len(context.sent) == 2
-
-    asyncio.run(scenario())
-
-
 def test_subscription_write_still_checks_fresh_members(tmp_path, monkeypatch):
     _, plugin, _, bot = setup(tmp_path, monkeypatch)
 

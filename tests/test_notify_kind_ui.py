@@ -56,7 +56,6 @@ const kinds = [
   {id: "invalid_credential", label: "凭证失效提示", user_level: true, admin_only: true},
   {id: "failure", label: "个人失败提醒", user_level: true},
   {id: "supercore_failure", label: "超核奖励失败", user_level: true},
-  {id: "monthly_summary", label: "月度总结"},
   {id: "link_missing", label: "活动链接缺失提醒"},
 ];
 const groups = [

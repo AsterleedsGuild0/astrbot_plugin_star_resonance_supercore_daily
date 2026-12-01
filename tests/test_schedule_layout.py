@@ -47,7 +47,7 @@ def schedule_cards():
 
 def test_all_schedule_cards_share_description_controls_and_footer_structure():
     cards = schedule_cards()
-    assert len(cards) == 7
+    assert len(cards) == 6
     for card in cards:
         assert [node.tag for node in card] == ["legend", "div"]
         body = card[1]
@@ -64,14 +64,14 @@ def test_all_schedule_cards_share_description_controls_and_footer_structure():
             assert "hidden" in notes[0].attrib
 
 
-def test_credential_check_card_is_sixth_and_keeps_controls_inline():
+def test_credential_check_card_is_fifth_and_keeps_controls_inline():
     source = (ROOT / "index.html").read_text(encoding="utf-8")
     cards = schedule_cards()
     assert re.findall(r'<span class="schedule-index">(\d{2})</span>', source) == [
-        "01", "02", "03", "04", "05", "06", "07"
+        "01", "02", "03", "04", "05", "06"
     ]
-    credential = cards[5]
-    assert '<legend><span class="schedule-index">06</span>凭证巡检</legend>' in source
+    credential = cards[4]
+    assert '<legend><span class="schedule-index">05</span>凭证巡检</legend>' in source
     controls = credential[1][1]
     row = controls[0]
     assert has_class(row, "schedule-enable-row")
@@ -104,7 +104,7 @@ def test_credential_check_card_is_sixth_and_keeps_controls_inline():
     (0, "time-input", "time-list"),
     (1, "claim-time-input", "claim-time-list"),
     (2, "supercore-time-input", "supercore-time-list"),
-    (6, "link-check-input", "link-check-list"),
+    (5, "link-check-input", "link-check-list"),
 ])
 def test_saved_times_follow_the_picker_in_the_footer(card_index, input_id, list_id):
     body = schedule_cards()[card_index][1]
