@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cards, claims, notify, rewards, timeutil
+from . import cards, claims, formation, notify, rewards, timeutil
 
 REMINDER_MARKER = "【超核签到】"
 
@@ -141,6 +141,9 @@ def member_rows(
                     else:
                         source_label = "积分异常"
             done = checkin == "done"
+            if not formation.ready(team):
+                checkin, done, source = "unknown", False, ""
+                source_label = formation.label(team)
         else:
             manual = done_map.get(qq)
             server = (server_done or {}).get(qq)
@@ -428,7 +431,7 @@ def compose_status_card(
     now: datetime,
     rows: list[dict[str, Any]],
     member_labels: dict[str, str],
-    points: int,
+    points: int | None,
     settings: dict[str, Any],
     notes: list[str],
     baseline_early: bool = False,
@@ -438,6 +441,7 @@ def compose_status_card(
     supercore_rewards_today: dict[str, dict[str, Any]] | None = None,
     holidays_dir: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    points = points or 0
     today = timeutil.today(now)
     start = settings.get("activity_start") or ""
     end = settings.get("activity_end") or ""
@@ -537,6 +541,10 @@ def compose_status_card(
         else f"目标 {goal_points} 分（差 {goal_points - points} 分）"
     )
     projection = ""
+    points_known = team.get("server_team_id") is None or team.get("server_points") is not None
+    if not points_known:
+        caption = "积分待同步"
+        goal_caption = f"目标 {goal_points} 分"
     if projected is not None:
         projection = f"全勤到活动结束约 {projected} 分"
         reachable = max(tiers_reached(projected), default=0)
@@ -568,13 +576,18 @@ def compose_status_card(
         "team_name": team.get("name") or "超核小队",
         "date_label": date_label(today),
         "day_index": day_index(team.get("formed_on", ""), today),
+        "formation_caption": (
+            f"首次确认开队第 {day_index(team.get('formed_on', ''), today)} 天"
+            if team.get("formation_state") == "ready"
+            else formation.label(team)
+        ) if team.get("server_team_id") is not None else f"成行第 {day_index(team.get('formed_on', ''), today)} 天",
         "members": members,
         "roster_title": roster_title,
         "done": sum(bool(row.get("done")) for row in rows),
         "total": len(rows),
         "all_done": all_done,
         "server_mode": bool(team.get("server_team_id")),
-        "points": points,
+        "points": points if points_known else "—",
         "goal_points": goal_points,
         "goal_reached": goal_reached,
         "gifts": gifts,

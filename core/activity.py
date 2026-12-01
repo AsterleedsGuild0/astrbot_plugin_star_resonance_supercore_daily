@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from astrbot.api import logger
 
-from . import timeutil
+from . import formation, timeutil
 from .claims import (
     AUTOMATIC_REWARD_TASKS,
     CONDITIONAL_PANEL_TASKS,
@@ -41,6 +41,7 @@ _MESSAGES = {
     "activity": "活动服务器未返回成功结果，已保留最近一次成功数据。",
     "team_mismatch": "凭证所属队伍或账号与本小队不一致，未更新数据。",
     "no_team": "凭证所属账号尚无活动小队，未登记或更新小队。",
+    "team_not_ready": "小队尚未确认可签到，请等待满员并由队长手动开队后再试。",
     "duplicate_team": "这个服务器队伍已登记，请联系群管理员。",
     "missing_team": "小队不存在。",
     "storage": "活动数据或凭证保存失败，请联系管理员。",
@@ -228,7 +229,7 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         or not 1 <= len(raw_members) <= MAX_TEAM_MEMBERS
     ):
         raise ActivityError("format")
-    members, order, uids, dates, selves = {}, [], set(), [], []
+    members, order, uids, selves = {}, [], set(), []
     identity = None
     for raw in raw_members:
         if not isinstance(raw, dict):
@@ -291,7 +292,6 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         members[member_id] = member
         order.append(member_id)
         uids.add(uid)
-        dates.append(stamp)
     is_wx_pending = (
         record["headers"].get("T-ACCOUNT-TYPE") == "wx"
         and bool(record.get("pending_identity"))
@@ -310,7 +310,7 @@ def _team_snapshot(business: dict, record: dict) -> dict:
         "server_team_id": server_id,
         "activity_members": members,
         "activity_order": order,
-        "formed_on": timeutil.today(min(dates)),
+        **formation.snapshot(team, len(members), MAX_TEAM_MEMBERS),
         "identity": identity,
     }
 
@@ -808,6 +808,17 @@ class ActivityService:
                 await claim_guard(record)
             self._require_claim_batch()
             self._require_current_credential(record)
+            allowed = self.scope()["allowed"]
+            if flow_id in {
+                allowed.get(key)
+                for key in ("daily_checkin", "paid_checkin", "team_gift", *REWARD_POINT_KEYS.values())
+            }:
+                registered = self.store.get_team(team_id) if team_id else next((
+                    team for team in self.store.teams()
+                    if str(team.get("server_team_id")) == str(record.get("team_id"))
+                ), None)
+                if registered is not None and not formation.ready(registered):
+                    raise ActivityError("team_not_ready")
             if fallback_day is not None and not timeutil.within_claim_day(
                 self.clock(), fallback_day,
                 self.store.settings_snapshot().get("month_end_reset_time") or "",
@@ -1255,16 +1266,43 @@ class ActivityService:
                 return None
             identity = snapshot.pop("identity")
             if identity is None:
-                raise ActivityError("missing_role")
-            key = snapshot["server_team_id"]
+                uid = next(item["uid"] for item in business["data"]["team_mates"] if item["self"] == 1)
+                member = next(mate for mate in snapshot["activity_members"].values() if mate["uid"] == uid)
+                identity = {
+                    "team_id": snapshot["server_team_id"], "team_name": None,
+                    "role": record.get("role") or {}, "nickname": member["name"],
+                    "avatar": member["avatar"],
+                }
+                if uid != owner_qq:
+                    identity["new_owner_qq"] = uid
+            if not identity.get("role") and record.get("role"):
+                identity = {**identity, "role": record["role"]}
+            await self._read_snapshot_points(record, snapshot, points_cache=points_cache)
+            self._apply_identity_update(owner_qq, record, identity)
+            return snapshot
+
+    async def _read_snapshot_points(
+        self, record: dict, snapshot: dict, team_id: str | None = None,
+        *, points_cache: dict | None = None,
+    ) -> None:
+        snapshot["points_updated"] = False
+        snapshot["points_error"] = None
+        if not formation.ready(snapshot):
+            return
+        key = snapshot["server_team_id"]
+        try:
             points = points_cache.get(key) if points_cache is not None else None
             if points is None:
-                points = await self._query(record, "team_points")
+                points = await self._query(record, "team_points", team_id)
                 if points_cache is not None:
                     points_cache[key] = points
             _attach_points(snapshot, points, self.clock())
-            self._apply_identity_update(owner_qq, record, identity)
-            return snapshot
+            snapshot["points_updated"] = True
+        except ActivityError as error:
+            if error.code not in {"network", "format", "activity"}:
+                raise
+            # 名单与开队状态已经核验；积分暂不可读不能让整支队伍消失。
+            snapshot["points_error"] = error.code
 
     async def check_no_team_credential(self, owner_qq: str) -> dict | None:
         """对「无小队」凭证读一次 522109；若已加入小队则更新身份（微信同步迁移所有者）并返回新记录。"""
@@ -1446,10 +1484,7 @@ class ActivityService:
             current = self._team(team_id)
             if current.get("server_team_id") not in (None, snapshot["server_team_id"]):
                 raise ActivityError("team_mismatch")
-        business = await self._query(
-            record, "team_points", team_id
-        )
-        _attach_points(snapshot, business, self.clock())
+        await self._read_snapshot_points(record, snapshot, team_id)
         identity = snapshot.pop("identity")
         if identity is not None:
             if not identity.get("role") and record.get("role"):
@@ -1635,6 +1670,8 @@ class ActivityService:
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return team
+            if not formation.ready(team):
+                return team
             at = self.clock().astimezone(timeutil.TZ)
             today = timeutil.today(at)
             month = timeutil.month_of(at)
@@ -1802,6 +1839,8 @@ class ActivityService:
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return results
+            if not formation.ready(team):
+                return results
             states = dict(team.get("gift_states", {}))
             at = self._claim_batch_time()
             claim_day = day or timeutil.today(at)
@@ -1900,7 +1939,11 @@ class ActivityService:
                             business = await self._query(
                                 record, "team_info", team_id
                             )
-                            identity = _team_snapshot(business, record)["identity"]
+                            snapshot = _team_snapshot(business, record)
+                            self.store.record_team_formation(team_id, snapshot)
+                            if not formation.ready(snapshot):
+                                raise ActivityError("team_not_ready")
+                            identity = snapshot["identity"]
                             if identity is None:
                                 raise ActivityError("missing_role")
                             resolved_role, constant_channel = await self._claim_role_info(
@@ -2008,7 +2051,10 @@ class ActivityService:
                             else:
                                 raise ActivityError("storage") from None
                         except ActivityError as error:
-                            if error.code == "missing_role":
+                            if error.code == "team_not_ready":
+                                result["status"] = "team_not_ready"
+                                state["checkin"] = "unknown"
+                            elif error.code == "missing_role":
                                 result["status"] = "no_role"
                             elif error.code == "recent_role_unavailable":
                                 result["status"] = "recent_role_unavailable"
@@ -2068,6 +2114,7 @@ class ActivityService:
         team_id: str | None = None,
         fallback: bool = False,
         manual: bool = False,
+        silent: bool = False,
         claim_guard=None,
     ) -> dict:
         """Run selected panel tasks with the owner's own credential and owner lock.
@@ -2110,20 +2157,19 @@ class ActivityService:
                 raise error
             return {
                 "no_credential": "no_credential",
+                "team_not_ready": "team_not_ready",
                 "missing_role": "no_role",
                 "recent_role_unavailable": "recent_role_unavailable",
                 "invalid_credential": "invalid_credential",
             }.get(error.code, "failed")
 
-        supercore_only = all(
-            task in SUPERCORE_REWARD_TASK_IDS for task in selected
-        )
+        team_only = all(task in formation.TEAM_TASKS for task in selected)
         record = self.credentials.usable(owner_qq)
-        if record is None or (not supercore_only and record.get("team_id") is None):
+        if record is None or (team_only and record.get("team_id") is None):
             alt = self.credentials.usable_for_initiator(owner_qq)
-            if alt is not None and (supercore_only or alt.get("team_id") is not None):
+            if alt is not None and (not team_only or alt.get("team_id") is not None):
                 record = alt
-        if record is None or (not supercore_only and record.get("team_id") is None):
+        if record is None or (team_only and record.get("team_id") is None):
             for task in selected:
                 finish(task, "no_credential")
             return result
@@ -2157,7 +2203,7 @@ class ActivityService:
                 if record is None or record["authorization_id"] != authorization_id:
                     raise ActivityError("no_credential")
                 record, quota = await self._panel_prepare(
-                    record, team_id, require_team=not supercore_only
+                    record, team_id, require_team=team_only
                 )
                 actual_owner = str(record["owner_qq"])
                 result["owner_qq"] = actual_owner
@@ -2223,6 +2269,9 @@ class ActivityService:
                 if on_progress is not None:
                     on_progress(task, None)
                 try:
+                    if task in formation.TEAM_TASKS and not record.get("_team_ready", False):
+                        finish(task, "team_not_ready")
+                        continue
                     flows = [int(allowed[key]) for key in _TASK_KEYS[task]]
                     if task in CONDITIONAL_PANEL_TASKS:
                         points = 0
@@ -2296,7 +2345,7 @@ class ActivityService:
             if member_id is not None:
                 self._panel_persist(
                     team_id, member_id, result["tasks"], quota, record, at,
-                    initial_quota=initial_quota, notify_receipts=not fallback,
+                    initial_quota=initial_quota, notify_receipts=not (fallback or silent),
                 )
             return result
 
@@ -2329,9 +2378,11 @@ class ActivityService:
             team = self._team(team_id)
             if team.get("server_team_id") is None:
                 return []
+            if not formation.ready(team):
+                return []
             authorizations = self._team_authorizations(team)
             targets = reward_targets(
-                points=self.store.points(team),
+                points=self.store.points(team) or 0,
                 day=moment.day,
                 gift_flow=self.optional_flow("team_gift"),
                 tier_flows=self.tier_flows(),
@@ -2495,7 +2546,7 @@ class ActivityService:
                     member_id, plan, "no_credential", at, skipped=skipped
                 )
             try:
-                record, quota = await self._panel_prepare(record, team_id)
+                record, quota = await self._panel_prepare(record, team_id, require_team=False)
             except CredentialError as error:
                 if error.category in {"network", "activity"}:
                     return self._panel_abort(
@@ -2538,6 +2589,11 @@ class ActivityService:
                 )
 
             for index, (task, flow_ids) in enumerate(plan):
+                if task in formation.TEAM_TASKS and not record.get("_team_ready", False):
+                    results.append(self._panel_result(member_id, task, "team_not_ready", at))
+                    if on_progress is not None:
+                        on_progress(task, "team_not_ready")
+                    continue
                 if not self._claim_batch_valid():
                     results.extend(
                         self._panel_result(member_id, rest, "failed", at)
@@ -2628,7 +2684,7 @@ class ActivityService:
         条件去换一个 40006。返回空列表表示当前没有可领取项。
         """
         targets = reward_targets(
-            points=self.store.points(team),
+            points=self.store.points(team) or 0,
             day=at.day,
             gift_flow=self.optional_flow("team_gift") if task == "team_gift" else None,
             tier_flows=self.tier_flows() if task == "team_point_tiers" else {},
@@ -2667,14 +2723,33 @@ class ActivityService:
             fresh = self.credentials.usable(owner)
             if not updated or fresh is None:
                 raise ActivityError("no_credential")
+            fresh["_team_ready"] = False
             quota = await self._query(fresh, "quota", team_id)
             return fresh, quota
         business = await self._query(record, "team_info", team_id)
-        identity = _team_snapshot(business, record)["identity"]
+        snapshot = _team_snapshot(business, record)
+        registered_id = team_id
+        if registered_id is None:
+            registered_id = next((
+                team["team_id"] for team in self.store.teams()
+                if team.get("server_team_id") == snapshot["server_team_id"]
+            ), None)
+        if registered_id is not None:
+            self.store.record_team_formation(registered_id, snapshot)
+        if require_team and not formation.ready(snapshot):
+            raise ActivityError("team_not_ready")
+        identity = snapshot["identity"]
+        has_team_self = identity is not None
         if identity is None:
-            raise ActivityError("missing_role")
+            if require_team or formation.ready(snapshot):
+                raise ActivityError("missing_role")
+            identity = {
+                "team_id": record.get("team_id"), "team_name": record.get("team_name"),
+                "role": record.get("role") or {}, "nickname": record.get("nickname", ""),
+                "avatar": record.get("avatar", ""),
+            }
         resolved_role, constant_channel = await self._claim_role_info(
-            record, identity["role"], team_id, has_team_self=True
+            record, identity["role"], team_id, has_team_self=has_team_self
         )
         if constant_channel is None:
             identity["role"] = resolved_role
@@ -2695,6 +2770,7 @@ class ActivityService:
                 "avatar": identity["avatar"],
                 "_channel_constant_fallback": constant_channel,
             }
+        fresh["_team_ready"] = formation.ready(snapshot)
         quota = await self._query(fresh, "quota", team_id)
         if team_id is not None:
             self._used(fresh)
@@ -3063,6 +3139,8 @@ class ActivityService:
             )[0]
         else:
             state = previous
+        if not formation.ready(team):
+            state["checkin"] = "unknown"
         # 面板代领成功后，按档位写当天台账：随后的提醒才能回执「已代为领取」。
         # 只认 claimed，与定时任务同一口径。用刚算出的 state，不读旧快照。
         panel_claimed = self._panel_claimed_receipts(

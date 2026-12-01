@@ -519,6 +519,7 @@ function projection(team) {
 }
 
 function progressCaption(team) {
+  if (team.points_known === false) return '<p class="progress-caption">积分待同步</p>';
   const goal = TIERS.includes(Number(team.goal_points)) ? Number(team.goal_points) : 100;
   const goalReached = team.goal_reached ?? Number(team.points || 0) >= goal;
   const lines = [
@@ -633,6 +634,7 @@ function statusChip(team) {
   const goalReached = team.goal_reached ?? Number(team.points || 0) >= goal;
   const pending = team.members.filter((member) => member.qq && member.reminder_enabled !== false && (team.server_team_id ? member.checkin_status === "pending" : !member.done)).length;
   if (!team.bound) return `<span class="chip chip-muted">${ICONS.bellOff}群已解除绑定</span>`;
+  if (team.formation_label && team.formation_state !== "ready") return `<span class="chip chip-muted">${ICONS.dot}${esc(team.formation_label)}</span>`;
   if (goalReached) {
     return `<span class="chip chip-ok">${ICONS.check}目标 <span class="num">${goal}</span> 分已达标</span>`;
   }
@@ -1021,7 +1023,7 @@ function renderTeam(team) {
   const bodyId = domId("team-body", team.team_id);
   const header = `<span class="team-title">
       <span class="team-name">${esc(team.name || "未命名小队")}</span>
-      <span class="team-meta">成行第 <span class="num">${team.day_index}</span> 天 · ${team.server_team_id ? "已绑定活动队伍" : "手动小队"}</span>
+      <span class="team-meta">${team.formation_label ? team.formation_state === "ready" ? `首次确认开队第 <span class="num">${team.day_index}</span> 天` : esc(team.formation_label) : `成行第 <span class="num">${team.day_index}</span> 天`} · ${team.server_team_id ? "已绑定活动队伍" : "手动小队"}</span>
     </span><span class="team-head-side">${statusChip(team)}</span>`;
   return `<article class="team${team.server_team_id ? " server-team" : ""}${team.bound ? "" : " is-unbound"}${collapsed ? " is-collapsed" : ""}" data-team="${esc(team.team_id)}">
     <header class="team-head"><h3 class="card-heading">${collapseHeader("team", team.team_id, team.name || "小队", collapsed, bodyId, header)}</h3></header>
@@ -1033,7 +1035,7 @@ function renderTeam(team) {
         ${mappingEditor(team)}
       </div>
       <div class="progress-block">
-        <div class="points"><span class="points-value">${team.points}</span><span class="points-unit">分</span>
+        <div class="points"><span class="points-value">${team.points_known === false ? "—" : team.points}</span><span class="points-unit">分</span>
           <span class="points-note">${syncNote(team)}</span>
           ${state.syncing === team.team_id ? "" : `<button class="btn btn-quiet btn-small" type="button" data-action="sync" data-team="${esc(team.team_id)}" ${state.refreshing.has(team.team_id) ? "disabled" : ""}>${state.refreshing.has(team.team_id) ? "正在刷新…" : team.server_team_id ? "从活动服务器刷新" : "同步积分"}</button>`}</div>
         ${syncForm(team)}

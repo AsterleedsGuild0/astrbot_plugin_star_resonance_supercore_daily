@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 from astrbot.api import logger
 
-from . import notify, rewards, timeutil
+from . import formation, notify, rewards, timeutil
 from .claims import SUPERCORE_REWARD_DEFAULTS, SUPERCORE_REWARD_TASK_IDS
 
 STATE_SCHEMA_VERSION = 1
@@ -1744,6 +1744,43 @@ class Store:
         self.state["teams"][team_id] = team
         self._remember_team(team)
         self._save_state()
+    def _formation_fields(self, current: dict, snapshot: dict) -> dict:
+        now = self._clock().astimezone(timeutil.TZ).isoformat(timespec="seconds")
+        state = snapshot.get("formation_state", "unknown")
+        observed = current.get("ready_observed_at") or ""
+        waiting = bool(current.get("formation_waiting"))
+        catchup = current.get("formation_catchup_day") or ""
+        if state == "ready":
+            observed = observed or now
+            if waiting:
+                catchup = timeutil.today(self._clock())
+            waiting = False
+        else:
+            waiting = True
+        return {
+            "formation_state": state,
+            "current_mate": snapshot.get("current_mate", len(snapshot.get("activity_members", {}))),
+            "limit_mate": snapshot.get("limit_mate", MAX_TEAM_MEMBERS),
+            "confirmed": snapshot.get("confirmed", False),
+            "ready_observed_at": observed,
+            "formed_on": observed[:10],
+            "formed_on_source": "observed" if observed else "",
+            "formation_waiting": waiting,
+            "formation_catchup_day": catchup,
+        }
+
+    def record_team_formation(self, team_id: str, snapshot: dict) -> None:
+        with self._locked(write=True):
+            team = self.state["teams"].get(team_id)
+            if team is None or team.get("server_team_id") != snapshot["server_team_id"]:
+                raise TeamError("服务器队伍与已绑定的小队不一致")
+            fields = self._formation_fields(team, snapshot)
+            if any(team.get(key) != value for key, value in fields.items()):
+                team.update(fields)
+                if not formation.ready(team):
+                    self._day_bucket(team_id)["all_done_sent"] = False
+                self._save_state()
+
 
     def _activity_team(
         self,
@@ -1765,6 +1802,30 @@ class Store:
         team = copy.deepcopy(current)
         previous = team.get("activity_members", {})
         team.update(copy.deepcopy(snapshot))
+        team.update(self._formation_fields(current, snapshot))
+        if not snapshot.get("points_updated", "server_points" in snapshot):
+            team.setdefault("server_points", None)
+            team.setdefault("synced_at", None)
+            old_by_uid = {mate["uid"]: mate for mate in previous.values()}
+            for member in team.get("activity_members", {}).values():
+                old = old_by_uid.get(member["uid"], {})
+                if "points" in old:
+                    member["points"] = old["points"]
+        old_roster = {mate["uid"] for mate in previous.values()}
+        new_roster = {mate["uid"] for mate in team.get("activity_members", {}).values()}
+        if old_roster != new_roster or not formation.ready(team):
+            self._day_bucket(team_id)["all_done_sent"] = False
+        reused_ids = {
+            key for key, mate in previous.items()
+            if key in team["activity_members"]
+            and mate["uid"] != team["activity_members"][key]["uid"]
+        }
+        if reused_ids:
+            for day in self.state["days"].values():
+                bucket = day.get(team_id, {})
+                for field in ("baseline", "last_points", "verified"):
+                    for key in reused_ids:
+                        bucket.get(field, {}).pop(key, None)
         team.pop("link", None)
         present = _group_qqs(group_members)
         used: set[str] = set()
@@ -1878,9 +1939,13 @@ class Store:
         now_dt = self._clock()
         month = timeutil.month_of(now_dt)
         previous_gifts = team.get("gift_states", {})
+        previous_gifts_by_uid = {
+            mate["uid"]: previous_gifts.get(key, {})
+            for key, mate in previous.items()
+        }
         team["gift_states"] = {
-            member_id: previous_gifts[member_id]
-            if previous_gifts.get(member_id, {}).get("month") == month
+            member_id: previous_gifts_by_uid[member["uid"]]
+            if previous_gifts_by_uid.get(member["uid"], {}).get("month") == month
             else {
                 "status": "unopened" if now_dt.day < 8 else "unknown",
                 "checkin": "unknown",
@@ -1890,7 +1955,7 @@ class Store:
                     str(points): "unknown" for points in (10, 50, 100, 200, 300)
                 },
             }
-            for member_id in team["activity_order"]
+            for member_id, member in members.items()
         }
         team.setdefault("pending_invalid_owners", [])
         return team
@@ -1902,6 +1967,8 @@ class Store:
         *,
         as_baseline: bool = False,
     ) -> None:
+        if team.get("points_updated") is False:
+            return
         synced_at = str(team.get("synced_at") or "")
         day = synced_at[:10] or timeutil.today(self._clock())
         bucket = self._day_bucket(team_id, day)
@@ -2441,6 +2508,8 @@ class Store:
             team = self.state["teams"].get(team_id)
             if team is None:
                 raise TeamError("小队不存在")
+            if not formation.ready(team):
+                raise TeamError(formation.label(team))
             if team.get("server_team_id") is not None and source not in {"self", "admin"}:
                 raise TeamError("服务器签到状态只能通过活动查询更新")
             bucket = self._day_bucket(team_id)
@@ -2523,6 +2592,8 @@ class Store:
                 "status": "pending",
                 "at": self._clock().isoformat(timespec="seconds"),
             }
+            if str(slot).startswith("formation:"):
+                slots[str(slot)]["source"] = "formation"
             self._save_state()
             return True
 
@@ -2547,6 +2618,8 @@ class Store:
             }
             if slot == "fallback":
                 slots[str(slot)]["source"] = "fallback"
+            elif slot.startswith("formation:"):
+                slots[str(slot)]["source"] = "formation"
             if tasks is not None:
                 slots[str(slot)]["tasks"] = [
                     {"task": row["task"], "status": row["status"]}
@@ -2620,6 +2693,30 @@ class Store:
                         )
                 result[owner] = latest
             return result
+
+    def formation_attempts(self, day: str) -> dict[str, str]:
+        """含进行中的补领，避免跨半小时时段或重启后过快重试。"""
+        with self._locked():
+            return {
+                owner: max((
+                    entry["at"] for entry in slots.values()
+                    if entry.get("source") == "formation"
+                ), default="")
+                for owner, slots in self.state["claims"].get(day, {}).items()
+            }
+
+    def owner_notifiable_rewards(self, owner: str, day: str) -> dict[str, str]:
+        with self._locked():
+            result: dict[str, str] = {}
+            slots = self.state["claims"].get(day, {}).get(str(owner), {})
+            for entry in sorted(slots.values(), key=lambda row: str(row.get("at") or "")):
+                if entry.get("source") == "formation":
+                    continue
+                for key, status in (entry.get("rewards") or {}).items():
+                    if status != "already" or result.get(key) != "claimed":
+                        result[key] = status
+            return result
+
 
     def last_fallback_claims(self) -> dict[str, dict]:
         """保留本期最近一次兜底详情供次日查看，不混入今日签到状态。"""
@@ -3037,13 +3134,14 @@ class Store:
                         days[member_id] = days.get(member_id, 0) + 1
             return days
 
-    def points(self, team: dict[str, Any]) -> int:
+    def points(self, team: dict[str, Any]) -> int | None:
         """服务器累计分不随手动“已签”增加；旧小队保持手动口径。"""
         with self._locked():
             if team["team_id"] not in self.state["teams"]:
                 return 0
             if team.get("server_team_id") is not None:
-                return int(team.get("server_points", 0))
+                value = team.get("server_points")
+                return int(value) if value is not None else None
             return self.manual_points(team)
 
     def manual_points(self, team: dict[str, Any]) -> int:

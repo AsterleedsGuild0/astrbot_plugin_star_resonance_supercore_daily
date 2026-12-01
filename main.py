@@ -19,7 +19,7 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
-from .core import avatars, binding, cards, notify, permissions, reminder, rewards, timeutil
+from .core import avatars, binding, cards, formation, notify, permissions, reminder, rewards, timeutil
 from .core.activity import ActivityError, ActivityService, claim_batch, silent_batch
 from .core.activity_parser import (
     ActivityParseError,
@@ -945,6 +945,86 @@ class SupercoreCheckin(Star):
                         "[超核签到] stage=team_discovery code=%s",
                         error.code if isinstance(error, ActivityError) else "storage_or_conflict",
                     )
+            await self._run_formation_catchups()
+
+    @silent_batch
+    @claim_batch
+    async def _run_formation_catchups(self, team_id: str | None = None) -> None:
+        """只有已观察到等待开队的队伍才补领；不调用任何消息出口。"""
+        at = self.activity._claim_batch_time()
+        settings = self._activity_settings(at)
+        due = [slot for slot in self._claim_times() if slot < at.strftime("%H:%M")]
+        if (
+            not settings["daily_claim_enabled"] or not due
+            or not self._activity_active(timeutil.now(), settings)
+        ):
+            return
+        today = timeutil.today(at)
+        daily_flow = (settings.get("activity_flow_map") or {}).get("daily_checkin")
+        if not daily_flow:
+            return
+        rows = self._usable_credential_rows()
+        routing = await self._resolve_credential_routing(rows)
+        points_cache: dict[str, dict] = {}
+        latest_attempts = self.store.formation_attempts(today)
+        for team in self.store.teams():
+            if (
+                team_id is not None and team["team_id"] != team_id
+                or not formation.ready(team)
+                or team.get("formation_catchup_day") != today
+                or not self.store.is_bound(team["platform_id"], team["group_id"])
+            ):
+                continue
+            uids = {mate["uid"] for mate in team.get("activity_members", {}).values()}
+            settled = True
+            for row in rows:
+                owner = str(row["owner_qq"])
+                if owner not in uids or (routing.get(owner) or {}).get("claim_mode") == "inactive":
+                    continue
+                if self.store.flow_conclusion(owner, int(daily_flow), today) in {"claimed", "already"}:
+                    continue
+                attempted = latest_attempts.get(owner)
+                if (
+                    attempted
+                    and at - datetime.fromisoformat(attempted) < timedelta(minutes=30)
+                ):
+                    settled = False
+                    continue
+                if not self.activity._claim_batch_valid():
+                    return
+                half_hour = at.replace(minute=at.minute // 30 * 30).strftime("%H:%M")
+                slot = f"formation:{team['server_team_id']}:{half_hour}"
+                if not self.store.begin_owner_claim(owner, slot, day=today):
+                    settled = False
+                    continue
+                tasks = ["daily_checkin"]
+                if settings.get("auto_team_rewards"):
+                    tasks.extend(AUTOMATIC_REWARD_TASKS)
+                try:
+                    result = await self.activity.claim_one_owner(
+                        owner, tasks=tasks, points_cache=points_cache,
+                        team_id=team["team_id"], silent=True,
+                        claim_guard=self._require_auto_claim_scope,
+                    )
+                    if not self.activity._claim_batch_valid():
+                        return
+                    self.store.finish_owner_claim(
+                        owner, slot, result["status"], day=today,
+                        tasks=result.get("tasks"), rewards=result.get("rewards"),
+                    )
+                    settled = settled and result["status"] in {"claimed", "already", "invalid_credential"}
+                except (ActivityError, CredentialError, TeamError) as error:
+                    if not self.activity._claim_batch_valid():
+                        return
+                    self.store.finish_owner_claim(owner, slot, "failed", day=today)
+                    settled = False
+                    logger.info(
+                        "[超核签到] stage=formation_catchup code=%s",
+                        getattr(error, "code", "storage_or_conflict"),
+                    )
+            current = self.store.get_team(team["team_id"])
+            if settled and current and formation.ready(current):
+                self.store.update_team(team["team_id"], formation_catchup_day="")
 
 
     def _next_month_end_reset(self, now: datetime) -> datetime | None:
@@ -1191,6 +1271,8 @@ class SupercoreCheckin(Star):
             refreshed = await self.activity.refresh(
                 team["team_id"], all_members, owner_qq=owner_qq, slot=slot
             )
+            await self._run_formation_catchups(refreshed["team_id"])
+            refreshed = self.store.get_team(refreshed["team_id"]) or refreshed
             return refreshed, None
         except (ActivityError, TeamError) as exc:
             code = exc.code if isinstance(exc, ActivityError) else "team_conflict"
@@ -2641,8 +2723,10 @@ class SupercoreCheckin(Star):
         except (TeamError, ActivityError) as exc:
             yield event.plain_result(self._activity_error_reply(exc, umo))
             return
+        points = self.store.points(team)
+        score = f"{points} 分" if points is not None else "待同步"
         yield event.plain_result(
-            f"已登记活动小队，小队积分 {self.store.points(team)} 分。"
+            f"已登记活动小队，小队积分 {score}。"
             f"已自动加入 {len(team['members'])} 名对应队员。"
             f"未对应的活动队员可先查看 {self._cmd(umo, '状态')}，"
             f"再发送 {self._cmd(umo, '对应 <序号> @某人')}。"
@@ -2681,6 +2765,12 @@ class SupercoreCheckin(Star):
         if error:
             yield event.plain_result(error)
             return
+        if team.get("points_updated") is False:
+            state = formation.label(team) if not formation.ready(team) else "积分暂不可读"
+            last = self.store.points(team)
+            previous = f"；保留上次积分 {last} 分" if last is not None else ""
+            yield event.plain_result(f"已更新小队名单，{state}{previous}。")
+            return
         team = await self._refresh_gifts(team)
         yield event.plain_result(
             f"已从活动服务器刷新，小队积分 {self.store.points(team)} 分。"
@@ -2704,6 +2794,9 @@ class SupercoreCheckin(Star):
             return
         updated = self.store.set_goal(team["team_id"], int(goal))
         points = self.store.points(updated)
+        if points is None:
+            yield event.plain_result(f"已将小队奖励目标设为 {goal} 分（积分待同步）。")
+            return
         if points >= goal:
             yield event.plain_result(
                 f"已将小队奖励目标设为 {goal} 分（当前 {points} 分，已达标，本月暂停签到提醒）。"
@@ -2869,6 +2962,8 @@ class SupercoreCheckin(Star):
         return bool(record and str(record.get("team_id")) == str(server_team_id))
 
     async def _confirm_checkin(self, team, sender):
+        if not formation.ready(team):
+            return formation.label(team)
         if team.get("server_team_id") is None:
             self.store.mark_done(team["team_id"], sender, "manual")
             return "已记录：今天已签到"
@@ -3805,8 +3900,9 @@ class SupercoreCheckin(Star):
             )
             return
         done = sum(row["done"] for row in rows)
+        score = f"{points} 分" if points is not None else "积分待同步"
         yield event.plain_result(
-            f"{team.get('name') or '小队'} 今日已签 {done}/{len(rows)} 人 · 小队 {points} 分"
+            f"{team.get('name') or '小队'} 今日已签 {done}/{len(rows)} 人 · 小队 {score}"
             + ("\n" + "\n".join(fallback_notes) if fallback_notes else "")
         )
 
@@ -4076,6 +4172,8 @@ class SupercoreCheckin(Star):
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
             ):
                 continue
+            if not formation.ready(team):
+                continue
             day = self.store.day_record(team["team_id"], today)
             if slot in day.get("claim_slots", []):
                 continue
@@ -4116,6 +4214,8 @@ class SupercoreCheckin(Star):
                 team.get("server_team_id") is None
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
             ):
+                continue
+            if not formation.ready(team):
                 continue
             day = self.store.day_record(team["team_id"], today)
             if slot in day.get("reward_slots", []):
@@ -4391,6 +4491,12 @@ class SupercoreCheckin(Star):
         for row in usable_rows:
             owner = str(row.get("owner_qq") or "")
             info = routing.get(owner)
+            registered = next((
+                team for team in self.store.teams()
+                if str(team.get("server_team_id")) == str(row.get("team_id"))
+            ), None)
+            if registered is not None and not formation.ready(registered):
+                continue
             if (
                 info
                 and info["claim_mode"] == "personal"
@@ -4711,7 +4817,7 @@ class SupercoreCheckin(Star):
         targets = await self._personal_claim_targets()
         for owner, notify_qq, platform_id, group_id in targets:
             latest = today_claims.get(owner)
-            if not isinstance(latest, dict) or latest.get("source") == "fallback":
+            if not isinstance(latest, dict) or latest.get("source") in {"fallback", "formation"}:
                 continue
             status = str(latest.get("status") or "")
             if status in store_module.PERSONAL_FAILURE_KINDS:
@@ -4793,9 +4899,9 @@ class SupercoreCheckin(Star):
         effective = prefs if prefs.get("reminder_windows") or prefs.get("workday_dnd") else owner_prefs
         if not timeutil.can_mention_member(now_dt, effective):
             return
-        entry = self.store.owner_claims_today(today).get(owner, {})
+        notifiable = self.store.owner_notifiable_rewards(owner, today)
         claimed = [
-            key for key, status in entry.get("rewards", {}).items()
+            key for key, status in notifiable.items()
             if status == "claimed"
             and (key == "gift" or key in {str(tier) for tier in rewards.TIER_VALUES})
             and not self.store.notice_sent(owner, f"reward:{key}", day=today)
@@ -5031,6 +5137,8 @@ class SupercoreCheckin(Star):
                 team.get("server_team_id") is None
                 or not self.store.is_bound(team["platform_id"], team["group_id"])
             ):
+                continue
+            if not formation.ready(team):
                 continue
             claimed_any = False
             for member_id in team.get("activity_order", []):
@@ -5844,7 +5952,7 @@ class SupercoreCheckin(Star):
             baseline=baseline, points_dropped=set(day.get("points_dropped") or []),
         )
         queue = self._reminder_queue(team)
-        points = self.store.points(team)
+        points = self.store.points(team) or 0
         sent_tiers = {int(v) for v in (team.get("tier_congrats_sent") or [])
                       if str(v).isdigit() and int(v) in rewards.TIER_VALUES}
         crossed = [tier for tier in rewards.TIER_VALUES if points >= tier and tier not in sent_tiers]
@@ -5888,6 +5996,7 @@ class SupercoreCheckin(Star):
             return
         platform_id = str(team["platform_id"])
         day = self.store.day_record(team["team_id"], today)
+        ready = formation.ready(team)
         current = self.store.get_team(team["team_id"]) or team
         present = {str(item.get("user_id")) for item in members}
         allow = self._group_mention_filter(team, queue, group_id, now_dt)
@@ -5903,7 +6012,7 @@ class SupercoreCheckin(Star):
         reward_rows, claimed_rows = self._reward_notice_targets(
             team=team, day=day, points=points, today=today, now_dt=now_dt,
             present_ids=present, allow_mention=allow,
-        )
+        ) if ready else ([], [])
 
         def filter_rows(kind, entries):
             return [(key, label, targets) for key, label, qqs in entries
@@ -5920,7 +6029,7 @@ class SupercoreCheckin(Star):
 
         # 各段只在业务前提满足时收集，群/个人门禁已在这里或 filter_rows 中应用。
         sections: list[tuple[str, list[Any]]] = []
-        if self._notify_enabled("checkin", platform_id, group_id) and not goal_reached and not all_done and not day["all_done_sent"]:
+        if ready and self._notify_enabled("checkin", platform_id, group_id) and not goal_reached and not all_done and not day["all_done_sent"]:
             if here_pending:
                 fragment: list[Any] = [Comp.Plain("今天尚未签到：")]
                 fragment.extend(Comp.At(qq=qq) for qq in here_pending)
@@ -5934,7 +6043,7 @@ class SupercoreCheckin(Star):
                     f"今天仍有队员尚未签到（{reason}），完成后发送 "
                     + self._cmd(team["umo"], "已签") + " 刷新状态。"
                 )]))
-        if registered and all_done and not goal_reached and not day["all_done_sent"] and self._notify_enabled("all_done", platform_id, group_id):
+        if ready and registered and all_done and not goal_reached and not day["all_done_sent"] and self._notify_enabled("all_done", platform_id, group_id):
             sections.append(("all_done", [Comp.Plain("今日全员已签，今天不再催签。")]))
         for kind, entries in (("auto_claimed", claimed_rows), ("rewards", reward_rows)):
             for _, label, qqs in entries:
@@ -5947,7 +6056,7 @@ class SupercoreCheckin(Star):
             fragment.extend(Comp.At(qq=qq) for qq in dict.fromkeys(invalid.values()))
             sections.append(("invalid_credential", fragment))
 
-        checkin_enabled = self._notify_enabled("checkin", platform_id, group_id)
+        checkin_enabled = ready and self._notify_enabled("checkin", platform_id, group_id)
         if registered:
             include_card = (checkin_enabled and not day["all_done_sent"] and not goal_reached
                             and not (pending and not queued)
@@ -6028,6 +6137,8 @@ class SupercoreCheckin(Star):
         crossed_tiers: list[int],
         settings: dict[str, Any],
     ) -> None:
+        if not formation.ready(team):
+            return
         if team.get("notifications_enabled") is False:
             return
         platform_id = str(team["platform_id"])
@@ -6339,10 +6450,10 @@ class SupercoreCheckin(Star):
                         team["platform_id"], member.get("uid") or qq
                     )
                 )
-            reward_rows = rewards.tier_metadata(points, embedded=True)
+            reward_rows = rewards.tier_metadata(points or 0, embedded=True)
             if team.get("server_team_id") is not None:
                 gift_claimers, tier_claimers = reminder.build_reward_claimers(
-                    members, points, gift_opened=now.day >= 8
+                    members, points or 0, gift_opened=now.day >= 8
                 )
             else:
                 gift_claimers, tier_claimers = [], {}
@@ -6360,11 +6471,14 @@ class SupercoreCheckin(Star):
                             "registrant",
                             "formed_on",
                             "server_team_id",
+                            "formation_state", "current_mate", "limit_mate", "ready_observed_at",
                         )
                     },
                     "group_name": names.get(pair),
                     "bound": self.store.is_bound(*pair),
                     "day_index": reminder.day_index(team.get("formed_on", ""), today),
+                    "formation_label": formation.label(team) if team.get("server_team_id") is not None else "",
+                    "points_known": team.get("server_team_id") is None or team.get("server_points") is not None,
                     "points": points,
                     "points_source": "server"
                     if team.get("server_team_id") is not None
@@ -6391,16 +6505,16 @@ class SupercoreCheckin(Star):
                         if team.get("goal_points") in rewards.TIER_VALUES
                         else 100
                     ),
-                    "goal_reached": points
+                    "goal_reached": points is not None and points
                     >= (
                         int(team.get("goal_points") or 100)
                         if team.get("goal_points") in rewards.TIER_VALUES
                         else 100
                     ),
-                    "tiers_reached": reminder.tiers_reached(points),
+                    "tiers_reached": reminder.tiers_reached(points or 0),
                     "next_tier": next(
                         (tier for tier in rewards.TIER_VALUES if points < tier), None
-                    ),
+                    ) if points is not None else None,
                     "members": members,
                     "done_today": sum(member["done"] for member in members),
                     "member_count": len(members),
@@ -6764,7 +6878,7 @@ class SupercoreCheckin(Star):
         return json_response(
             {
                 "goal_points": updated["goal_points"],
-                "goal_reached": points >= updated["goal_points"],
+                "goal_reached": points is not None and points >= updated["goal_points"],
             }
         )
 
