@@ -2,7 +2,7 @@ name: astrbot_plugin_star_resonance_supercore_checkin
 display_name: 星痕共鸣超核签到
 short_desc: 超核签到与专属奖励代领、群提醒和小队状态卡片
 desc: 星痕共鸣超核活动签到助手。使用本人凭证自动领取每日签到、已开启的消费签到及符合资格的小队成行礼、积分档位礼包和超核专属奖励。支持小队群提醒、状态卡片与独立成员文字查询。活动链接、群绑定、定时、通知、凭证及管理员代领均在插件管理页面中设置。
-version: v0.29.16
+version: v0.30.0
 author: AsterleedsGuild0
 repo: https://github.com/AsterleedsGuild0/astrbot_plugin_star_resonance_supercore_daily
 support_platforms:

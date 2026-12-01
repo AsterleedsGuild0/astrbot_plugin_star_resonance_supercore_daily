@@ -280,24 +280,7 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">05</span>月末总结</legend>
-                <div class="schedule-card-content">
-                  <p class="section-note">每月最后一天发送本期小队总结卡片；到失效时间解散本期小队并清空活动地址。活动周期固定为每月 1 日至月末。</p>
-                  <div class="schedule-controls">
-                    <div class="field-row">
-                      <label class="field"><span>总结时间</span><input type="time" id="monthly-summary-time" step="60" /></label>
-                      <label class="field"><span>失效与解散</span><input type="time" id="month-end-reset-time" step="60" /></label>
-                    </div>
-                  </div>
-                  <div class="schedule-footer">
-                    <small class="field-note">默认 12:00 与 23:59；总结留空则不发送，失效留空则不重置。失效时刻必须晚于总结时刻。</small>
-                    <p class="notify-warn" id="monthly-notify-note" hidden></p>
-                  </div>
-                </div>
-              </fieldset>
-
-              <fieldset class="schedule-card">
-                <legend><span class="schedule-index">06</span>凭证巡检</legend>
+                <legend><span class="schedule-index">05</span>凭证巡检</legend>
                 <div class="schedule-card-content">
                   <p class="section-note">默认关闭。开启后按设定间隔检查所有已验证且未标记失效的凭证；确认失效后沿用现有流程标记并提醒。网络错误不会标记凭证失效。每轮会在随机波动范围内偏移，避免固定间隔形成明显的自动化特征，但仍会按凭证数量产生请求，请留意请求量。</p>
                   <div class="schedule-controls">
@@ -326,7 +309,7 @@
               </fieldset>
 
               <fieldset class="schedule-card">
-                <legend><span class="schedule-index">07</span>活动地址巡检</legend>
+                <legend><span class="schedule-index">06</span>活动地址巡检</legend>
                 <div class="schedule-card-content">
                   <p class="section-note">每天按下列时刻检查活动地址是否已设置；地址为空时私聊 Bot 管理员提醒，已设置则静默。</p>
                   <div class="schedule-controls">
@@ -356,11 +339,12 @@
           <form class="settings" id="settings-form" novalidate>
             <fieldset class="field-group settings-block">
               <legend>每月活动网址</legend>
-              <p class="section-note">必须设置本期超核活动 URL。每月最后一天 23:59 自动解散小队并清空地址；下一期请先更新 URL，再创建小队。</p>
+              <p class="section-note">必须设置本期超核活动 URL。每月最后一天按自动清空时间解散本期小队并清空地址，默认 23:59，留空关闭；下一期请先更新 URL，再创建小队。</p>
               <div class="url-row">
                 <label class="field field-wide" for="activity-url"><span>活动 URL</span><input type="url" id="activity-url" inputmode="url" spellcheck="false" required /></label>
                 <button class="btn btn-primary" type="button" id="activity-parse">保存并解析</button>
                 <button class="btn btn-danger-quiet" type="button" id="activity-clear">清空地址</button>
+                <label class="field activity-reset-time"><span>自动清空时间</span><input type="time" id="month-end-reset-time" step="60" data-empty-label="已关闭" data-clear-label="关闭自动清空" data-floating="true" /></label>
               </div>
               <small id="activity-parse-status" class="field-note">设置本期活动 URL 后点「保存并解析」，插件会抓取活动页并自动写入 actId、活动时间与全部流程编号。</small>
               <div class="flow-map-groups" id="flow-map-list"></div>

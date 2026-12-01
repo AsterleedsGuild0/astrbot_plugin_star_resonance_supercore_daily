@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.29.16"
+PLUGIN_VERSION = "v0.30.0"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -498,11 +498,6 @@ class SupercoreCheckin(Star):
                     self._run_baseline,
                 ),
                 ScheduledTask(
-                    "monthly_summary",
-                    self._next_summary,
-                    self._run_monthly_summary,
-                ),
-                ScheduledTask(
                     "supercore_rewards",
                     self._next_supercore_reward_time,
                     self._run_supercore_rewards,
@@ -804,17 +799,6 @@ class SupercoreCheckin(Star):
         except ActivityNotConfigured:
             return False
         return True
-
-    def _next_summary(self, now: datetime) -> datetime | None:
-        value = self.store.settings_snapshot().get("monthly_summary_time") or ""
-        parsed = timeutil.parse_hhmm(value)
-        if parsed is None:
-            return None
-        _, end = timeutil.month_bounds(now)
-        target = end.replace(hour=parsed[0], minute=parsed[1])
-        if now.date() == end.date() and now >= target:
-            return None
-        return timeutil.month_end_fire(now, value)
 
     def _next_supercore_reward_time(self, now: datetime) -> datetime | None:
         settings = self.store.settings_snapshot()
@@ -5980,56 +5964,6 @@ class SupercoreCheckin(Star):
                 self.store.mark_reward_notices_sent(
                     team["team_id"], tier_unconfirmed, today
                 )
-    @_onebot_query_batch
-    async def _run_monthly_summary(self) -> None:
-        for team in self.store.teams():
-            if (
-                team.get("server_team_id") is None
-                or team.get("monthly_summary_sent")
-                or not self.store.is_bound(team["platform_id"], team["group_id"])
-                or not self._notify_enabled("monthly_summary", str(team["platform_id"]), str(team["group_id"]))
-            ):
-                continue
-            members = await self._cached_group_members(
-                team["platform_id"], team["group_id"]
-            )
-            self_id = await self._cached_self_id(team["platform_id"])
-            if not membership_check(members, self_id, team)[0]:
-                continue
-            team, _ = await self._refresh_team(team, members)
-            team = await self._refresh_gifts(team, reuse_today_claim=True)
-            points = self.store.points(team)
-            card = await self._render_card(
-                reminder.compose_monthly_summary_card(
-                    team=team,
-                    today=timeutil.today(),
-                    points=points,
-                    member_days=self.store.member_checkin_days(team["team_id"]),
-                    member_labels=self._member_labels(members),
-                    settings=self._activity_settings(),
-                    credential_owners=self._credential_owners(team),
-                    usable_credential_owners=self._usable_credential_owners(team),
-                )
-            )
-            reached = reminder.tiers_reached(points)
-            reached_text = (
-                f"达成 {' / '.join(str(t) for t in reached)} 分档"
-                if reached
-                else "未达成积分档位"
-            )
-            chain: list[Any] = [
-                Comp.Plain(
-                    f"{reminder.REMINDER_MARKER}{team.get('name') or '小队'}\n本月集结助力总结：总积分 {points} 分（{reached_text}）\n"
-                )
-            ]
-            if card:
-                chain.append(
-                    Comp.Image.fromURL(card)
-                    if card.startswith("http")
-                    else Comp.Image.fromFileSystem(card)
-                )
-            if await self._send_chain(team["umo"], chain):
-                self.store.mark_monthly_summary_sent(team["team_id"])
     # ---------------------------------------------------------------- 管理面板
 
     @staticmethod
@@ -6330,7 +6264,6 @@ class SupercoreCheckin(Star):
                     "members": members,
                     "done_today": sum(member["done"] for member in members),
                     "member_count": len(members),
-                    "monthly_summary_sent": bool(team.get("monthly_summary_sent")),
                     "claiming": self.activity._lock(team["team_id"]).locked(),
                 }
             )
@@ -6521,7 +6454,6 @@ class SupercoreCheckin(Star):
             "paid_checkin": {"daily_claim_enabled", "claim_time_source", "claim_times", "claim_before_minutes", "reminder_times", "fallback_claim_time"},
             "supercore_rewards": {"supercore_rewards_enabled", "supercore_time_source", "supercore_before_minutes", "supercore_times", "reminder_times", "supercore_reward_default_time"},
             "fallback_claim": {"fallback_claim_time", "fallback_daily_enabled", "fallback_supercore_enabled", "daily_claim_enabled", "supercore_rewards_enabled"},
-            "monthly_summary": {"monthly_summary_time"},
             "month_end_reset": {"month_end_reset_time"},
             "credential_check": {"credential_check_enabled", "credential_check_interval_minutes", "credential_check_jitter_minutes"},
             "activity_link_check": {"activity_link_check_times"},
@@ -7173,7 +7105,6 @@ class SupercoreCheckin(Star):
                     "next_reminder": next_reminder.isoformat() if next_reminder else None,
                     "claim_times": claim_times,
                     "next_claim": next_claim.isoformat() if next_claim else None,
-                    "monthly_summary_time": settings.get("monthly_summary_time") or "",
                     "month_end_reset_time": settings.get("month_end_reset_time") or "",
                     "activity_link_check_times": settings.get(
                         "activity_link_check_times"

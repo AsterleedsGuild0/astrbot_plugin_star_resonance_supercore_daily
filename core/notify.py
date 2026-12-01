@@ -31,8 +31,6 @@ NOTIFY_KINDS: tuple[dict[str, Any], ...] = (
      "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
     {"id": "supercore_failure", "label": "超核奖励失败", "note": "超核专属奖励领取失败",
      "group_only": False, "user_level": True, "admin_only": False, "accounting": "当天补发"},
-    {"id": "monthly_summary", "label": "月度总结", "note": "月末小队总结",
-     "group_only": True, "user_level": False, "admin_only": False, "accounting": "当月不补发"},
     {"id": "link_missing", "label": "活动链接缺失提醒", "note": "私聊管理员",
      "group_only": False, "user_level": False, "admin_only": True, "accounting": "下次巡检提醒"},
 )

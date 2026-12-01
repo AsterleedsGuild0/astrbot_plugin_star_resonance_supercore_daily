@@ -40,7 +40,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "supercore_time_source": "derive",
     "supercore_before_minutes": 9,
     "supercore_times": [],
-    "monthly_summary_time": "12:00",
     "month_end_reset_time": "23:59",
     "activity_link_check_times": ["12:00", "18:00"],
     "credential_check_enabled": False,
@@ -446,17 +445,15 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
     # derive 模式下领取时刻是派生值：写入只会成为过期缓存，一律清空。
     merged["claim_times"] = normalized_custom if source == "custom" else []
 
-    for key, label in (
-        ("monthly_summary_time", "月末总结时刻"),
-        ("month_end_reset_time", "月末失效解散时刻"),
-    ):
-        value = merged.get(key) or ""
-        if not isinstance(value, str):
-            raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
-        parsed = timeutil.parse_hhmm(value) if value else None
-        if value and parsed is None:
-            raise SettingsError(f"{label}格式应为 HH:MM，留空表示不提醒")
-        merged[key] = f"{parsed[0]:02d}:{parsed[1]:02d}" if parsed else ""
+    reset = merged.get("month_end_reset_time") or ""
+    if not isinstance(reset, str):
+        raise SettingsError("月末自动清空时间格式应为 HH:MM，留空表示关闭")
+    reset_parsed = timeutil.parse_hhmm(reset) if reset else None
+    if reset and reset_parsed is None:
+        raise SettingsError("月末自动清空时间格式应为 HH:MM，留空表示关闭")
+    merged["month_end_reset_time"] = (
+        f"{reset_parsed[0]:02d}:{reset_parsed[1]:02d}" if reset_parsed else ""
+    )
 
     fallback = merged.get("fallback_claim_time", "23:30")
     if not isinstance(fallback, str):
@@ -517,11 +514,6 @@ def validate_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str,
 
     for legacy_key in LEGACY_REWARD_TIME_KEYS:
         merged.pop(legacy_key, None)
-    # 月末重置会解散小队并清空活动地址，必须晚于总结，否则总结必然发不出去。
-    summary_parsed = timeutil.parse_hhmm(merged.get("monthly_summary_time") or "")
-    reset_parsed = timeutil.parse_hhmm(merged.get("month_end_reset_time") or "")
-    if summary_parsed and reset_parsed and summary_parsed >= reset_parsed:
-        raise SettingsError("月末总结时刻必须早于月末失效解散时刻")
     if fallback_parsed and reset_parsed and fallback_parsed >= reset_parsed:
         raise SettingsError("兜底领取时刻必须早于月末失效解散时刻")
 
@@ -652,7 +644,7 @@ class Store:
         raw_settings_disk = _read_json(self.settings_path)
         loaded_settings = dict(raw_settings_disk or {})
         legacy_notify = any(
-            key in loaded_settings for key in ("muted_checkin_groups", "notify_all_done", "notify_rewards")
+            key in loaded_settings for key in ("muted_checkin_groups", "notify_all_done", "notify_rewards", "monthly_summary_time")
         )
         old_muted = loaded_settings.pop("muted_checkin_groups", [])
         if isinstance(old_muted, list):
@@ -773,8 +765,8 @@ class Store:
                         t for t in rewards.TIER_VALUES if initial_pts >= t
                     ]
                     changed = True
-                if "monthly_summary_sent" not in team:
-                    team["monthly_summary_sent"] = False
+                if "monthly_summary_sent" in team:
+                    team.pop("monthly_summary_sent", None)
                     changed = True
                 calibrate = team.get("calibrate") or {}
                 if "date" in calibrate and "at" not in calibrate:
@@ -1579,7 +1571,6 @@ class Store:
                 "tier_congrats_sent": [
                     t for t in rewards.TIER_VALUES if max(0, int(points)) >= t
                 ],
-                "monthly_summary_sent": False,
                 "created_at": now_dt.isoformat(timespec="seconds"),
             }
             if activity is not None:
@@ -2097,9 +2088,6 @@ class Store:
             )
             return self.update_team(team_id, tier_congrats_sent=merged)
 
-    def mark_monthly_summary_sent(self, team_id: str) -> dict[str, Any]:
-        with self._locked(write=True):
-            return self.update_team(team_id, monthly_summary_sent=True)
     def calibrate(self, team_id: str, points: int) -> dict[str, Any]:
         """把小队积分同步为活动页上的数字；此后记录到的签到在此基础上累加。"""
         with self._locked(write=True):
@@ -2823,10 +2811,6 @@ class Store:
                     if not server or entry.get("status") == "done":
                         days[member_id] = days.get(member_id, 0) + 1
             return days
-
-    def monthly_checkins(self, team_id: str) -> int:
-        """本月累计签到人次。"""
-        return sum(self.member_checkin_days(team_id).values())
 
     def points(self, team: dict[str, Any]) -> int:
         """服务器累计分不随手动“已签”增加；旧小队保持手动口径。"""

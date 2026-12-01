@@ -1,8 +1,8 @@
 # 星痕共鸣超核小队签到
 
-星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和符合条件的奖励，在 QQ 群提醒未签到的队员，并生成小队状态、档位恭喜和月度总结卡片。
+星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和符合条件的奖励，在 QQ 群提醒未签到的队员，并生成小队状态和档位恭喜卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.29.16-1b5bd2)](metadata.yaml) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)](LICENSE) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.30.0-1b5bd2)](metadata.yaml) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)](LICENSE) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](metadata.yaml)
 
 支持 `aiocqhttp`（OneBot 11）普通 QQ 群。设置、群绑定和代领操作都在 AstrBot 内的「超核签到管理」页面完成，无需另开管理服务。
 
@@ -30,7 +30,7 @@
 | --- | --- |
 | 小队签到与奖励 | 用各成员本人的凭证领取每日签到积分、每月 8 日起的成行礼和已达成的积分档位礼包 |
 | 超核专属奖励 | 核对超核身份后，按个人或全局时刻领取每日登录礼、每日分享礼、累登礼；消费类奖励需另行开启 |
-| 群提醒与卡片 | @ 未签到队员，展示状态、领奖进度、档位恭喜和月度总结；可设置通知群、提醒时段与工作免打扰 |
+| 群提醒与卡片 | @ 未签到队员，展示状态、领奖进度和档位恭喜；可设置通知群、提醒时段与工作免打扰 |
 | 不登记小队的成员 | 在合法绑定范围内按个人自动领取、查询文字状态，不发定时小队卡片、不催签到 |
 | 管理员代领 | 在管理页选择成员和奖励，按勾选顺序执行；可查看日志、维护凭证和纠正成员对应 |
 

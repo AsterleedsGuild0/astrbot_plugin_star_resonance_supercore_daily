@@ -155,7 +155,6 @@ body {
 .member-state svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .member.is-signed .member-state { color: var(--signed); }
 .member.is-pending .member-state { color: var(--warn); }
-.member-days { font-family: var(--font-num), sans-serif; font-weight: var(--num-weight); font-size: 24px; color: var(--num); }
 .member.empty { grid-column: 1 / -1; display: block; font-size: 21px; color: var(--ink-3); }
 .points { display: flex; align-items: baseline; gap: 6px; }
 .points-value { font-family: var(--font-num), sans-serif; font-weight: var(--num-weight); font-size: 64px; line-height: 0.95; color: var(--num); }
@@ -394,45 +393,6 @@ _TIER_CONGRATS_BODY = (
 </main></body></html>"""
 )
 
-_MONTHLY_SUMMARY_BODY = (
-    """
-  <div class="title"><h1>{{ team_name|e }}</h1><p>{{ date_label|e }} · 本月集结助力收官总结</p></div>
-  <div class="today"><span class="today-num">{{ points|e }}</span><span class="today-label">本月小队总积分</span></div>
-</header>
-<section class="section">
-  <h2 class="section-title">成员累计积分与签到</h2>
-  <ul class="roster{% if server_mode %} server-roster{% endif %}">
-  {% for member in members %}
-    <li class="member">
-      {% if server_mode %}
-"""
-    + _IDENTITY
-    + """
-      {% else %}
-      <span class="avatar">{% if member.group_avatar_data %}<img src="{{ member.group_avatar_data|e }}" alt="">{% else %}{{ member.initial|e }}{% endif %}</span>
-      <span class="member-name">{{ member.label|e }}</span>
-      {% endif %}
-      <span class="member-state">{% if server_mode %}{% if member.mapped %}活动昵称：{{ member.label|e }} · {% endif %}已核实签到 {% endif %}<span class="member-days">{{ member.days|e }}</span> 天</span>
-    </li>
-  {% else %}
-    <li class="member empty">小队暂无队员</li>
-  {% endfor %}
-  </ul>
-</section>
-<section class="section">
-  <div class="points"><span class="points-value">{{ points|e }}</span><span class="points-unit">分</span><span class="points-note">最终小队积分 · 目标 {{ goal_points|e }} 分</span></div>
-  <p class="caption">{{ tiers_reached_label|e }} · {% if server_mode %}本月已核实签到{% else %}本月签到{% endif %} {{ monthly_checkins|e }} 人次</p>
-</section>
-<section class="section">
-  <h2 class="section-title">活动奖品</h2>
-"""
-    + _TIERS
-    + """
-</section>
-<footer class="foot">星痕共鸣 · 集结助力<br>{{ source_note|e }}</footer>
-</main></body></html>"""
-)
-
 _CONSENT_BODY = """
   <div class="title"><h1>扫码登录前，请确认</h1><p>星痕共鸣 · 超核小队</p></div>
 </header>
@@ -490,7 +450,6 @@ _LINK_MISSING_BODY = """
 
 STATUS_TEMPLATES = {theme: _head(theme) + _STATUS_BODY for theme in _PALETTES}
 TIER_CONGRATS_TEMPLATES = {theme: _head(theme) + _TIER_CONGRATS_BODY for theme in _PALETTES}
-MONTHLY_SUMMARY_TEMPLATES = {theme: _head(theme) + _MONTHLY_SUMMARY_BODY for theme in _PALETTES}
 CONSENT_TEMPLATES = {theme: _head(theme) + _CONSENT_BODY for theme in _PALETTES}
 HELP_TEMPLATES = {theme: _head(theme) + _HELP_BODY for theme in _PALETTES}
 LINK_MISSING_TEMPLATES = {theme: _head(theme) + _LINK_MISSING_BODY for theme in _PALETTES}

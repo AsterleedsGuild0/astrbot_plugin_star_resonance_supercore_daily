@@ -2226,7 +2226,6 @@ const NOTIFY_KIND_HELP = {
   invalid_credential: "活动凭证失效时，提醒相关成员重新登录，避免自动领取持续失败。关闭后可能整月无人发现凭证失效；个人设置仅管理员可改。",
   failure: "个人自动领取未完成或失败时，提醒相应成员检查情况。凭证失效和超核专属奖励失败有各自的开关；关闭提示不会停止领取尝试。",
   supercore_failure: "超核专属奖励领取失败、无法确认或账号不符合超核资格时，提醒相应成员。成功、已领取或尚未满足条件时不会发送。",
-  monthly_summary: "在设置的月末总结时间，向本群发送小队本月的签到总结。关闭不会影响其他通知、签到或领取。",
 };
 
 function notifyOption({ help, warning = "", ...options }) {
@@ -3462,8 +3461,7 @@ function setupCustomSettingsControls() {
   createTimePicker($("link-check-input"), "新增巡检时刻");
   for (const [id, label] of [
     ["fallback-claim-time", "兜底领取时刻"],
-    ["monthly-summary-time", "月末总结时间"],
-    ["month-end-reset-time", "月末失效与解散时间"],
+    ["month-end-reset-time", "月末自动清空时间"],
   ]) createTimePicker($(id), label);
 }
 
@@ -3518,9 +3516,8 @@ function renderScheduleNotifyNotes() {
     ["checkin-muted-note", ["checkin", "all_done", "tier_congrats"]],
     ["claim-notify-note", ["rewards", "auto_claimed", "checkin_success", "failure", "invalid_credential"]],
     ["supercore-notify-note", ["supercore_failure", "invalid_credential"]],
-    ["monthly-notify-note", ["monthly_summary"]],
   ];
-  const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", checkin_success: "签到成功", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示", monthly_summary: "月度总结"};
+  const labels = {checkin: "签到提醒", all_done: "全员已签提示", tier_congrats: "档位恭喜", rewards: "领奖提示", auto_claimed: "代领回执", checkin_success: "签到成功", failure: "个人失败提醒", supercore_failure: "超核奖励失败", invalid_credential: "凭证失效提示"};
   for (const [id, kinds] of definitions) {
     const note = $(id);
     if (!note) continue;
@@ -3613,10 +3610,6 @@ function fillSchedule() {
   }
   $("fallback-claim-time").value = settings.fallback_claim_time ?? "23:30";
   renderFallbackControls();
-  $("monthly-summary-time").value = settings.monthly_summary_time ?? "12:00";
-  $("month-end-reset-time").value = settings.month_end_reset_time ?? "23:59";
-  $("monthly-summary-time")._syncPicker?.();
-  $("month-end-reset-time")._syncPicker?.();
   $("link-check-input")._syncPicker?.();
   $("time-input")._syncPicker?.();
   $("claim-time-input")._syncPicker?.();
@@ -3798,6 +3791,8 @@ function fillSettings() {
   // 地址输入框里有未保存的编辑时不覆盖，避免其它设置的实时保存把输入冲掉。
   const url = $("activity-url");
   if (!url.dataset.dirty) url.value = settings.activity_url || "";
+  $("month-end-reset-time").value = settings.month_end_reset_time ?? "23:59";
+  $("month-end-reset-time")._syncPicker?.();
   $("card-theme").value = settings.card_theme || "light";
   $("card-theme")._syncPicker?.();
   $("web-theme").value = settings.web_theme || "auto";
@@ -3854,8 +3849,6 @@ async function patchSchedule(key, value) {
 
 const SCHEDULE_TIME_FIELDS = {
   "fallback-claim-time": "fallback_claim_time",
-  "monthly-summary-time": "monthly_summary_time",
-  "month-end-reset-time": "month_end_reset_time",
 };
 
 /** 提前分钟数单独保存；其它定时字段改动即保存。 */
@@ -4480,6 +4473,12 @@ document.querySelectorAll("[data-modal-dismiss]").forEach((node) => {
 });
 
 // 设置页其它控件改动即保存。
+$("month-end-reset-time").addEventListener("change", (event) => {
+  patchSettings(
+    { month_end_reset_time: event.target.value },
+    { toast: event.target.value ? `月末自动清空时间已更新为 ${event.target.value}` : "已关闭月末自动清空" },
+  );
+});
 $("card-theme").addEventListener("change", (event) => {
   patchSettings({ card_theme: event.target.value }, { toast: "群卡片配色已更新" });
 });

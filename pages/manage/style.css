@@ -4719,11 +4719,21 @@ h1 {
 
 .url-row .field-wide {
   flex: 1;
+  min-width: 0;
   margin-top: 0;
 }
 
+.url-row .activity-reset-time {
+  flex: 0 0 164px;
+  margin-top: 0;
+}
+
+.url-row .picker-trigger {
+  height: 36px;
+}
+
 .url-row > .btn {
-  /* 只负责两个按钮等宽对齐，不碰配色：
+  /* 保持操作按钮等宽对齐，不碰配色：
      这里的特异性高于 .btn-primary，写 background/border 会把主按钮压成白底。 */
   flex: 0 0 auto;
   min-width: 96px;
@@ -4885,6 +4895,10 @@ h1 {
 
   .url-row > .btn {
     width: 100%;
+  }
+
+  .url-row .activity-reset-time {
+    flex-basis: auto;
   }
 
   .flow-map {
