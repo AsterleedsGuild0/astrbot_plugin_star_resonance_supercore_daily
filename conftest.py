@@ -78,3 +78,12 @@ def apply_test_activity(store) -> None:
             "activity_end": "2026-11-30 23:59",
         }
     )
+
+
+def ready_team(team: dict) -> dict:
+    """现有角色/领取夹具明确表示已开队；容量按夹具人数设置。"""
+    count = len(team["team_mates"])
+    team.setdefault("confirm", 1)
+    team.setdefault("current_mate", count)
+    team.setdefault("limit_mate", count)
+    return team

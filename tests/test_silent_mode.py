@@ -13,7 +13,7 @@ from datetime import datetime
 
 import pytest
 
-from conftest import TEST_FLOW_MAP
+from conftest import TEST_FLOW_MAP, ready_team
 from test_plugin_smoke import (
     FAKE_PLATFORM,
     FakeEvent,
@@ -59,31 +59,26 @@ def team_info(owner: str = PERSONAL_OWNER, *, team_id: int = 71001) -> dict:
         {
             "ret": 0,
             "status": 0,
-            "data": {
-                "exist": 1,
-                "team_id": team_id,
-                "team_name": "虚构服务器小队",
-                "team_mates": [
-                    {
-                        "Member_id": 401,
-                        "uid": owner,
-                        "name": "虚构昵称",
-                        "leader": 1,
-                        "self": 1,
-                        "created_at": "2026-11-01T23:00:00+08:00",
-                        "avatar": "https://example.invalid/avatar.jpg",
-                        "roleName": ROLE["role_name"],
-                        "roleId": ROLE["role_id"],
-                        "partitionName": ROLE["partition_name"],
-                        "partitionId": ROLE["partition_id"],
-                        "areaId": ROLE["area_id"],
-                        "platId": ROLE["plat_id"],
-                        "device": ROLE["device"],
-                        "gameOpenid": ROLE["game_open_id"],
-                        "gameGopenid": ROLE["game_app_id"],
-                    }
-                ],
-            },
+            "data": ready_team({"exist": 1, "team_id": team_id, "team_name": "虚构服务器小队", "team_mates": [
+                {
+                    "Member_id": 401,
+                    "uid": owner,
+                    "name": "虚构昵称",
+                    "leader": 1,
+                    "self": 1,
+                    "created_at": "2026-11-01T23:00:00+08:00",
+                    "avatar": "https://example.invalid/avatar.jpg",
+                    "roleName": ROLE["role_name"],
+                    "roleId": ROLE["role_id"],
+                    "partitionName": ROLE["partition_name"],
+                    "partitionId": ROLE["partition_id"],
+                    "areaId": ROLE["area_id"],
+                    "platId": ROLE["plat_id"],
+                    "device": ROLE["device"],
+                    "gameOpenid": ROLE["game_open_id"],
+                    "gameGopenid": ROLE["game_app_id"],
+                }
+            ]}),
         }
     )
 

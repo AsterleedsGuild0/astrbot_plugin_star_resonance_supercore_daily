@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import apply_test_activity
+from conftest import apply_test_activity, ready_team
 from core.activity import ActivityError, ActivityService, reward_targets
 from core.claims import claim_outcome
 from core.credentials import CredentialError, CredentialStore
@@ -105,12 +105,7 @@ def info(owner=OWNER, *, server_id=SERVER_ID, members=None, encoded=True):
         {
             "ret": 0,
             "status": 0,
-            "data": {
-                "exist": 1,
-                "team_id": int(server_id),
-                "team_name": "虚构服务器小队",
-                "team_mates": mates(owner) if members is None else members,
-            },
+            "data": ready_team({"exist": 1, "team_id": int(server_id), "team_name": "虚构服务器小队", "team_mates": mates(owner) if members is None else members}),
         },
         encoded,
     )
@@ -265,7 +260,8 @@ def test_create_decodes_nested_string_and_maps_points_before_display_sort(harnes
     assert team["server_team_id"] == SERVER_ID
     assert team["team_id"] != SERVER_ID
     assert team["name"] == "虚构晨光 的小队"
-    assert team["formed_on"] == "2026-11-01"
+    assert team["formed_on"] == harness.clock().date().isoformat()
+    assert team["formed_on_source"] == "observed"
     assert team["captain_qq"] == CAPTAIN
     assert team["members"] == [CAPTAIN, OWNER]
     assert team["activity_order"] == ["401", "402", "403", "404"]
@@ -606,19 +602,20 @@ def test_duplicate_server_team_rejected_and_existing_team_unchanged(harness):
         (None, 503),
     ],
 )
-def test_create_is_atomic_when_second_response_fails(harness, failure):
+def test_create_keeps_valid_roster_with_unknown_score_when_points_fail(harness, failure):
     async def run():
         harness.save()
         harness.client.responses.extend([info(), failure])
-        with pytest.raises(ActivityError):
-            await harness.service.create_team(
-                umo="adapter:GroupMessage:991",
-                platform_id="adapter",
-                group_id="991",
-                registrant=OWNER,
-                group_members=GROUP,
-            )
-        assert harness.store.teams() == []
+        team = await harness.service.create_team(
+            umo="adapter:GroupMessage:991",
+            platform_id="adapter",
+            group_id="991",
+            registrant=OWNER,
+            group_members=GROUP,
+        )
+        assert harness.store.get_team(team["team_id"])["server_points"] is None
+        assert harness.store.points(team) is None
+        assert len(team["activity_members"]) == 4
         assert len(harness.client.calls) == 2
 
     asyncio.run(run())
@@ -835,15 +832,18 @@ def test_server_points_do_not_increase_from_manual_checkins_and_cannot_calibrate
     "failure",
     [points("1,2,3"), OSError("synthetic timeout"), (None, 500)],
 )
-def test_failed_refresh_preserves_every_snapshot_field_and_timestamp(harness, failure):
+def test_points_failure_preserves_known_score_without_discarding_roster(harness, failure):
     async def run():
         team = await harness.create()
         before = harness.store.get_team(team["team_id"])
         harness.clock.value = datetime(2026, 11, 4, 10, 0, tzinfo=TZ)
         harness.client.responses.extend([info(), failure])
-        with pytest.raises(ActivityError):
-            await harness.service.refresh(team["team_id"], GROUP, owner_qq=OWNER)
-        assert harness.store.get_team(team["team_id"]) == before
+        await harness.service.refresh(team["team_id"], GROUP, owner_qq=OWNER)
+        after = harness.store.get_team(team["team_id"])
+        assert after["server_points"] == before["server_points"]
+        assert after["synced_at"] == before["synced_at"]
+        assert after["activity_members"] == before["activity_members"]
+        assert after["formation_state"] == "ready"
 
     asyncio.run(run())
 
@@ -1012,10 +1012,8 @@ def test_refresh_slot_deduplicates_concurrent_success_and_failure(harness):
             ],
             return_exceptions=True,
         )
-        assert all(
-            isinstance(error, ActivityError) and error.code == "format"
-            for error in failures
-        )
+        assert all(result["points_error"] == "format" for result in failures)
+        assert all(result["server_points"] == 18 for result in failures)
         assert len(harness.client.calls) == 6
         harness.clock.value = datetime(2026, 11, 4, 10, 0, tzinfo=TZ)
         harness.client.responses.extend([info(), points()])

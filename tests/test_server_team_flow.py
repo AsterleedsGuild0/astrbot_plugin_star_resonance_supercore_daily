@@ -110,6 +110,7 @@ class ActivityHTTP:
                 "data": {
                     "exist": 1,
                     "confirm": 1,
+                    "limit_mate": len(mates), "current_mate": len(mates),
                     "team_id": 8123,
                     "team_name": "虚构观测小队",
                     "team_mates": mates,
@@ -258,7 +259,7 @@ def test_creation_requires_credential_and_captures_server_snapshot(
         assert not plugin.store.teams() and not http.calls
         team = await create(plugin)
         assert team["captain_qq"] == CAPTAIN
-        assert team["formed_on"] == "2026-11-01"
+        assert team["formed_on"] == plugin.store._clock().date().isoformat()
         assert set(team["members"]) == {OWNER, CAPTAIN}
         assert plugin.store.points(team) == 13
         rows = module.reminder.member_rows(team, {})
@@ -741,10 +742,11 @@ def test_refresh_priority_failure_snapshot_and_manual_mark_no_points(
         assert after["synced_at"] == before["synced_at"]
         assert after["activity_members"] == before["activity_members"]
         assert after["server_points"] == before["server_points"]
+        calls_before_delete = len(http.calls)
         plugin.credentials.delete(OWNER)
         reply = await collect(plugin.cmd_sync(FakeEvent(sender=OWNER)))
         assert "登录" in reply[0].payload[1]
-        assert http.calls[-1][1] == OWNER
+        assert len(http.calls) == calls_before_delete
 
     asyncio.run(scenario())
 

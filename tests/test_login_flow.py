@@ -8,6 +8,7 @@ import json
 import re
 
 import pytest
+from conftest import ready_team
 
 from test_plugin_smoke import FakeEvent, load_plugin
 
@@ -1236,12 +1237,7 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
         group_members=bot.members,
     )
 
-    current_team_data = {
-        "exist": 1,
-        "team_id": "880055",
-        "team_name": "虚构五人小队",
-        "team_mates": copy.deepcopy(base_mates),
-    }
+    current_team_data = ready_team({"exist": 1, "team_id": "880055", "team_name": "虚构五人小队", "team_mates": copy.deepcopy(base_mates)})
 
     class WxHTTPResp:
         def __init__(self, body, status=200):
@@ -1329,12 +1325,7 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
     # 验收 2：没有 self=1、多个 self=1 时分别给出不同的固定提示，不保存凭证且不回显 openid；exist=0（#45）照常保存并标记活动身份待确认
     failure_replies = {}
     for case in ("missing_self", "multiple_self"):
-        current_team_data = {
-            "exist": 1,
-            "team_id": "880055",
-            "team_name": "虚构五人小队",
-            "team_mates": copy.deepcopy(base_mates),
-        }
+        current_team_data = ready_team({"exist": 1, "team_id": "880055", "team_name": "虚构五人小队", "team_mates": copy.deepcopy(base_mates)})
         if case == "missing_self":
             current_team_data["team_mates"][4]["self"] = 0
         elif case == "multiple_self":
@@ -1347,12 +1338,7 @@ def test_issue44_wechat_login_maps_5th_member_with_distinct_activity_uid_and_aut
         failure_replies[case] = reply
     assert len(set(failure_replies.values())) == 2
     # 验收 1：真实响应形状（第 5 项 self=1，uid 与 T-OPENID 不同）完成微信登录并对应到发起人 QQ
-    current_team_data = {
-        "exist": 1,
-        "team_id": "880055",
-        "team_name": "虚构五人小队",
-        "team_mates": copy.deepcopy(base_mates),
-    }
+    current_team_data = ready_team({"exist": 1, "team_id": "880055", "team_name": "虚构五人小队", "team_mates": copy.deepcopy(base_mates)})
     ev_ok = run_wx_login()
     assert "微信凭证已加密保存" in ev_ok.sent[-1].payload[1]
     assert "已将游戏账号 微信队员小五 对应到你" in ev_ok.sent[-1].payload[1]
@@ -1528,31 +1514,26 @@ def test_issue45_qq_no_team_login_probing_rewards_status_and_daily_switch(
         joined_team = {
             "ret": 0,
             "status": 0,
-            "data": {
-                "exist": 1,
-                "team_id": 99100,
-                "team_name": "新加入小队",
-                "team_mates": [
-                    {
-                        "Member_id": 1,
-                        "uid": OWNER,
-                        "name": "测试玩家",
-                        "avatar": "https://example.invalid/a.jpg",
-                        "leader": 1,
-                        "self": 1,
-                        "created_at": "2026-11-09T08:00:00+08:00",
-                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
-                        "partitionId": 1001,
-                        "roleName": "RmljdGlvbmFsUm9sZQ==",
-                        "roleId": "317823",
-                        "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
-                        "gameGopenid": "1112123139",
-                        "areaId": 1001,
-                        "platId": 1,
-                        "device": "android",
-                    }
-                ],
-            },
+            "data": ready_team({"exist": 1, "team_id": 99100, "team_name": "新加入小队", "team_mates": [
+                {
+                    "Member_id": 1,
+                    "uid": OWNER,
+                    "name": "测试玩家",
+                    "avatar": "https://example.invalid/a.jpg",
+                    "leader": 1,
+                    "self": 1,
+                    "created_at": "2026-11-09T08:00:00+08:00",
+                    "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                    "partitionId": 1001,
+                    "roleName": "RmljdGlvbmFsUm9sZQ==",
+                    "roleId": "317823",
+                    "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
+                    "gameGopenid": "1112123139",
+                    "areaId": 1001,
+                    "platId": 1,
+                    "device": "android",
+                }
+            ]}),
         }
         plugin.store.update_settings({"auto_team_rewards": False})
         plugin.activity.client.calls.clear()
@@ -1674,31 +1655,26 @@ def test_issue45_wechat_no_team_pending_identity_migrates_owner_state_and_origin
         joined_wx_team = {
             "ret": 0,
             "status": 0,
-            "data": {
-                "exist": 1,
-                "team_id": 99200,
-                "team_name": "微信测试小队",
-                "team_mates": [
-                    {
-                        "Member_id": 1,
-                        "uid": wx_act_uid,
-                        "name": "微信小队成员",
-                        "avatar": "https://example.invalid/wx.jpg",
-                        "leader": 1,
-                        "self": 1,
-                        "created_at": "2026-11-08T09:00:00+08:00",
-                        "partitionName": "RmljdGlvbmFsQXJlYQ==",
-                        "partitionId": 1001,
-                        "roleName": "RmljdGlvbmFsUm9sZQ==",
-                        "roleId": "317823",
-                        "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
-                        "gameGopenid": "1112123139",
-                        "areaId": 1001,
-                        "platId": 1,
-                        "device": "android",
-                    }
-                ],
-            },
+            "data": ready_team({"exist": 1, "team_id": 99200, "team_name": "微信测试小队", "team_mates": [
+                {
+                    "Member_id": 1,
+                    "uid": wx_act_uid,
+                    "name": "微信小队成员",
+                    "avatar": "https://example.invalid/wx.jpg",
+                    "leader": 1,
+                    "self": 1,
+                    "created_at": "2026-11-08T09:00:00+08:00",
+                    "partitionName": "RmljdGlvbmFsQXJlYQ==",
+                    "partitionId": 1001,
+                    "roleName": "RmljdGlvbmFsUm9sZQ==",
+                    "roleId": "317823",
+                    "gameOpenid": "SYNTHETIC_GAME_OPENID_NOT_FOR_PERSISTENCE",
+                    "gameGopenid": "1112123139",
+                    "areaId": 1001,
+                    "platId": 1,
+                    "device": "android",
+                }
+            ]}),
         }
         plugin.activity.client.responses.extend([
             {"ret": 0, "data": json.dumps(joined_wx_team)},

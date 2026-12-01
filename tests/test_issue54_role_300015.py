@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
-from conftest import TEST_FLOW_MAP
+from conftest import TEST_FLOW_MAP, ready_team
 from core.claims import (
     CHANNEL_APPID_REJECTED_REWARD_MESSAGES,
     claim_outcome,
@@ -84,12 +84,7 @@ def team_info_with_role(
         {
             "ret": 0,
             "status": 0,
-            "data": {
-                "exist": 1,
-                "team_id": team_id,
-                "team_name": "虚构服务器小队",
-                "team_mates": mates,
-            },
+            "data": ready_team({"exist": 1, "team_id": team_id, "team_name": "虚构服务器小队", "team_mates": mates}),
         }
     )
 
@@ -1460,12 +1455,7 @@ def test_registered_team_constant_fallback_50003_on_early_reward_populates_remai
             {
                 "ret": 0,
                 "status": 0,
-                "data": {
-                    "exist": 1,
-                    "team_id": 71060,
-                    "team_name": "已登记双人小队",
-                    "team_mates": mates,
-                },
+                "data": ready_team({"exist": 1, "team_id": 71060, "team_name": "已登记双人小队", "team_mates": mates}),
             }
         )
 

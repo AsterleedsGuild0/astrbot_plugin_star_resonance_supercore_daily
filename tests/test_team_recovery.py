@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import TEST_FLOW_MAP
+from conftest import TEST_FLOW_MAP, ready_team
 from test_plugin_smoke import FakeEvent, consume, panel_call
 from test_server_team_flow import ActivityHTTP, Response, TZ, save, setup
 
@@ -27,6 +27,8 @@ class TeamWorld(ActivityHTTP):
         self.errors = {}
         self.on_response = None
         self.actual_owners = {}
+        self.formation = {}
+        self.quotas = {}
 
     def post(self, url, **kwargs):
         if url.endswith("/GetRecentRoleList"):
@@ -62,10 +64,8 @@ class TeamWorld(ActivityHTTP):
                         "gameGopenid": "1112123139", "areaId": 1001,
                         "platId": 1, "device": "android", "flag": 0,
                     })
-                business = {"ret": 0, "status": 0, "data": {
-                    "exist": 1, "team_id": team_id, "team_name": "虚构小队",
-                    "team_mates": mates,
-                }}
+                business = {"ret": 0, "status": 0, "data": ready_team({"exist": 1, "team_id": team_id, "team_name": "虚构小队", "team_mates": mates})}
+                business["data"].update(self.formation.get(team_id, {}))
         elif flow == 522121:
             team_id, uids = found
             points = self.points.get(team_id, 0)
@@ -78,6 +78,11 @@ class TeamWorld(ActivityHTTP):
                 for value in TEST_FLOW_MAP.values()
             }}
             business["holdList"]["522114"]["remain"] = int(owner not in self.daily_done)
+            for reward_flow, remaining in self.quotas.items():
+                business["holdList"][str(reward_flow)] = {
+                    "remain": 0 if reward_flow in self.reward_written else remaining,
+                    "giftQualified": 1,
+                }
         else:
             self.daily_done.add(owner)
             business = {"ret": 0}

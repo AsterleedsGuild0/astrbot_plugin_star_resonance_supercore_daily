@@ -124,6 +124,7 @@ def test_tier_congrats_card_uses_escaped_template():
 def server_team():
     return team(
         server_team_id="sample-server-team",
+        formation_state="ready", current_mate=3, limit_mate=3, server_points=51,
         synced_at="2026-11-08T09:00:00+08:00",
         members=["1002"],
         activity_order=["guest", "captain", "opted"],
@@ -331,7 +332,7 @@ def test_issue22_status_card_all_done_style_light_and_dark():
         html = render(template, data)
         assert 'class="card is-all-done"' in html
         assert html.count("今日全员已签") == 1
-        assert "成行第" in html
+        assert "首次确认开队第" in html
         assert "小队成行礼" in html
         assert "小队积分档位奖励" in html
         assert 'class="today-done-mark"' in html
@@ -378,6 +379,7 @@ def test_issue48_status_card_skip_reason_tags_and_priority():
         platform_id="aiocqhttp",
         group_id="10001",
         server_team_id="srv-48",
+        formation_state="ready", current_mate=6, limit_mate=6, server_points=83,
         synced_at="2026-11-09T09:50:00+08:00",
         members=["1001", "1002", "1003", "1004", "1005"],
         opted_out=["1006"],
