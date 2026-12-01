@@ -1021,7 +1021,7 @@ def test_verify_owner_resolves_unique_role_when_team_snapshot_is_unbound():
     assert "GetRecentRoleList" in client.calls[1][0]
 
     # Distinct role_ids remain rejected so multi-role accounts are never guessed.
-    second_role = {**ROLE, "role_id": "999888", "role_name": "U2Vjb25kUm9sZQ=="}
+    second_role = {**ROLE, "role_id": "SYNTH_ROLE_1", "role_name": "U1lOVEhfUk9MRV8x"}
     multi_client = SequentialClient(
         [team_res, {"ret": 0, "roles": [dict(ROLE), second_role]}]
     )

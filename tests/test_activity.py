@@ -514,7 +514,7 @@ def test_claim_daily_and_refresh_handle_unbound_team_role_via_unique_recent_role
         assert harness.credentials.usable(OWNER)["role"] == ios_dup
 
         # Distinct role_ids on an unbound team snapshot must not guess and returns no_role.
-        second_role = {**ROLE, "role_id": "999888", "role_name": "U2Vjb25kUm9sZQ=="}
+        second_role = {**ROLE, "role_id": "SYNTH_ROLE_1", "role_name": "U1lOVEhfUk9MRV8x"}
         harness.client.role_response = {"ret": 0, "roles": [dict(ROLE), second_role]}
         harness.client.responses.append(info(members=unbound_members))
         multi_result = (await harness.service.claim_daily(team["team_id"]))[2]
