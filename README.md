@@ -166,7 +166,7 @@ AstrBot 的普通插件配置页仅显示 `panel_hint` 入口提示；实际设�
 ## 文档索引
 
 - 使用与管理：[完整命令、定时与隐私说明](docs/usage.md) · [配置入口提示](_conf_schema.json)
-- 开发与发布：[开发、打包与运行说明](docs/development.md) · [产品需求文档](docs/PRD.md) · [活动接口调查记录](docs/activity-api.md)
+- 开发与发布：[开发、打包与运行说明](docs/development.md) · [产品需求文档](docs/PRD.md)
 - 授权：[许可证全文](LICENSE) · [第三方节假日数据许可证](core/holidays/LICENSE)
 
 ---
