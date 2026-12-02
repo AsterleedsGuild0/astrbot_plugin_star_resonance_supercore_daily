@@ -1,6 +1,6 @@
 [project]
 name = "astrbot-plugin-star-resonance-supercore-checkin"
-version = "0.31.0"
+version = "0.31.1"
 description = "星痕共鸣超核小队签到提醒与状态卡片"
 authors = [{ name = "AsterleedsGuild0" }]
 license = "AGPL-3.0-or-later"
@@ -31,6 +31,7 @@ only-include = [
     "logo.png",
     "core",
     "pages",
+    ".astrbot-plugin/i18n",
 ]
 
 [tool.pytest.ini_options]

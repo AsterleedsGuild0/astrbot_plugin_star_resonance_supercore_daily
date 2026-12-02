@@ -2,7 +2,7 @@
 
 星痕共鸣每月超核活动「集结助力」的 AstrBot 插件：自动领取签到积分和符合条件的奖励，在 QQ 群提醒未签到的队员，并生成小队状态和档位恭喜卡片。
 
-[![Version](https://img.shields.io/badge/version-v0.31.0-1b5bd2)](metadata.yaml) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)](LICENSE) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](metadata.yaml)
+[![Version](https://img.shields.io/badge/version-v0.31.1-1b5bd2)](metadata.yaml) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)](LICENSE) [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2%2C%3C5-6C5CE7)](metadata.yaml)
 
 支持 `aiocqhttp`（OneBot 11）普通 QQ 群。设置、群绑定和代领操作都在 AstrBot 内的「超核签到管理」页面完成，无需另开管理服务。
 
