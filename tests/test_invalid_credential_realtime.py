@@ -1,7 +1,7 @@
 """接口失效检测即时通知，仍遵循原有通知门禁和待通知记账。"""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -279,5 +279,75 @@ def test_relogin_during_notice_membership_query_suppresses_stale_notice(tmp_path
         assert not context.sent
         assert plugin.credentials.usable(OWNER)
         assert not plugin.store.get_team(team["team_id"])["pending_invalid_owners"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["team", "personal", "no_team"])
+@pytest.mark.parametrize("blocked_by", ["muted", "delivery", "network"])
+def test_force_check_retries_unsent_invalid_notices_without_repeating_sent(
+    tmp_path, monkeypatch, mode, blocked_by
+):
+    module, plugin, context, http, _ = setup(tmp_path, monkeypatch)
+
+    async def scenario():
+        team = await create(plugin) if mode == "team" else None
+        if mode != "team":
+            save(plugin)
+        if mode == "no_team":
+            record = plugin.credentials.get(OWNER)
+            plugin.credentials.save(
+                OWNER, record["headers"], verified=True, consent_at=record["consent_at"],
+                role=record["role"], origin_platform_id="aiocqhttp", origin_group_id=GROUP_A,
+            )
+        context.sent.clear()
+        original_send = context.send_message
+        if blocked_by == "delivery":
+            async def fail_send(*args, **kwargs):
+                raise RuntimeError("synthetic delivery failure")
+            monkeypatch.setattr(context, "send_message", fail_send)
+        else:
+            plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "invalid_credential", True)
+        http.fail = 7001
+        assert (await plugin._check_credentials(force=True))["invalid"] == 1
+        assert plugin.credentials.get(OWNER)["invalid"]
+        assert not context.sent
+        if team:
+            assert OWNER in plugin.store.get_team(team["team_id"])["pending_invalid_owners"]
+        else:
+            assert not plugin.store.notice_sent_ever(OWNER, "invalid_credential")
+
+        monkeypatch.setattr(context, "send_message", original_send)
+        plugin.store.set_notify_muted("aiocqhttp", GROUP_A, "invalid_credential", False)
+        if blocked_by == "network":
+            original_post = http.post
+
+            def fail_read(*args, **kwargs):
+                raise OSError("synthetic network error")
+
+            monkeypatch.setattr(http, "post", fail_read)
+            assert (await plugin._check_credentials(force=True))["failed"] == 1
+            assert not context.sent
+            monkeypatch.setattr(http, "post", original_post)
+        assert (await plugin._check_credentials(force=True))["invalid"] == 1
+        notices = sent_to(context, GROUP_A)
+        assert len(notices) == 1
+        assert mentions(module, notices[0]) == [OWNER]
+        assert "活动凭证已失效" in texts(module, notices[0])
+        if team:
+            assert not plugin.store.get_team(team["team_id"])["pending_invalid_owners"]
+        else:
+            assert plugin.store.notice_sent_ever(OWNER, "invalid_credential")
+
+        # 同一天重复检测、跨天检测和并发通知出口都不能重发同一次失效。
+        assert (await plugin._check_credentials(force=True))["invalid"] == 1
+        tomorrow = module.timeutil.now() + timedelta(days=1)
+        monkeypatch.setattr(module.timeutil, "now", lambda: tomorrow)
+        await asyncio.gather(
+            plugin._check_credentials(force=True),
+            plugin._notify_invalid_credential(OWNER),
+            plugin._notify_invalid_credential(OWNER),
+        )
+        assert len(context.sent) == 1
 
     asyncio.run(scenario())
