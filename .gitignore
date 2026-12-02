@@ -6,3 +6,4 @@ __pycache__/
 dist/
 .impeccable/
 .openbitfun/
+tmp/
