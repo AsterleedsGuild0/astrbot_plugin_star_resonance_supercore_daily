@@ -69,7 +69,7 @@ from .core.store import SettingsError, Store, TeamError
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
-PLUGIN_VERSION = "v0.30.3"
+PLUGIN_VERSION = "v0.30.4"
 COMMAND_GROUP = "超核"
 SUPERCORE_SLOT_FAILURE_STATUSES = frozenset({
     "failed",
@@ -131,6 +131,16 @@ SUPERCORE_COMMAND_SPECS: tuple[dict[str, Any], ...] = (
         "summary": "二次确认后删除本人凭证；Bot 管理员可在群内指定队员",
         "scopes": ("group", "private"),
         "admin_badge": "",
+    },
+    {
+        "name": "检测",
+        "group": "超核凭证",
+        "handler": "cmd_check_credentials",
+        "category": "登录与凭证",
+        "usage_suffix": "检测",
+        "summary": "立即强制检测所有已保存凭证，包括已标记失效的凭证",
+        "scopes": ("group", "private"),
+        "admin_badge": "Bot 超级管理员",
     },
     {
         "name": "建队",
@@ -446,6 +456,7 @@ class SupercoreCheckin(Star):
         self._invalid_notice_lock = asyncio.Lock()
         self._checkin_success_lock = asyncio.Lock()
         self._team_discovery_lock = asyncio.Lock()
+        self._credential_check_lock = asyncio.Lock()
         self._reminder_locks: dict[str, asyncio.Lock] = {}
         self._login_sessions: dict[str, dict[str, Any]] = {}
         self._delete_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -554,6 +565,7 @@ class SupercoreCheckin(Star):
             ("credentials", self.panel_credentials, "GET"),
             ("credentials", self.panel_save_credential, "POST"),
             ("credentials/delete", self.panel_delete_credential, "POST"),
+            ("credentials/check", self.panel_check_credentials, "POST"),
             ("credentials/login", self.panel_credential_login, "POST"),
             ("credentials/login-status", self.panel_credential_login_status, "GET"),
             ("user-settings", self.panel_user_settings, "POST"),
@@ -2192,6 +2204,26 @@ class SupercoreCheckin(Star):
     @filter.command_group("超核功能")
     def feature_commands(self):
         """超核功能指令"""
+
+    @_register_supercore_subcommand(credential_commands, "检测", priority=HANDLER_PRIORITY)
+    async def cmd_check_credentials(self, event: AstrMessageEvent):
+        _, _, group_id, _ = self._event_ids(event)
+        if group_id and not self._bound_event(event):
+            return
+        if not permissions.is_astrbot_admin(event):
+            if group_id:
+                yield event.plain_result("需要 Bot 超级管理员")
+            return
+        self._log_command(event, "检测")
+        event.stop_event()
+        yield event.plain_result("正在强制检测所有凭证，请稍候…")
+        try:
+            result = await self._check_credentials(force=True)
+            yield event.plain_result(result["message"])
+        except ActivityError as error:
+            yield event.plain_result(str(error))
+        except CredentialError:
+            yield event.plain_result("凭证存储不可用")
 
     @_register_supercore_subcommand(credential_commands, "登录", priority=HANDLER_PRIORITY)
     async def cmd_login(self, event: AstrMessageEvent, channel: str = ""):
@@ -5562,35 +5594,52 @@ class SupercoreCheckin(Star):
         self.store.clear_activity_url()
         logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
 
+    async def _check_credentials(self, *, force: bool = False) -> dict[str, Any]:
+        if self._credential_check_lock.locked():
+            raise ActivityError("check_busy")
+        async with self._credential_check_lock:
+            settings = self.store.settings_snapshot()
+            flow_map = settings.get("activity_flow_map") or {}
+            if not (
+                str(settings.get("activity_url") or "").strip()
+                and settings.get("act_id")
+                and flow_map.get("team_info")
+            ):
+                raise ActivityError("not_configured")
+            rows = self.credentials.rows() if force else self._usable_credential_rows()
+            result = {"total": len(rows), "valid": 0, "invalid": 0, "failed": 0}
+            for row in rows:
+                owner = str(row["owner_qq"])
+                try:
+                    checked = await self.activity.check_credential(owner, force=force)
+                    result["valid" if checked else "failed"] += 1
+                except ActivityError as error:
+                    result["invalid" if error.code == "invalid_credential" else "failed"] += 1
+                    logger.info(
+                        "[超核签到] credential_check owner=%s success=false code=%s",
+                        owner, error.code,
+                    )
+                except Exception as error:  # noqa: BLE001 - 单个失败不应中断整批
+                    result["failed"] += 1
+                    logger.warning(
+                        "[超核签到] credential_check owner=%s success=false error=%s",
+                        owner, type(error).__name__,
+                    )
+            return {
+                **result,
+                "message": (
+                    f"凭证检测完成：共 {result['total']} 份，有效 {result['valid']} 份，"
+                    f"失效 {result['invalid']} 份，检测失败 {result['failed']} 份。"
+                    "检测失败不改变凭证有效状态。"
+                ),
+            }
+
     async def _run_credential_check(self) -> None:
-        """按间隔读取所有当前可用凭证，复用活动接口的失效处理。"""
-        settings = self.store.settings_snapshot()
-        flow_map = settings.get("activity_flow_map") or {}
-        if not (
-            str(settings.get("activity_url") or "").strip()
-            and settings.get("act_id")
-            and flow_map.get("team_info")
-        ):
-            # 活动尚未配置时不发送请求，也不把配置缺失误判为凭证失效。
-            return
-        for row in self._usable_credential_rows():
-            owner = str(row.get("owner_qq") or "").strip()
-            if not owner:
-                continue
-            try:
-                await self.activity.check_credential(owner)
-            except ActivityError as error:
-                logger.info(
-                    "[超核签到] credential_check owner=%s success=false code=%s",
-                    owner,
-                    error.code,
-                )
-            except Exception as error:  # noqa: BLE001 - 单个凭证失败不应中断整批巡检
-                logger.warning(
-                    "[超核签到] credential_check owner=%s success=false error=%s",
-                    owner,
-                    type(error).__name__,
-                )
+        """定时巡检仍只读取当前可用凭证，与手动检测互斥。"""
+        try:
+            await self._check_credentials()
+        except (ActivityError, CredentialError) as error:
+            logger.info("[超核签到] credential_check skipped=%s", type(error).__name__)
 
     async def _run_activity_link_check(self) -> None:
         """链接为空时私聊 Bot 管理员，避免月末清空后无人察觉。
@@ -7990,6 +8039,17 @@ class SupercoreCheckin(Star):
                 ],
             }
         )
+
+    async def panel_check_credentials(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        try:
+            return json_response(await self._check_credentials(force=True))
+        except ActivityError as error:
+            return error_response(str(error), status_code=409)
+        except CredentialError:
+            return error_response("凭证存储不可用", status_code=503)
 
     async def panel_credential_login(self):
         denied = self._panel_denied()

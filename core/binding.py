@@ -43,6 +43,8 @@ class BoundGroupFilter(filter.CustomFilter):
             # 统一交给 bare_supercore 处理器在门禁后回复帮助卡片。
             return False
         if not group_id:
+            if text == "超核凭证 检测":
+                return permissions.is_astrbot_admin(event)
             # 只允许私聊可用的子指令通过同步过滤器；异步成员门禁在 handler 内执行。
             if (
                 text in {"超核凭证 登录", "超核凭证 删除", "超核 帮助"}

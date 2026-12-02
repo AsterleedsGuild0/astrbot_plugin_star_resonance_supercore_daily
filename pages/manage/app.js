@@ -1700,6 +1700,9 @@ function credentialMatchesSearch(row, keyword) {
 function renderCredentials() {
   const list = $("credentials-list");
   list.setAttribute("aria-busy", String(credentials.loading));
+  const check = $("credentials-check");
+  if (check) check.disabled = credentials.loading || credentials.saving || credentials.deleting
+    || credentials.relogging || credentials.savingRewards.size > 0 || !credentials.consent;
   const searchBar = $("credentials-search-bar");
   if (searchBar) searchBar.hidden = !(credentials.rows || []).length;
   if (credentials.rows === null) {
@@ -1796,6 +1799,46 @@ async function loadCredentials({ force = false } = {}) {
   }
 }
 
+async function checkCredentials() {
+  if (credentials.loading || credentials.saving || credentials.deleting
+    || credentials.relogging || credentials.savingRewards.size || !credentials.consent) return;
+  closeCredentialForm();
+  credentials.loading = true;
+  const button = $("credentials-check");
+  button.textContent = "正在检测…";
+  $("credentials-open").disabled = true;
+  $("credentials-refresh").disabled = true;
+  $("credentials-status").textContent = "正在强制检测所有凭证，包括已标记失效的凭证…";
+  renderCredentials();
+  let result;
+  try {
+    result = await bridge.apiPost("panel/credentials/check", {});
+    if (typeof result?.message !== "string"
+      || !["total", "valid", "invalid", "failed"].every((key) => Number.isInteger(result[key]) && result[key] >= 0)
+      || result.total !== result.valid + result.invalid + result.failed) {
+      throw new Error("未能确认检测结果，请刷新列表后重试。");
+    }
+  } catch (error) {
+    result = null;
+    const message = error?.message || "凭证检测失败，请稍后重试。";
+    $("credentials-status").textContent = message;
+    showToast(message, "bad");
+  } finally {
+    credentials.loading = false;
+    button.textContent = "强制检测全部";
+    $("credentials-open").disabled = !credentials.consent;
+    $("credentials-refresh").disabled = false;
+    renderCredentials();
+  }
+  if (result) {
+    await loadCredentials();
+    $("credentials-status").textContent = result.message
+      + (credentials.consent ? "" : " 列表刷新失败，请点击“刷新列表”重试。");
+    showToast(result.message, result.failed ? "bad" : undefined);
+  }
+  button.focus();
+}
+
 async function saveCredential(event) {
   event.preventDefault();
   if (credentials.saving) return;
@@ -1867,6 +1910,7 @@ $("credential-form").addEventListener("keydown", (event) => {
   }
 });
 $("credentials-refresh").addEventListener("click", () => loadCredentials({ force: true }));
+$("credentials-check").addEventListener("click", checkCredentials);
 $("credentials-list").addEventListener("change", (event) => {
   const input = event.target.closest("input[data-reward-task]");
   if (input) saveCredentialReward(input);

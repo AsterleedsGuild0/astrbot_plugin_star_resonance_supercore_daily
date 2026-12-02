@@ -52,6 +52,7 @@ _MESSAGES = {
     "not_configured": "尚未设置本期活动链接，请先让管理员设置超核活动链接。",
     "claim_inactive": "凭证不在已绑定的自动领取范围内。",
     "claim_deadline": "领取批次已跨日或活动已失效。",
+    "check_busy": "凭证检测正在进行，请稍后再试。",
 }
 # 小队积分档位礼包：points -> 语义键。编号由本期解析结果给出。
 REWARD_POINT_KEYS: dict[int, str] = {
@@ -1031,17 +1032,28 @@ class ActivityService:
         )
         return resolved
 
-    async def check_credential(self, owner_qq: str) -> bool:
-        """Read the team-info flow once to verify a stored credential.
-
-        This deliberately uses the team-level read path so credentials without a
-        team or role can be checked too. `_query` owns the existing WeChat
-        refresh and invalidation behavior for an explicit 7001 response.
-        """
-        record = self.credentials.usable(owner_qq)
+    async def check_credential(self, owner_qq: str, *, force: bool = False) -> bool:
+        """只读检测；强制模式也检查失效或未核对凭证，不授予新的身份权限。"""
+        record = (
+            self.credentials.get(owner_qq) if force
+            else self.credentials.usable(owner_qq)
+        )
         if record is None:
             return False
-        await self._query(record, "team_info")
+        await self._query(record, "team_info", credential_check=force)
+        if record.get("invalid"):
+            try:
+                restored = self.credentials.update_tokens(
+                    owner_qq, expected_headers=record["headers"],
+                    expected_authorization_id=record["authorization_id"],
+                    access_token=record["headers"]["T-ACCESS-TOKEN"],
+                )
+            except CredentialError:
+                raise ActivityError("storage") from None
+            if not restored:
+                raise ActivityError("no_credential")
+        else:
+            self._used(record)
         return True
 
     async def _query(
@@ -1049,13 +1061,18 @@ class ActivityService:
         record: dict,
         key: str,
         team_id: str | None = None,
+        *,
+        credential_check: bool = False,
     ) -> dict:
         """按语义键读一次流程。
 
         编号随期次变化，所以请求侧只认语义键；响应里的 holdList 仍按
         接口自己的编号索引，读取时用 self.flow(key) 换算。
         """
-        self._require_current_credential(record)
+        if credential_check:
+            self._require_same_authorization(record)
+        else:
+            self._require_current_credential(record)
         self._require_claim_batch()
         scope = self.scope()
         flow_id = scope["allowed"].get(key)
@@ -1086,7 +1103,10 @@ class ActivityService:
             if error.code == "invalid_credential":
                 try:
                     if await self._try_refresh_credential(record):
-                        self._require_current_credential(record)
+                        if credential_check:
+                            self._require_same_authorization(record)
+                        else:
+                            self._require_current_credential(record)
                         self._require_claim_batch()
                         payload = await request_activity(
                             record["headers"],
