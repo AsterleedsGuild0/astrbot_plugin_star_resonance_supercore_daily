@@ -1481,6 +1481,7 @@ def test_activity_link_missing_card_renders_and_falls_back(tmp_path):
 
 
 def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
+    import json
     import tomllib
     import zipfile
     import yaml
@@ -1519,6 +1520,8 @@ def test_logo_and_packaging_manifest_and_version_consistency(tmp_path):
         assert f"{plugin_name}/logo.png" in names
         assert f"{plugin_name}/pages/manage/logo.png" in names
         assert f"{plugin_name}/pages/manage/favicon.png" in names
+        translations = json.loads(zf.read(f"{plugin_name}/.astrbot-plugin/i18n/zh-CN.json"))
+        assert translations["pages"]["manage"]["title"] == "超核签到管理"
         assert f"{plugin_name}/core/holidays/2026.json" in names
         assert f"{plugin_name}/core/holidays/2027.json" in names
         assert f"{plugin_name}/core/holidays/LICENSE" in names
