@@ -153,7 +153,7 @@ def test_help_and_missing_link_copy_keep_commands_and_permissions(tmp_path):
     context.config["wake_prefix"] = ["!"]
     groups = plugin._help_groups(PRIVATE_UMO, is_private=True)
     assert {item["name"] for group in groups for item in group["commands"]} == {
-        "登录", "删除", "设置链接", "帮助",
+        "登录", "删除", "检测", "设置链接", "帮助",
     }
     _, data = module.reminder.compose_help_card(groups=groups, settings={}, is_private=True)
     assert "设置链接需 Bot 管理员权限" in data["foot_note"]

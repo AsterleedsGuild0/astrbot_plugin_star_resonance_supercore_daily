@@ -232,3 +232,56 @@ assert.equal(context.confirmation.confirmText, '确认删除');
 context.confirmation.onConfirm();
 assert.deepEqual(Array.from(context.deleted), ['990000001']);
 """)
+
+
+def test_force_check_locks_controls_refreshes_rows_and_reports_failures():
+    run_node(r"""
+for (const id of ['credentials-check', 'credentials-open', 'credentials-refresh', 'credentials-status',
+  'credential-form', 'credential-content', 'credential-owner', 'credential-confirmed',
+  'credential-save', 'credential-error', 'credential-consent']) {
+  elements[id] = {textContent: '', value: '', checked: false, disabled: false,
+    setAttribute() {}, focus() {}};
+}
+vm.runInContext('this.toasts = []; showToast = (message, kind) => toasts.push({message, kind});', context);
+vm.runInContext('async function loadCredentials(' + full.split('async function loadCredentials(')[1]
+  .split('async function saveCredential(')[0], context);
+(async () => {
+  let resolvePost;
+  context.window.AstrBotPluginPage.apiPost = async (path) => {
+    posted.push({path});
+    return await new Promise(resolve => {resolvePost = resolve;});
+  };
+  let gets = 0;
+  context.window.AstrBotPluginPage.apiGet = async path => {
+    assert.equal(path, 'panel/credentials');
+    gets++;
+    return {credentials: [{owner_qq: '990000001', verified: true, invalid: true}], consent_text: '说明'};
+  };
+  const pending = vm.runInContext('checkCredentials()', context);
+  assert.equal(elements['credentials-check'].disabled, true);
+  assert.equal(elements['credentials-refresh'].disabled, true);
+  assert.equal(elements['credentials-open'].disabled, true);
+  assert.equal(elements['credentials-check'].textContent, '正在检测…');
+  await vm.runInContext('checkCredentials()', context);
+  assert.equal(posted.length, 1);
+  resolvePost({total: 3, valid: 1, invalid: 1, failed: 1, message: '有效 1 份，失效 1 份，检测失败 1 份'});
+  await pending;
+  assert.equal(posted[0].path, 'panel/credentials/check');
+  assert.equal(gets, 1);
+  assert.equal(vm.runInContext('credentials.rows[0].invalid', context), true);
+  assert(elements['credentials-status'].textContent.includes('检测失败 1 份'));
+  assert.equal(elements['credentials-check'].disabled, false);
+  assert.equal(elements['credentials-check'].textContent, '强制检测全部');
+  context.window.AstrBotPluginPage.apiPost = async () => {throw Error('凭证检测正在进行，请稍后再试。');};
+  await vm.runInContext('checkCredentials()', context);
+  assert(elements['credentials-status'].textContent.includes('正在进行'));
+  assert.equal(gets, 1);
+  assert.equal(elements['credentials-refresh'].disabled, false);
+  assert.equal(vm.runInContext('credentials.loading', context), false);
+  context.window.AstrBotPluginPage.apiPost = async () => ({total: 0, valid: 0, invalid: 0, failed: 0, message: '共 0 份'});
+  context.window.AstrBotPluginPage.apiGet = async () => {throw Error('synthetic load failure');};
+  await vm.runInContext('checkCredentials()', context);
+  assert(elements['credentials-status'].textContent.includes('共 0 份'));
+  assert(elements['credentials-status'].textContent.includes('列表刷新失败'));
+})().catch(error => {console.error(error); process.exitCode = 1;});
+""")

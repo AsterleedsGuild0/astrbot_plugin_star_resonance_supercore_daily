@@ -1008,7 +1008,7 @@ def test_help_specs_match_ast_registered_subcommands_exactly(tmp_path):
     group_names = {item["name"] for grp in group_groups for item in grp["commands"]}
     private_names = {item["name"] for grp in private_groups for item in grp["commands"]}
     assert group_names | private_names == {spec["name"] for spec in module.SUPERCORE_COMMAND_SPECS}
-    assert private_names == {"登录", "删除", "设置链接", "帮助"}
+    assert private_names == {"登录", "删除", "检测", "设置链接", "帮助"}
     assert "删除" in group_names
     assert "设置链接" in group_names
     assert "签到" in group_names and "签到" not in private_names
@@ -1090,7 +1090,7 @@ def test_help_command_and_bare_supercore_across_scopes_and_fallback(tmp_path):
         assert priv_ev.stopped is True
     _, priv_data, _ = rendered_calls[-1]
     priv_items = [item["name"] for grp in priv_data["groups"] for item in grp["commands"]]
-    assert priv_items == ["登录", "删除", "设置链接", "帮助"]
+    assert priv_items == ["登录", "删除", "检测", "设置链接", "帮助"]
 
     # 3. Private chat (outsider not in bound group): silent
     for handler_name, text in (("cmd_help", "超核 帮助"), ("cmd_bare_supercore", "超核")):
