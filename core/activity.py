@@ -904,22 +904,22 @@ class ActivityService:
             return False
         try:
             current = self.credentials.get(owner)
-            if current and current.get("invalid") and current["headers"] == record["headers"]:
-                return True
-            invalidated = self.credentials.mark_invalid(
-                owner, expected_headers=record["headers"],
-                expected_authorization_id=record["authorization_id"],
-            )
-            if not invalidated:
-                return False
-            for team in self.store.teams():
-                if team["team_id"] == team_id or any(
-                    mate.get("uid") == owner
-                    for mate in (team.get("activity_members") or {}).values()
-                ):
-                    self.store.mark_credential_invalid(team["team_id"], owner)
+            if not (current and current.get("invalid") and current["headers"] == record["headers"]):
+                invalidated = self.credentials.mark_invalid(
+                    owner, expected_headers=record["headers"],
+                    expected_authorization_id=record["authorization_id"],
+                )
+                if not invalidated:
+                    return False
+                for team in self.store.teams():
+                    if team["team_id"] == team_id or any(
+                        mate.get("uid") == owner
+                        for mate in (team.get("activity_members") or {}).values()
+                    ):
+                        self.store.mark_credential_invalid(team["team_id"], owner)
         except (CredentialError, OSError, TeamError):
             raise ActivityError("storage") from None
+        # 已失效时只重试待投递通知，不重新创建已确认发送的小队待通知记录。
         if not self._silent_notifications.get() and callable(self.on_credential_invalid):
             try:
                 await self.on_credential_invalid(owner)
