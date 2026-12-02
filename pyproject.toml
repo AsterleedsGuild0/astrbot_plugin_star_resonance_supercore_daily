@@ -1,6 +1,6 @@
 [project]
 name = "astrbot-plugin-star-resonance-supercore-checkin"
-version = "0.30.4"
+version = "0.31.0"
 description = "星痕共鸣超核小队签到提醒与状态卡片"
 authors = [{ name = "AsterleedsGuild0" }]
 license = "AGPL-3.0-or-later"

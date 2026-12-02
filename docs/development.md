@@ -27,7 +27,7 @@ python3 -m venv .venv
 ### 2. 运行测试
 
 ```bash
-uv run --extra dev pytest -q
+uv run --extra dev python -m pytest -q
 ```
 
 或使用虚拟环境中的解释器：
@@ -153,3 +153,18 @@ JSON 数据文件只有确实不存在时才初始化默认值；现有文件损
 
 - 仓库根目录 `logo.png`（256×256）、管理页 `pages/manage/logo.png`（96×96）与 `pages/manage/favicon.png`（32×32）随安装包分发；矢量与高分辨率源文件保存在 `docs/logo.svg` 与 `docs/logo-source.png`（不打入安装包）。
 - 官方奖品缩略图保存在 `pages/manage/rewards/`，来源摘要与裁切坐标记录在 `core/rewards.py`。
+
+---
+
+## 凭证巡检与手动检测
+
+- 维护者可用 `/超核凭证 检测` 或管理页「凭证 → 强制检测全部」核查全部已保存凭证；命令仅 AstrBot 超级管理员可用，群聊须已绑定，私聊不受扫码开关限制。
+- 定时巡检与手动检测的覆盖范围不同：定时默认关闭，开启后只检查已核对且未标记失效的凭证；手动包含已失效、未核对及无小队凭证，且不受巡检开关影响。默认巡检间隔为 60 分钟，随机波动 ±20 分钟；同一时间不运行重复检测批次。
+- 检测只查询活动信息，不领取奖励或改变账号对应；网络及格式错误不当作凭证失效。管理页显示数量汇总后自动刷新列表，「刷新列表」本身不重新检测有效性。
+- 已失效凭证再次被服务端确认失效时，只重试尚未成功送达的失效提醒；成功送达的同一次失效不因重复检测或同一期跨日重发。通知门禁和成员校验不变，恢复有效或重新保存已核对凭证后允许下一次新失效提醒。
+
+修改凭证检测、命令或通知规则时，可用以下专项回归核对权限、完整范围、失败恢复、补发去重及命令文档契约；测试使用虚构响应，不请求真实活动账号：
+
+```bash
+uv run --extra dev python -m pytest -q tests/test_credential_check.py tests/test_invalid_credential_realtime.py tests/test_issue52_commands_unbind.py
+```
