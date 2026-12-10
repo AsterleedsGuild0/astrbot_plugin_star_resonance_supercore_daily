@@ -1272,7 +1272,10 @@ class ActivityService:
 
     @silent_batch
     @claim_batch
-    async def discover_team(self, owner_qq: str, *, points_cache: dict | None = None) -> dict | None:
+    async def discover_team(
+        self, owner_qq: str, *, points_cache: dict | None = None,
+        expected_team_id: str | None = None,
+    ) -> dict | None:
         """本期身份发现不比较上期缓存的队伍 ID，但仍严格核对唯一本人项。"""
         record = self.credentials.usable(owner_qq)
         if record is None:
@@ -1282,6 +1285,10 @@ class ActivityService:
             record = self.credentials.usable(owner_qq)
             if record is None or record["authorization_id"] != authorization:
                 raise ActivityError("no_credential")
+            if expected_team_id is not None and (
+                record.get("pending_identity") or str(record.get("team_id")) != expected_team_id
+            ):
+                raise ActivityError("team_mismatch")
             business = await self._query(record, "team_info")
             try:
                 snapshot = _team_snapshot(business, {**record, "team_id": None})
@@ -1292,7 +1299,8 @@ class ActivityService:
                     "team_id": None, "team_name": None, "role": record.get("role") or {},
                     "nickname": record.get("nickname", ""), "avatar": record.get("avatar", ""),
                 })
-                self.store.record_no_team(owner_qq)
+                if expected_team_id is None:
+                    self.store.record_no_team(owner_qq)
                 return None
             identity = snapshot.pop("identity")
             if identity is None:
@@ -1307,6 +1315,9 @@ class ActivityService:
                     identity["new_owner_qq"] = uid
             if not identity.get("role") and record.get("role"):
                 identity = {**identity, "role": record["role"]}
+            if expected_team_id is not None and snapshot["server_team_id"] != expected_team_id:
+                self._apply_identity_update(owner_qq, record, identity)
+                raise ActivityError("team_mismatch")
             await self._read_snapshot_points(record, snapshot, points_cache=points_cache)
             self._apply_identity_update(owner_qq, record, identity)
             return snapshot

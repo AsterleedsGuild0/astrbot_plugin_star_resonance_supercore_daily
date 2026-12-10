@@ -17,6 +17,7 @@ const state = {
   teamSearch: "",
   confirming: null,
   teamMove: null,
+  teamRegister: null,
   syncing: null,
   refreshing: new Set(),
   savingGoal: new Set(),
@@ -1007,7 +1008,7 @@ function canMoveTeamTo(team, binding) {
   return binding.platform_id === team.platform_id && binding.group_id !== team.group_id;
 }
 
-function teamMoveGroupLabel(groupId, name) {
+function teamGroupLabel(groupId, name) {
   const label = name?.trim();
   return label ? `${label}（${groupId}）` : `群 ${groupId}`;
 }
@@ -1029,13 +1030,13 @@ function teamMoveForm(team) {
     binding.platform_id === editor.team.platform_id && binding.group_id === editor.team.group_id);
   const alternatives = bindings.filter((binding) => canMoveTeamTo(editor.team, binding));
   return `<form class="team-move-form" data-team="${esc(team.team_id)}" aria-label="调整登记群" tabindex="-1" aria-busy="${editor.saving}">
-    <p>当前登记群：<strong>${esc(teamMoveGroupLabel(editor.team.group_id, current?.group_name))}</strong></p>
+    <p>当前登记群：<strong>${esc(teamGroupLabel(editor.team.group_id, current?.group_name))}</strong></p>
     <p id="${id}-hint">登记群的默认提醒会随小队迁到新群，仍受现有通知设置限制。个人明确设置的订阅、积分、历史记录和凭证保持不变。</p>
     <div class="team-move-controls">
       <label class="field"><span>新登记群</span>
         <select name="group_id" aria-describedby="${id}-hint" required${busy}>
           <option value="" disabled${editor.groupId ? "" : " selected"}>选择新登记群</option>
-          ${alternatives.map((binding) => `<option value="${esc(binding.group_id)}"${binding.group_id === editor.groupId ? " selected" : ""}>${esc(teamMoveGroupLabel(binding.group_id, binding.group_name))}</option>`).join("")}
+          ${alternatives.map((binding) => `<option value="${esc(binding.group_id)}"${binding.group_id === editor.groupId ? " selected" : ""}>${esc(teamGroupLabel(binding.group_id, binding.group_name))}</option>`).join("")}
         </select>
       </label>
       <button class="btn btn-primary" type="submit"${editor.saving || !alternatives.some((binding) => binding.group_id === editor.groupId) ? " disabled" : ""}>${editor.saving ? `${SPINNER}正在迁移…` : "确认迁移"}</button>
@@ -1254,17 +1255,100 @@ function setAllCollapsed(collapsed) {
     : new Set();
 }
 
+function unregisteredTeams() {
+  return state.overview.unregistered_teams || [];
+}
+
+const teamRegisterTargetKey = ({ platform_id, group_id }) => JSON.stringify([platform_id, group_id]);
+
+function teamRegisterTargets(candidate) {
+  const targets = new Map();
+  for (const binding of state.overview.bindings) {
+    if (candidate.platform_ids.includes(binding.platform_id)) {
+      targets.set(teamRegisterTargetKey(binding), binding);
+    }
+  }
+  return targets;
+}
+
+function renderTeamRegisterForm(candidate, editor, targets) {
+  const id = candidate.server_team_id;
+  const attrs = `class="team-register-form" data-official-team="${esc(id)}" aria-label="登记并挂靠" tabindex="-1" aria-busy="${editor.saving}"`;
+  const disabled = editor.saving ? " disabled" : "";
+  const error = editor.error ? `<p class="form-error" role="alert">${esc(editor.error)}</p>` : "";
+  if (editor.registeredId) {
+    return `<form ${attrs}>
+      ${error}
+      <div class="team-move-controls"><button class="btn btn-quiet" type="submit"${disabled}>${editor.saving ? `${SPINNER}正在刷新…` : "重新加载小队"}</button></div>
+    </form>`;
+  }
+  const hint = domId("team-register-hint", id);
+  const selected = targets.has(editor.target) ? editor.target : "";
+  return `<form ${attrs}>
+    <p id="${hint}">只登记已存在的官方小队，不会创建官方小队，也不会改动个人提醒订阅。</p>
+    <div class="team-move-controls">
+      <label class="field"><span>登记群</span>
+        <select name="target" aria-describedby="${hint}" required${disabled}>
+          <option value="" disabled${selected ? "" : " selected"}>选择登记群</option>
+          ${Array.from(targets, ([key, binding]) => {
+            const label = teamGroupLabel(binding.group_id, binding.group_name);
+            const bot = candidate.platform_ids.length > 1 ? ` · Bot ${binding.platform_id}` : "";
+            return `<option value="${esc(key)}"${key === selected ? " selected" : ""}>${esc(label + bot)}</option>`;
+          }).join("")}
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit"${editor.saving || !selected ? " disabled" : ""}>${editor.saving ? `${SPINNER}正在登记…` : "确认登记"}</button>
+      <button class="btn btn-quiet" type="button" data-action="cancel-team-register"${disabled}>取消</button>
+    </div>
+    ${!targets.size ? '<p class="section-note">此小队暂无可选的已绑定群。</p>' : ""}
+    ${error}
+  </form>`;
+}
+
+function renderUnregisteredTeams() {
+  const current = unregisteredTeams();
+  const editor = state.teamRegister;
+  // 即使别的操作先刷新了概览，也保留已提交登记的刷新入口。
+  const candidates = (editor?.saving || editor?.registeredId)
+    && !current.some((candidate) => candidate.server_team_id === editor.candidate.server_team_id)
+    ? [...current, editor.candidate]
+    : current;
+  if (!candidates.length) return "";
+  const rows = candidates.map((candidate) => {
+    const id = candidate.server_team_id;
+    const targets = teamRegisterTargets(candidate);
+    const editing = editor?.candidate.server_team_id === id;
+    const disabled = !targets.size || editor?.saving || editor?.registeredId;
+    return `<li class="team-register-row" data-official-team="${esc(id)}">
+      <div class="team-register-head">
+        <div class="team-register-info">
+          <h3>${esc(candidate.name || "未命名小队")}</h3>
+          <p class="section-note">可用凭证：<span class="num">${esc(candidate.credential_count)}</span> 份 · 小队编号 <span class="num">${esc(id)}</span></p>
+          ${candidate.member_labels?.length ? `<p class="section-note">凭证成员：${esc(candidate.member_labels.join("、"))}</p>` : ""}
+        </div>
+        ${editing ? "" : `<button class="btn btn-quiet" type="button" data-action="open-team-register" data-official-team="${esc(id)}"${disabled ? " disabled" : ""}>登记并挂靠</button>`}
+      </div>
+      ${editing ? renderTeamRegisterForm(candidate, editor, targets) : ""}
+    </li>`;
+  }).join("");
+  return `<section class="team-register" aria-labelledby="team-register-heading">
+    <h2 class="section-title" id="team-register-heading">待登记小队</h2>
+    <ul class="team-register-list">${rows}</ul>
+  </section>`;
+}
+
 function renderTeams() {
   const ov = state.overview;
   const container = $("teams-content");
   $("teams-loading").hidden = true;
   container.hidden = false;
   const searchBar = $("teams-search-bar");
+  const pending = renderUnregisteredTeams();
   if (searchBar) searchBar.hidden = !ov.bindings.length;
   if (!ov.bindings.length) {
     $("teams-bar").hidden = true;
     $("teams-hint").hidden = true;
-    container.innerHTML = `<div class="empty">
+    container.innerHTML = `${pending}<div class="empty">
       <h2>还没有绑定任何群</h2>
       <p>插件现在在所有群里都不响应。先选择 Bot 和它所在的群；绑定后群内即可使用“超核凭证 登录”“超核小队 建队”等命令和提醒，Bot 管理员也可在群内发送“超核功能 开启 / 超核功能 关闭”绑定或解除绑定。</p>
       <button class="btn btn-primary" type="button" data-goto="bindings">去绑定</button>
@@ -1326,11 +1410,109 @@ function renderTeams() {
   $("teams-bar").hidden = false;
   $("teams-hint").innerHTML = hint;
   $("teams-hint").hidden = false;
-  container.innerHTML = body;
+  container.innerHTML = pending + body;
 }
 
-function focusTeamMove(teamId, selector, preventScroll = false) {
+function focusTeamCard(teamId, selector, preventScroll = false) {
   $("teams-content").querySelector(`article[data-team="${cssAttr(teamId)}"] ${selector}`)?.focus({ preventScroll });
+}
+
+function revealTeamCard(teamId, platform, group) {
+  const destination = state.overview.bindings.find((binding) =>
+    binding.platform_id === platform && binding.group_id === group);
+  if (!destination || !state.overview.teams.some((team) =>
+    team.team_id === teamId && team.bound && team.platform_id === platform && team.group_id === group)) return false;
+  syncCollapse();
+  state.collapsed.groups.delete(groupKey(platform, group));
+  state.collapsed.teams.delete(teamId);
+  if (!groupMatchesSearch({ name: destination.group_name, group_id: group }, state.teamSearch.trim().toLowerCase())) {
+    state.teamSearch = "";
+    $("teams-search").value = "";
+  }
+  return true;
+}
+
+function focusTeamRegister(id, selector, preventScroll = false) {
+  $("teams-content").querySelector(`li[data-official-team="${cssAttr(id)}"] ${selector}`)?.focus({ preventScroll });
+}
+
+function teamRegisterHasFocus(id) {
+  return state.activeTab === "teams" && (
+    document.activeElement === document.body
+    || document.activeElement?.closest?.(".team-register-form")?.dataset.officialTeam === id
+  );
+}
+
+function openTeamRegister(id) {
+  const editor = state.teamRegister;
+  if (editor?.saving || editor?.registeredId) return;
+  const candidate = unregisteredTeams().find((item) => item.server_team_id === id);
+  if (!candidate || !teamRegisterTargets(candidate).size) return;
+  state.teamRegister = { candidate, target: "", saving: false, registeredId: "", error: "" };
+  renderTeams();
+  focusTeamRegister(id, ".team-register-form select");
+}
+
+function cancelTeamRegister() {
+  const editor = state.teamRegister;
+  if (!editor || editor.saving || editor.registeredId) return;
+  state.teamRegister = null;
+  renderTeams();
+  focusTeamRegister(editor.candidate.server_team_id, '[data-action="open-team-register"]');
+}
+
+async function saveTeamRegister(form) {
+  const editor = state.teamRegister;
+  const id = editor?.candidate.server_team_id;
+  if (!editor || id !== form.dataset.officialTeam || editor.saving) return;
+  if (!editor.registeredId) {
+    const candidate = unregisteredTeams().find((item) => item.server_team_id === id);
+    editor.target = form.elements.target.value;
+    const binding = candidate && teamRegisterTargets(candidate).get(editor.target);
+    if (!binding) return;
+    const { platform_id, group_id } = binding;
+    editor.destination = { platform_id, group_id };
+  }
+  editor.saving = true;
+  editor.error = "";
+  const hadFocus = teamRegisterHasFocus(id);
+  renderTeams();
+  if (hadFocus) focusTeamRegister(id, ".team-register-form", true);
+
+  if (!editor.registeredId) {
+    try {
+      const result = await bridge.apiPost("panel/teams/register", { server_team_id: id, ...editor.destination });
+      if (result?.registered !== true || !result.team_id) throw new Error("未收到登记确认，请核对小队列表后再试");
+      editor.registeredId = result.team_id;
+    } catch (error) {
+      editor.saving = false;
+      editor.error = `登记未确认：${error.message || "请稍后重试"}`;
+      const restoreFocus = teamRegisterHasFocus(id);
+      renderTeams();
+      if (restoreFocus) focusTeamRegister(id, ".team-register-form select", true);
+      return;
+    }
+  }
+
+  try {
+    await loadOverview();
+  } catch {
+    editor.saving = false;
+    editor.error = "小队已登记，但未能刷新小队列表。请重新加载小队，无需再次登记。";
+    const restoreFocus = teamRegisterHasFocus(id);
+    renderTeams();
+    if (restoreFocus) focusTeamRegister(id, '.team-register-form button[type="submit"]', true);
+    return;
+  }
+
+  const restoreFocus = teamRegisterHasFocus(id);
+  const { platform_id, group_id } = editor.destination;
+  state.teamRegister = null;
+  const revealed = revealTeamCard(editor.registeredId, platform_id, group_id);
+  renderTeams();
+  renderBindingTable();
+  if (revealed && restoreFocus) focusTeamCard(editor.registeredId, '[data-action="toggle-team"]');
+  showToast("小队已登记并挂靠");
 }
 
 function openTeamMove(id) {
@@ -1343,7 +1525,7 @@ function openTeamMove(id) {
     if (state.confirming === id) state.confirming = null;
     renderTeams();
   }
-  focusTeamMove(id, ".team-move-form select");
+  focusTeamCard(id, ".team-move-form select");
 }
 
 function cancelTeamMove() {
@@ -1351,7 +1533,7 @@ function cancelTeamMove() {
   if (!editor || editor.saving || editor.moved) return;
   state.teamMove = null;
   renderTeams();
-  focusTeamMove(editor.team.team_id, '[data-action="open-team-move"]');
+  focusTeamCard(editor.team.team_id, '[data-action="open-team-move"]');
 }
 
 function teamMoveHasFocus(teamId) {
@@ -1374,7 +1556,7 @@ async function saveTeamMove(form) {
   editor.error = "";
   const hadFocus = teamMoveHasFocus(team.team_id);
   renderTeams();
-  if (hadFocus) focusTeamMove(team.team_id, ".team-move-form", true);
+  if (hadFocus) focusTeamCard(team.team_id, ".team-move-form", true);
 
   if (!editor.moved) {
     try {
@@ -1388,7 +1570,7 @@ async function saveTeamMove(form) {
       editor.error = `迁移未确认：${error.message || "请稍后重试"}`;
       const restoreFocus = teamMoveHasFocus(team.team_id);
       renderTeams();
-      if (restoreFocus) focusTeamMove(team.team_id, ".team-move-form select", true);
+      if (restoreFocus) focusTeamCard(team.team_id, ".team-move-form select", true);
       return;
     }
   }
@@ -1400,29 +1582,17 @@ async function saveTeamMove(form) {
     editor.error = "小队已迁移，但未能刷新小队列表。请重新加载小队，无需再次迁移。";
     const restoreFocus = teamMoveHasFocus(team.team_id);
     renderTeams();
-    if (restoreFocus) focusTeamMove(team.team_id, '.team-move-form button[type="submit"]', true);
+    if (restoreFocus) focusTeamCard(team.team_id, '.team-move-form button[type="submit"]', true);
     showToast(editor.error, "warn");
     return;
   }
 
   const restoreFocus = teamMoveHasFocus(team.team_id);
   state.teamMove = null;
-  const destination = state.overview.bindings.find((binding) =>
-    binding.platform_id === team.platform_id && binding.group_id === editor.groupId);
-  const relocated = destination && state.overview.teams.some((item) =>
-    item.team_id === team.team_id && item.bound && item.platform_id === team.platform_id && item.group_id === editor.groupId);
-  if (relocated) {
-    syncCollapse();
-    state.collapsed.groups.delete(groupKey(team.platform_id, editor.groupId));
-    state.collapsed.teams.delete(team.team_id);
-    if (!groupMatchesSearch({ name: destination.group_name, group_id: editor.groupId }, state.teamSearch.trim().toLowerCase())) {
-      state.teamSearch = "";
-      $("teams-search").value = "";
-    }
-  }
+  const relocated = revealTeamCard(team.team_id, team.platform_id, editor.groupId);
   renderTeams();
   renderBindingTable();
-  if (relocated && restoreFocus) focusTeamMove(team.team_id, '[data-action="toggle-team"]');
+  if (relocated && restoreFocus) focusTeamCard(team.team_id, '[data-action="toggle-team"]');
   showToast("小队登记群已调整");
 }
 
@@ -4259,6 +4429,10 @@ document.addEventListener("click", async (event) => {
     setAllCollapsed(action === "collapse-all");
     renderTeams();
     document.querySelector(`[data-action="${action}"]`)?.focus();
+  } else if (action === "open-team-register") {
+    openTeamRegister(target.dataset.officialTeam);
+  } else if (action === "cancel-team-register") {
+    cancelTeamRegister();
   } else if (action === "open-team-move") {
     openTeamMove(target.dataset.team);
   } else if (action === "cancel-team-move") {
@@ -4472,6 +4646,14 @@ document.addEventListener("keydown", (event) => {
 });
 
 $("teams-content").addEventListener("change", (event) => {
+  const registration = event.target.closest(".team-register-form");
+  if (registration) {
+    const editor = state.teamRegister;
+    if (!editor || editor.saving || editor.registeredId) return;
+    editor.target = event.target.value;
+    registration.querySelector('[type="submit"]').disabled = !editor.target;
+    return;
+  }
   const form = event.target.closest(".team-move-form");
   const editor = state.teamMove;
   if (!form || !editor || editor.saving || editor.moved) return;
@@ -4480,6 +4662,11 @@ $("teams-content").addEventListener("change", (event) => {
 });
 
 $("teams-content").addEventListener("submit", (event) => {
+  const registration = event.target.closest(".team-register-form");
+  if (registration) {
+    event.preventDefault();
+    return saveTeamRegister(registration);
+  }
   const form = event.target.closest(".team-move-form");
   if (!form) return;
   event.preventDefault();
@@ -4487,7 +4674,13 @@ $("teams-content").addEventListener("submit", (event) => {
 });
 
 $("teams-content").addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !event.target.closest(".team-move-form")) return;
+  if (event.key !== "Escape") return;
+  if (event.target.closest(".team-register-form")) {
+    event.preventDefault();
+    cancelTeamRegister();
+    return;
+  }
+  if (!event.target.closest(".team-move-form")) return;
   event.preventDefault();
   cancelTeamMove();
 });

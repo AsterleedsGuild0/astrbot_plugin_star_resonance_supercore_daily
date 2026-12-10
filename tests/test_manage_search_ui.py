@@ -255,6 +255,90 @@ def test_team_move_retries_only_overview_after_the_move_is_confirmed():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_team_registration_selects_one_bot_group_and_retries_only_the_refresh():
+    run_node(r'''
+(async () => {
+  const candidate = {server_team_id: "8123", name: "跨群小队", credential_count: 2,
+    platform_ids: ["bot-a", "bot-b"], member_labels: ["示例松林", "示例远帆"]};
+  const bindings = [
+    {platform_id: "bot-a", group_id: "10001", group_name: "原群"},
+    {platform_id: "bot-a", group_id: "10002", group_name: "同名群"},
+    {platform_id: "bot-b", group_id: "10002", group_name: "同名群"},
+    {platform_id: "other", group_id: "10003", group_name: "不可选群"},
+  ];
+  state.overview = {activity: {active: true}, settings: {}, bindings, teams: [],
+    unregistered_teams: [candidate]};
+  state.teamSearch = $("teams-search").value = "原群";
+  renderTeams();
+  const content = () => $("teams-content").innerHTML;
+  assert(content().indexOf("待登记小队") < content().indexOf('data-group-key="bot-a/10001"'));
+  assert.equal(content().match(/跨群小队/g).length, 1);
+  assert(content().includes('可用凭证：<span class="num">2</span>'));
+  assert(content().includes('小队编号 <span class="num">8123</span>') && content().includes("凭证成员：示例松林、示例远帆"));
+  openTeamRegister(candidate.server_team_id);
+  assert(content().includes('<option value="" disabled selected>选择登记群</option>'));
+  assert.match(content(), /type="submit" disabled>确认登记/);
+  const options = content().match(/<option\b[^>]*>[^<]+<\/option>/g).join("\n");
+  assert(options.includes("同名群（10002） · Bot bot-a"));
+  assert(options.includes("同名群（10002） · Bot bot-b"));
+  assert(!options.includes("不可选群"));
+  cancelTeamRegister();
+  assert(!content().includes("确认登记"));
+  assert(focused.at(-1).endsWith('[data-action="open-team-register"]'));
+
+  const posts = [];
+  let reads = 0;
+  let rejectWrite;
+  bridge.apiPost = (path, body) => {
+    posts.push(JSON.stringify([path, body]));
+    if (posts.length === 1) return new Promise((_, reject) => { rejectWrite = reject; });
+    return Promise.resolve({registered: true, team_id: "local-1"});
+  };
+  bridge.apiGet = async (path) => {
+    assert.equal(path, "panel/overview");
+    if (++reads === 1) throw new Error("网络不可用");
+    return {...state.overview, unregistered_teams: [], teams: [{
+      team_id: "local-1", server_team_id: candidate.server_team_id, name: candidate.name,
+      platform_id: "bot-b", group_id: "10002", bound: true, day_index: 2, points: 1,
+      done_today: 0, member_count: 0, members: [], rewards: [], gifts: [],
+    }]};
+  };
+  openTeamRegister(candidate.server_team_id);
+  const form = {dataset: {officialTeam: candidate.server_team_id}, elements: {target: {value: ""}}};
+  await saveTeamRegister(form);
+  form.elements.target.value = '["other","10003"]';
+  await saveTeamRegister(form);
+  assert.equal(posts.length, 0);
+  form.elements.target.value = '["bot-b","10002"]';
+  const pending = saveTeamRegister(form);
+  await saveTeamRegister(form);
+  assert.equal(posts.length, 1);
+  assert(content().includes("正在登记"));
+  rejectWrite(new Error("目标群已退出"));
+  await pending;
+  assert(content().includes("目标群已退出"));
+  assert.match(content(), /selected>同名群（10002） · Bot bot-b/);
+  assert.equal(reads, 0);
+
+  await saveTeamRegister(form);
+  const request = ["panel/teams/register", {server_team_id: candidate.server_team_id, platform_id: "bot-b", group_id: "10002"}];
+  assert.deepEqual(posts.map((entry) => JSON.parse(entry)), [request, request]);
+  assert(content().includes("小队已登记，但未能刷新小队列表"));
+  assert(!content().includes("确认登记"));
+  await saveTeamRegister({dataset: form.dataset});
+  assert.equal(posts.length, 2);
+  assert.equal(reads, 2);
+  assert.equal($("teams-search").value, "");
+  assert(!content().includes("待登记小队"));
+  const destination = content().split('data-group-key="bot-b/10002"')[1].split("</section>")[0];
+  assert(destination.includes('aria-expanded="true"'));
+  assert(destination.includes('data-team="local-1"'));
+  assert.equal($("toast").textContent, "小队已登记并挂靠");
+})()
+''')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
 def test_credentials_page_filters_by_nickname_qq_or_wechat_id():
     run_node(r'''
 const row = (owner, nickname, extra = {}) => ({owner_qq: owner, initiator_qq: owner,

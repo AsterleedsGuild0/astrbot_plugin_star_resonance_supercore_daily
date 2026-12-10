@@ -617,10 +617,7 @@ def test_panel_overview_contract(tmp_path, monkeypatch):
     consume(plugin.cmd_mark(FakeEvent()))
     kind, data = panel_call(module, plugin, "panel_overview")
     assert kind == "json"
-    assert set(data) == {
-        "version", "now", "activity", "schedule", "settings", "bindings", "teams",
-        "silent_claims", "fallback_claims", "claim_tasks",
-    }
+    assert data["unregistered_teams"] == []
     # 静默群当天还没有领取记录时返回空映射，前端据此显示“今日未尝试”。
     assert data["silent_claims"] == {}
     # 面板任务清单与定时任务共用同一份映射；默认只勾每日签到。

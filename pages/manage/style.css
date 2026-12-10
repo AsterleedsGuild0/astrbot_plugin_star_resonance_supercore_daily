@@ -594,6 +594,46 @@ h1 {
   margin-top: 28px;
 }
 
+.team-register {
+  margin-bottom: 28px;
+}
+
+.team-register-list {
+  margin-top: 10px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line-neutral);
+}
+
+.team-register-row {
+  padding: 12px 18px;
+}
+
+.team-register-row + .team-register-row {
+  border-top: 1px solid var(--line-neutral);
+}
+
+.team-register-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.team-register-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.team-register-info h3 {
+  font-size: 15px;
+}
+
+.team-register-form {
+  margin-top: 8px;
+}
+
 /* 群卡片本身就是按钮，小队与个人则只让标题行响应折叠。 */
 .group-head {
   border: 1px solid var(--line);
@@ -996,11 +1036,13 @@ h1 {
 }
 
 .team-move-note,
+.team-register-form,
 .team-move-form {
   color: var(--ink-2);
   font-size: 13px;
 }
 
+.team-register-form,
 .team-move-form {
   display: grid;
   gap: 8px;

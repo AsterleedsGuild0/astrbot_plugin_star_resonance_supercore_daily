@@ -553,6 +553,7 @@ class SupercoreCheckin(Star):
             ("settings", self.panel_save_settings, "POST"),
             ("parse-activity", self.panel_parse_activity, "POST"),
             ("clear-activity", self.panel_clear_activity, "POST"),
+            ("teams/register", self.panel_register_team, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
             ("teams/<team_id>/group", self.panel_move_team_group, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
@@ -1216,7 +1217,7 @@ class SupercoreCheckin(Star):
         return self.store.team_of_member(umo, qq)
 
     async def _mapping_candidates(
-        self, team: dict[str, Any]
+        self, team: dict[str, Any], *, registered_members: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]] | None:
         """对应关系的候选群成员：同一 Bot 下所有已绑定群的成员并集（#25）。
 
@@ -1233,8 +1234,15 @@ class SupercoreCheckin(Star):
             pairs.append(registered)
         merged: dict[str, dict[str, Any]] = {}
         for _, group_id in pairs:
-            members = await self._cached_group_members(platform_id, group_id)
+            members = (
+                registered_members if group_id == registered[1] and registered_members is not None
+                else await self._cached_group_members(platform_id, group_id)
+            )
             if members is None:
+                if registered_members is not None:
+                    # An explicit registration has already verified the target.
+                    # Other groups contribute mappings only when their roster is available.
+                    continue
                 # 任何一个群读不到名单就无法判断「他是否在已绑定群里」，直接放弃。
                 return None
             for item in members:
@@ -6439,6 +6447,58 @@ class SupercoreCheckin(Star):
         name = str(member_labels.get((platform_id, qq)) or "").strip()
         return name or str(personal_labels.get(qq) or "").strip() or qq
 
+    @staticmethod
+    def _registration_server_team_id(row: dict[str, Any]) -> str | None:
+        if not row.get("verified") or row.get("invalid") or row.get("pending_identity"):
+            return None
+        server_id = str(row.get("team_id"))
+        return server_id if re.fullmatch(r"[0-9]{1,40}", server_id) else None
+
+    def _registration_group(
+        self, routing: dict[str, dict[str, Any]], owner: str, platform_id: str,
+    ) -> str | None:
+        route = routing.get(owner) or {}
+        group_id = route.get("group_id")
+        if (
+            route.get("claim_mode") == "personal" and route.get("platform_id") == platform_id
+            and group_id and self.store.is_bound(platform_id, group_id)
+        ):
+            return group_id
+        return None
+
+    def _unregistered_teams(
+        self, rows: list[dict[str, Any]], routing: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        registered = self.store.registered_server_team_ids()
+        teams: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            server_id = self._registration_server_team_id(row)
+            if server_id is None or server_id in registered:
+                continue
+            owner = str(row["owner_qq"])
+            platform_id = (routing.get(owner) or {}).get("platform_id")
+            if not platform_id or self._registration_group(routing, owner, platform_id) is None:
+                continue
+            if server_id not in teams:
+                teams[server_id] = {
+                    "server_team_id": server_id, "name": "",
+                    "credential_count": 0, "platform_ids": set(), "member_labels": [],
+                }
+            team = teams[server_id]
+            team["name"] = team["name"] or row.get("team_name") or ""
+            team["credential_count"] += 1
+            team["platform_ids"].add(platform_id)
+            label = (row.get("nickname") or "").strip()
+            if (
+                label and label != owner and len(team["member_labels"]) < 3
+                and label not in team["member_labels"]
+            ):
+                team["member_labels"].append(label)
+        return [
+            {**team, "name": team["name"] or "活动小队", "platform_ids": sorted(team["platform_ids"])}
+            for team in teams.values()
+        ]
+
     async def panel_overview(self):
         denied = self._panel_denied()
         if denied is not None:
@@ -6669,6 +6729,10 @@ class SupercoreCheckin(Star):
                 ),
             },
             "settings": settings, "bindings": bindings, "teams": teams,
+            "unregistered_teams": (
+                self._unregistered_teams(credential_rows, routing)
+                if self._activity_active(now, settings) else []
+            ),
             # 按所有者汇总的今日签到状态，供凭证页展示。
             "silent_claims": self.store.owner_claims_today(today),
             "fallback_claims": self.store.last_fallback_claims(),
@@ -6855,6 +6919,130 @@ class SupercoreCheckin(Star):
         if not self.store.delete_team(team_id):
             return error_response("小队不存在", status_code=404)
         return json_response({"deleted": team_id})
+
+    async def panel_register_team(self):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        server_id, platform_id, group_id = (
+            payload.get("server_team_id"), payload.get("platform_id"), payload.get("group_id")
+        )
+        if not (
+            isinstance(server_id, str) and re.fullmatch(r"[0-9]{1,40}", server_id)
+            and isinstance(platform_id, str) and platform_id
+            and isinstance(group_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", group_id)
+        ):
+            return error_response("请选择官方小队、Bot 和已绑定群", status_code=400)
+        return await self._register_panel_team(server_id, platform_id, group_id)
+
+    @_onebot_query_batch
+    @silent_batch
+    @claim_batch
+    async def _register_panel_team(self, server_id: str, platform_id: str, group_id: str):
+        if not self._activity_active(timeutil.now(), self.store.settings_snapshot()):
+            return error_response("本期活动未开启，无法登记小队", status_code=409)
+        if not self.store.is_bound(platform_id, group_id):
+            return error_response("目标群未在所选 Bot 下绑定", status_code=400)
+        if server_id in self.store.registered_server_team_ids():
+            return error_response("这个官方小队已登记，请刷新后重试", status_code=409)
+        rows = [
+            row for row in self.credentials.rows()
+            if self._registration_server_team_id(row) == server_id
+            and row.get("origin_platform_id") in {None, platform_id}
+        ]
+        routing = await self._resolve_credential_routing(rows)
+        stale = "小队或凭证状态已变更，请刷新后重试"
+        route_fields = ("initiator_qq", "origin_platform_id", "origin_group_id")
+        for row in rows:
+            owner = str(row["owner_qq"])
+            source_group = self._registration_group(routing, owner, platform_id)
+            if not source_group:
+                continue
+            record = self.credentials.usable(owner)
+            if (
+                record and self._registration_server_team_id(record) == server_id
+                and all(record.get(key) == row.get(key) for key in route_fields)
+            ):
+                break
+        else:
+            return error_response("所选 Bot 下没有可用于核验的小队凭证，请刷新后重试", status_code=409)
+
+        try:
+            self.activity._require_claim_batch()
+            if server_id in self.store.registered_server_team_ids():
+                return error_response("这个官方小队已登记，请刷新后重试", status_code=409)
+            if not self.store.is_bound(platform_id, group_id):
+                return error_response("目标群未在所选 Bot 下绑定", status_code=400)
+            snapshot = await self.activity.discover_team(owner, expected_team_id=server_id)
+            if snapshot is None or snapshot["server_team_id"] != server_id:
+                return error_response(stale, status_code=409)
+
+            registered_members, self_id = await asyncio.gather(
+                group_members(self.context, platform_id, group_id),
+                bot_self_id(self.context, platform_id),
+            )
+            if registered_members is None or self_id is None:
+                return error_response("无法确认当前 Bot 是否在目标群，请稍后重试", status_code=502)
+            if not any(str(member.get("user_id")) == self_id for member in registered_members):
+                return error_response("当前 Bot 不在目标群", status_code=400)
+
+            def mapping_groups():
+                return {
+                    item["group_id"] for item in self.store.settings_snapshot()["bindings"]
+                    if item["platform_id"] == platform_id
+                }
+
+            groups = mapping_groups()
+            members = await self._mapping_candidates(
+                {"platform_id": platform_id, "group_id": group_id},
+                registered_members=registered_members,
+            )
+            current_routing = await self._resolve_credential_routing([row])
+            self.activity._require_claim_batch()
+            current = self.credentials.usable(owner)
+            if (
+                not current or self._registration_server_team_id(current) != server_id
+                or current["authorization_id"] != record["authorization_id"]
+                or any(current.get(key) != record.get(key) for key in route_fields)
+                or self._registration_group(current_routing, owner, platform_id) != source_group
+                or mapping_groups() != groups
+            ):
+                return error_response(stale, status_code=409)
+
+            uids = {member["uid"] for member in snapshot["activity_members"].values()}
+            registrant = str(current.get("initiator_qq") or owner)
+            links = self.store.member_links()
+            identities = {owner, registrant}
+            identities.update(
+                str(links[uid]["qq"]) for uid in uids
+                if uid in links and links[uid]["platform_id"] == platform_id and links[uid].get("qq")
+            )
+            if owner not in uids or not any(str(member["user_id"]) in identities for member in members):
+                return error_response("无法在当前 Bot 的已绑定群中确认小队身份", status_code=409)
+            mappings = {
+                str(item["owner_qq"]): str(item.get("initiator_qq") or item["owner_qq"])
+                for item in self._usable_credential_rows()
+                if str(item["owner_qq"]) in uids and not item.get("pending_identity")
+                and item.get("origin_platform_id") in {None, platform_id}
+            }
+            team = self.store.register_discovered_team(
+                snapshot, platform_id=platform_id, group_id=group_id, registrant=registrant,
+                group_members=members, initial_mappings=mappings, explicit_source_group=source_group,
+            )
+        except ActivityError as exc:
+            if exc.code in {"claim_deadline", "no_credential", "invalid_credential", "team_mismatch"}:
+                return error_response(stale, status_code=409)
+            return error_response(str(exc), status_code=502)
+        except TeamRouteConflict as exc:
+            return error_response(str(exc), status_code=409)
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        except (CredentialError, OSError):
+            return error_response("小队或凭证数据保存失败，请稍后重试", status_code=503)
+        return json_response({"registered": True, "team_id": team["team_id"]})
 
     async def panel_move_team_group(self, team_id: str):
         denied = self._panel_denied()

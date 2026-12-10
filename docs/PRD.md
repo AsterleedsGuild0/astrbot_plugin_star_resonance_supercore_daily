@@ -346,11 +346,12 @@ AstrBot 把“回复 Bot 的消息”视为唤醒。插件注册一个群消息�
 
 | 接口 | 用途 |
 |---|---|
-| `GET overview` | 版本、当前时间、活动时间窗、提醒/领取时刻与下一次提醒/领取、设置（不含绑定）、绑定列表（含小队数）、小队列表（成员今日状态、积分、最近一次同步值与时间、档位、是否已发恭喜） |
+| `GET overview` | 版本、当前时间、活动时间窗、提醒/领取排程、设置及绑定，含已登记小队及按官方小队去重的 `unregistered_teams`（小队编号、可用凭证数、可选 Bot、最多三名凭证成员的已保存昵称；不返回凭证内容） |
 | `GET bots` | 所有 `aiocqhttp` 平台实例：平台 ID、状态、QQ 号、昵称（登录信息获取失败时为空） |
 | `GET groups?platform_id=` | 指定 Bot 的群列表；Bot 不存在 404，获取失败 502 |
 | `POST bindings` | 整体替换绑定列表 |
 | `POST settings` | 保存除绑定以外的设置，并重新调度提醒、每日领取与活动结束任务 |
+| `POST teams/register` | `{server_team_id, platform_id, group_id}`；用本期可用凭证复核官方小队，确认目标 Bot 已绑定且仍在群内，然后登记并返回小队 ID。不在活动中建队、领取或发送消息；已经登记时不改原群 |
 | `POST teams/<team_id>/delete` | 删除小队 |
 | `POST teams/<team_id>/group` | `{from_group_id, group_id}`；确认原登记群仍与页面一致，目标在同一 Bot 下已绑定且 Bot 在群内。迁移登记群，保留本期小队记录及个人设置，不发送消息 |
 | `POST teams/<team_id>/points` | 空对象刷新服务器与本人资格；`{points}` 数字仅用于旧手动小队，服务器小队拒绝数字覆盖 |

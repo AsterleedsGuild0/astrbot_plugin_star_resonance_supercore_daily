@@ -1578,6 +1578,13 @@ class Store:
             items.sort(key=lambda item: item.get("created_at", ""))
             return items
 
+    def registered_server_team_ids(self) -> set[str]:
+        with self._locked():
+            return {
+                str(team["server_team_id"]) for team in self.state["teams"].values()
+                if team.get("server_team_id") is not None
+            }
+
     def get_team(self, team_id: str) -> dict[str, Any] | None:
         with self._locked():
             team = self.state["teams"].get(team_id)
@@ -1739,19 +1746,29 @@ class Store:
         self, snapshot: dict[str, Any], *, platform_id: str, group_id: str,
         registrant: str, group_members: list[dict[str, Any]],
         initial_mappings: dict[str, str] | None = None,
+        explicit_source_group: str | None = None,
     ) -> dict[str, Any] | None:
-        """只登记官方已有队伍；恢复身份不隐含新增提醒权限。"""
+        """Reuse discovery mapping; an explicit source makes registration insert-only."""
         with self._locked(write=True):
             if not self.is_bound(platform_id, group_id):
+                if explicit_source_group is not None:
+                    raise TeamError("目标群未在当前 Bot 下绑定")
                 return None
+            if explicit_source_group is not None and not self.is_bound(
+                platform_id, explicit_source_group
+            ):
+                raise TeamRouteConflict("凭证来源群已变更，请刷新后重试")
             server_id = snapshot["server_team_id"]
-            if server_id in self.state.get("suppressed_teams", []):
+            suppressed = self.state["suppressed_teams"]
+            if server_id in suppressed and explicit_source_group is None:
                 return None
             existing = next((
                 (key, team) for key, team in self.state["teams"].items()
                 if team.get("server_team_id") == server_id
             ), None)
             if existing:
+                if explicit_source_group is not None:
+                    raise TeamRouteConflict("这个官方小队已登记，请刷新后重试")
                 team_id, current = existing
                 if not current.get("auto_registered"):
                     current = {**current, "auto_registered": True}
@@ -1776,6 +1793,14 @@ class Store:
                 team_id, current, snapshot, group_members,
                 initial_mappings=initial_mappings,
             )
+            if explicit_source_group is not None:
+                # An old mapping outside the selected scope must not change a
+                # personal route into a team route with no recipient.
+                for member in team["activity_members"].values():
+                    if not member.get("reminder_qq"):
+                        member["notification_mode"] = "personal"
+                if server_id in suppressed:
+                    suppressed.remove(server_id)
             if not existing:
                 uids = {mate["uid"] for mate in snapshot["activity_members"].values()}
                 goals = [
