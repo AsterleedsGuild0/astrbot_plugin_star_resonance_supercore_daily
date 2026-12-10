@@ -900,27 +900,42 @@ class SupercoreCheckin(Star):
                     uids = {mate["uid"] for mate in snapshot["activity_members"].values()}
                     links = self.store.member_links()
                     if registered:
-                        pairs = {(registered["platform_id"], registered["group_id"])}
+                        platform_id, group_id = registered["platform_id"], registered["group_id"]
                     else:
-                        pairs = {
-                            (link["platform_id"], link["group_id"])
-                            for uid, link in links.items()
-                            if uid in uids and link.get("notification_mode") == "team"
-                            and self.store.is_bound(link["platform_id"], link["group_id"])
-                        }
-                        if not pairs:
+                        previous_groups = self.store.previous_team_groups(snapshot)
+                        if len(previous_groups) > 1:
+                            logger.info("[超核签到] stage=team_discovery reason=history_ambiguous")
+                            continue
+                        if previous_groups:
+                            platform_id, group_id = previous_groups[0]
+                        else:
                             pairs = {
                                 (info["platform_id"], info["group_id"])
                                 for uid, info in routing.items()
-                                if uid in uids and info.get("platform_id") and info.get("group_id")
+                                if (uid in uids or uid == owner)
+                                and info.get("platform_id") and info.get("group_id")
                             }
-                            if route.get("platform_id") and route.get("group_id"):
-                                pairs.add((route["platform_id"], route["group_id"]))
-                    if len(pairs) != 1:
-                        logger.info("[超核签到] stage=team_discovery code=group_ambiguous")
-                        continue
-                    platform_id, group_id = next(iter(pairs))
+                            # A prior team route hides the original source group.
+                            # Re-resolve it using the newly verified official roster.
+                            movers = [
+                                {**item, "team_id": snapshot["server_team_id"]}
+                                for item in rows
+                                if (item["owner_qq"] in uids or item is row)
+                                and routing[item["owner_qq"]]["claim_mode"] == "team"
+                            ]
+                            if movers:
+                                moved_routes = await self._resolve_credential_routing(movers)
+                                pairs.update(
+                                    (info["platform_id"], info["group_id"])
+                                    for info in moved_routes.values()
+                                    if info.get("platform_id") and info.get("group_id")
+                                )
+                            if len(pairs) != 1:
+                                logger.info("[超核签到] stage=team_discovery reason=group_ambiguous")
+                                continue
+                            platform_id, group_id = next(iter(pairs))
                     if not self.store.is_bound(platform_id, group_id):
+                        logger.info("[超核签到] stage=team_discovery reason=group_unbound")
                         continue
                     members = await self._mapping_candidates({
                         "platform_id": platform_id, "group_id": group_id,
@@ -954,7 +969,7 @@ class SupercoreCheckin(Star):
                     )
                 except (ActivityError, CredentialError, TeamError, OSError) as error:
                     logger.info(
-                        "[超核签到] stage=team_discovery code=%s",
+                        "[超核签到] stage=team_discovery reason=%s",
                         error.code if isinstance(error, ActivityError) else "storage_or_conflict",
                     )
             await self._run_formation_catchups()
@@ -5589,8 +5604,7 @@ class SupercoreCheckin(Star):
         start = timeutil.parse_datetime(settings.get("activity_start") or "")
         if start and start > now_dt:
             return
-        for team in self.store.teams():
-            self.store.delete_team(team["team_id"], suppress_recovery=False)
+        self.store.retire_activity_teams()
         self.store.clear_activity_url()
         logger.info("[超核签到] 月末已解散本期小队并清空活动 URL")
 

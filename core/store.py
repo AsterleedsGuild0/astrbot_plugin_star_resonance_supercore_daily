@@ -165,6 +165,7 @@ def _empty_state(month: str) -> dict[str, Any]:
         "teams": {},
         # 身份对应与通知意愿跨期保留，不随本期队伍、签到台账清空。
         "member_links": {},
+        "previous_team_registrations": [],
         "activity_key": [],
         "suppressed_teams": [],
         "days": {},
@@ -823,6 +824,25 @@ class Store:
             self.settings.get("activity_end") or "",
         ]
 
+    def _team_registrations(self) -> list[dict[str, Any]]:
+        """Project the current official teams without copying per-period state."""
+        registrations = []
+        for team in self.state["teams"].values():
+            if team.get("server_team_id") is None:
+                continue
+            members = team.get("activity_members", {}).values()
+            leader = next((mate["uid"] for mate in members if mate.get("leader")), None)
+            if leader is not None:
+                registrations.append(
+                    {
+                        "platform_id": team["platform_id"],
+                        "group_id": team["group_id"],
+                        "leader": leader,
+                        "teammates": [mate["uid"] for mate in members if mate["uid"] != leader],
+                    }
+                )
+        return registrations
+
     def _roll_month(self) -> None:
         now_dt = self._clock()
         self.expire_activity(now_dt)
@@ -851,6 +871,11 @@ class Store:
             rolled["suppressed_teams"] = self.state.get("suppressed_teams", [])
             if started:
                 rolled["teams"] = self.state.get("teams", {})
+        rolled["previous_team_registrations"] = self.state.get("previous_team_registrations", [])
+        if not rolled["teams"]:
+            rolled["previous_team_registrations"] = (
+                self._team_registrations() or rolled["previous_team_registrations"]
+            )
         _write_json(self.state_path, rolled)
         self.state = rolled
 
@@ -1649,6 +1674,19 @@ class Store:
         with self._locked():
             return copy.deepcopy(self.state.get("member_links", {}))
 
+    def previous_team_groups(self, snapshot: dict[str, Any]) -> list[tuple[str, str]]:
+        """One candidate per matching former roster, even when groups coincide."""
+        members = snapshot["activity_members"].values()
+        leader = next(mate["uid"] for mate in members if mate["leader"])
+        teammates = {mate["uid"] for mate in members if mate["uid"] != leader}
+        with self._locked():
+            return [
+                (registration["platform_id"], registration["group_id"])
+                for registration in self.state.get("previous_team_registrations", [])
+                if registration["leader"] == leader
+                and not teammates.isdisjoint(registration["teammates"])
+            ]
+
     def _detach_members(self, uids: set[str], *, except_team: str | None = None) -> None:
         for team_id, current in list(self.state["teams"].items()):
             if team_id == except_team:
@@ -2319,6 +2357,15 @@ class Store:
                     day.pop(team_id, None)
                 self._save_state()
             return removed
+
+    def retire_activity_teams(self) -> None:
+        """Preserve registration groups before the scheduled month-end cleanup."""
+        with self._locked(write=True):
+            registrations = self._team_registrations()
+            if registrations:
+                self.state["previous_team_registrations"] = registrations
+            for team_id in tuple(self.state["teams"]):
+                self.delete_team(team_id, suppress_recovery=False)
 
     def join_team(self, team_id: str, qq: str) -> None:
         with self._locked(write=True):

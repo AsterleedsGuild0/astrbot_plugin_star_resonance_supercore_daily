@@ -123,12 +123,12 @@ def discover(env):
     asyncio.run(env.plugin._run_team_discovery())
 
 
-def explicit_team(env, uids, *, team_id=8123, registrant=None):
+def explicit_team(env, uids, *, team_id=8123, registrant=None, group=GROUP):
     env.world.teams[team_id] = list(uids)
     registrant = registrant or uids[0]
     return asyncio.run(env.plugin.activity.create_team(
-        umo=f"aiocqhttp:GroupMessage:{GROUP}", platform_id="aiocqhttp", group_id=GROUP,
-        registrant=registrant, group_members=env.people,
+        umo=f"aiocqhttp:GroupMessage:{group}", platform_id="aiocqhttp", group_id=group,
+        registrant=registrant, group_members=env.groups[group],
     ))
 
 
@@ -435,21 +435,148 @@ def test_future_activity_is_discovered_when_it_starts_and_duplicate_save_is_idem
     assert env.context.sent == []
 
 
+def set_origin(plugin, owner, group, *, team_id=None):
+    record = plugin.credentials.usable(owner)
+    plugin.credentials.save(
+        owner,
+        record["headers"],
+        verified=True,
+        consent_at=record["consent_at"],
+        team_id=record["team_id"] if team_id is None else team_id,
+        role=record["role"],
+        origin_platform_id="aiocqhttp",
+        origin_group_id=group,
+    )
+
+
 def test_multiple_origin_groups_require_explicit_group_selection(env):
     plugin = env.plugin
     plugin.store.bind_group("aiocqhttp", OTHER_GROUP)
     save(plugin, K)
     save(plugin, L)
-    record = plugin.credentials.usable(L)
-    plugin.credentials.save(L, record["headers"], verified=True, consent_at=record["consent_at"],
-                            team_id=8123, role=record["role"], origin_platform_id="aiocqhttp",
-                            origin_group_id=OTHER_GROUP)
-    # K also has an explicit origin; neither is allowed to win by iteration order.
-    record = plugin.credentials.usable(K)
-    plugin.credentials.save(K, record["headers"], verified=True, consent_at=record["consent_at"],
-                            team_id=8123, role=record["role"], origin_platform_id="aiocqhttp",
-                            origin_group_id=GROUP)
+    set_origin(plugin, K, GROUP)
+    set_origin(plugin, L, OTHER_GROUP)
     env.world.teams = {8126: [K, L]}
+    discover(env)
+    assert plugin.store.teams() == []
+    assert env.context.sent == []
+
+
+@pytest.mark.parametrize("cutover", ["month_end", "missed_reset", "same_month"])
+def test_matching_team_inherits_last_group_without_moving_personal_routes(env, cutover):
+    plugin = env.plugin
+    plugin.store.bind_group("aiocqhttp", OTHER_GROUP)
+    for owner in (K, L):
+        save(plugin, owner)
+        set_origin(plugin, owner, GROUP)
+    env.world.teams = {8123: [K, L, M]}
+    discover(env)
+    assert plugin.store.teams()[0]["group_id"] == GROUP
+
+    if cutover == "month_end":
+        env.moment[0] = datetime(2026, 11, 30, 23, 59, tzinfo=TZ)
+        asyncio.run(plugin._run_month_end_reset())
+        assert plugin.store.teams() == []
+        restart_store(env)
+    if cutover == "same_month":
+        env.moment[0] = datetime(2026, 11, 9, 10, tzinfo=TZ)
+        plugin.store.update_settings({"act_id": 32000, "activity_start": "2026-11-09 00:00"})
+    else:
+        if cutover == "missed_reset":
+            env.moment[0] = datetime(2026, 12, 1, 9, tzinfo=TZ)
+            restart_store(env)
+        december(env)
+
+    set_origin(plugin, L, OTHER_GROUP)
+    env.world.teams = {8124: [K, L, N]}
+    discover(env)
+    teams = plugin.store.teams()
+    assert [(team["server_team_id"], team["group_id"]) for team in teams] == [("8124", GROUP)]
+    assert set(by_uid(teams[0])) == {K, L, N}
+    assert plugin._reminder_queue(teams[0]) == set()
+    routes = asyncio.run(plugin._resolve_credential_routing(plugin.credentials.rows()))
+    assert [(routes[owner]["claim_mode"], routes[owner]["group_id"]) for owner in (K, L)] == [
+        ("personal", GROUP), ("personal", OTHER_GROUP),
+    ]
+    assert env.context.sent == []
+
+
+@pytest.mark.parametrize("roster", [[L, K, N], [K, M, N]])
+def test_changed_leader_or_no_returning_teammate_does_not_inherit_group(env, roster):
+    plugin = env.plugin
+    plugin.store.bind_group("aiocqhttp", OTHER_GROUP)
+    for owner in (K, L, M):
+        save(plugin, owner)
+    explicit_team(env, [K, L])
+    december(env)
+    set_origin(plugin, K, GROUP)
+    set_origin(plugin, L, OTHER_GROUP)
+    set_origin(plugin, M, OTHER_GROUP)
+    env.world.teams = {8124: roster}
+    discover(env)
+    assert plugin.store.teams() == []
+    assert env.context.sent == []
+
+
+@pytest.mark.parametrize("original_group_bound", [True, False])
+def test_current_manual_registration_wins_and_unbound_history_is_not_reassigned(
+    env, original_group_bound,
+):
+    plugin = env.plugin
+    plugin.store.bind_group("aiocqhttp", OTHER_GROUP)
+    for owner in (K, L):
+        save(plugin, owner)
+        set_origin(plugin, owner, OTHER_GROUP)
+    explicit_team(env, [K, L])
+    december(env)
+    env.world.teams = {8124: [K, L]}
+    if not original_group_bound:
+        plugin.store.unbind_group("aiocqhttp", GROUP)
+        discover(env)
+        assert plugin.store.teams() == []
+
+    set_origin(plugin, K, OTHER_GROUP, team_id=8124)
+    explicit_team(env, [K, L], team_id=8124, group=OTHER_GROUP)
+    discover(env)
+    assert [(team["server_team_id"], team["group_id"]) for team in plugin.store.teams()] == [
+        ("8124", OTHER_GROUP),
+    ]
+    assert env.context.sent == []
+
+    # The next period inherits this explicit choice, not the older group.
+    current = plugin.store.settings_snapshot()
+    env.moment[0] = datetime(2027, 1, 1, 10, tzinfo=TZ)
+    plugin.store.update_settings({
+        **{
+            key: current[key]
+            for key in ("activity_url", "act_id", "activity_flow_map")
+        },
+        "activity_start": "2027-01-01 00:00",
+        "activity_end": "2027-01-31 23:59",
+    })
+    if not original_group_bound:
+        plugin.store.bind_group("aiocqhttp", GROUP)
+    set_origin(plugin, K, GROUP)
+    env.world.teams = {8125: [K, L]}
+    discover(env)
+    assert [(team["server_team_id"], team["group_id"]) for team in plugin.store.teams()] == [
+        ("8125", OTHER_GROUP),
+    ]
+    assert env.context.sent == []
+
+
+def test_overlapping_prior_registrations_require_an_explicit_group(env):
+    plugin = env.plugin
+    plugin.store.bind_group("aiocqhttp", OTHER_GROUP)
+    for owner in (K, N):
+        save(plugin, owner)
+    explicit_team(env, [K, L, M])
+    # The official team changed before the previous registration was refreshed.
+    env.world.teams.clear()
+    set_origin(plugin, N, OTHER_GROUP, team_id=8124)
+    explicit_team(env, [K, L, N], team_id=8124, registrant=N, group=OTHER_GROUP)
+    december(env)
+    env.world.teams = {8125: [K, L, N]}
     discover(env)
     assert plugin.store.teams() == []
     assert env.context.sent == []

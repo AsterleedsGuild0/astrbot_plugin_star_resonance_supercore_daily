@@ -372,7 +372,7 @@ AstrBot 把“回复 Bot 的消息”视为唤醒。插件注册一个群消息�
 ## 11. 数据与持久化
 
 - 存放在 `data/plugin_data/astrbot_plugin_star_resonance_supercore_checkin/`：`settings.json`（第 10 节设置，含绑定；加载旧配置时自动丢弃废弃的群级 `mode` 与 `silent_notify` 键）、`state.json`（小队、标记、快照、按所有者的当日领取台账与失败通知去重）、`users.json`（按 `platform_id + qq` 跨月保留的个人设置，含 `failure_notify`、`reminder_windows`、`workday_dnd`）与 `credentials.enc`、`credentials.key`（#6）。JSON 文件带 `schema_version`，先写临时文件再原子替换；凭证文件只写 Fernet 密文。
-- 数据只保留当期活动：北京时间进入新月份后清空所有小队、标记和快照，新小队成行后需重新建队。绑定关系（`settings.json["bindings"]`）和凭证跨月保留。所有读写都先做跨月检查。
+- 活动换期清空本期小队、签到和积分快照；保留最近一次留存的官方小队登记群和用于匹配当前名单的队长、队员标识。同一官方队伍本期已登记则保留本期群；未登记时，只有同队长及至少一名其他旧队员且历史名单唯一匹配，才沿用其仍已绑定的群。没有历史匹配时，仅在成员路由唯一时自动登记；历史匹配冲突或原群已解绑时等待重新登记。群绑定、凭证和个人通知意愿跨期保留。
 - 小队记录：内部 `team_id`、群级 UMO、登记人、提醒队列及主动退出 QQ、成行日期、旧手动同步值、恭喜发送状态；服务器模式增加 `server_team_id`、以成员 ID 为键的 `activity_members`、原始 `activity_order`、个人积分与对应来源、小队总积分、最近成功同步时间、本人资格缓存和待通知失效所有者。旧状态中的 `link` 字段在加载时清除。
 - 每日记录：手动标记及时间、全员已签是否发送、当天各档位已提醒的队员记录、是否已有成功提醒、当天已执行的领取时刻及逐活动成员的领取结果。服务器积分不存为日签判定，不以手动标记改写。
 - 升级迁移（#26）：删除 `state["groups"]`；读取旧 `state.json` 时若存在 `groups` 字段直接丢弃，已绑定群（`settings["bindings"]`）全部保持绑定并生效，原先「已绑定但提醒关闭」的群升级后会照常提醒。
