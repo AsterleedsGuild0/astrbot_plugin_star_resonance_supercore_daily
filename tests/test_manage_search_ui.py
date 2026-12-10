@@ -19,6 +19,8 @@ HARNESS = r'''
 const fs = require("fs"), vm = require("vm"), assert = require("assert/strict");
 const full = fs.readFileSync(process.argv[1], "utf8");
 const prefix = full.split("/* ------------------------------------------------------------------ 绑定 */")[0];
+const bindingPart = full.split("/* ------------------------------------------------------------------ 绑定 */")[1]
+  .split("/* ------------------------------------------------------------------ 凭证 */")[0];
 const credentialPart = full.split("/* ------------------------------------------------------------------ 凭证 */")[1]
   .split("async function loadCredentials(")[0];
 const notifyPart = full.split("/* ------------------------------------------------------------------ 通知（#40） */")[1]
@@ -47,8 +49,9 @@ const context = vm.createContext({
     querySelectorAll: () => [], querySelector: () => null,
   },
   Intl, Date, Set, Map, URL, console, encodeURIComponent,
+  setTimeout: () => 0, clearTimeout() {},
 });
-vm.runInContext(prefix + "\n" + credentialPart + "\n" + notifyPart, context);
+vm.runInContext(prefix + "\n" + bindingPart + "\n" + credentialPart + "\n" + notifyPart, context);
 // 测试主体在 vm 里执行，所以断言与取元素的快捷方式要一起注入。
 Object.assign(context, {
   assert,
@@ -67,7 +70,7 @@ Object.assign(context, {
 
 
 def run_node(body):
-    script = HARNESS + "vm.runInContext(" + repr_js(body) + ", context);"
+    script = HARNESS + "Promise.resolve(vm.runInContext(" + repr_js(body) + ", context)).catch((error) => { console.error(error); process.exitCode = 1; });"
     result = subprocess.run(
         [shutil.which("node") or "node", "-e", script, str(APP)],
         capture_output=True,
@@ -176,6 +179,78 @@ assert.equal(cards(), 2);
 state.overview.bindings = [];
 renderTeams();
 assert.equal($("teams-search-bar").hidden, true);
+''')
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js exercises the shipped UI")
+def test_team_move_retries_only_overview_after_the_move_is_confirmed():
+    run_node(r'''
+(async () => {
+  const team = {team_id: "local/team-1", name: "示例队伍", group_id: "10001", platform_id: "bot",
+    server_team_id: "team-1", bound: true, day_index: 2, points: 1, done_today: 0, member_count: 0,
+    members: [], rewards: [], gifts: []};
+  const bindings = [
+    {platform_id: "bot", group_id: "10001", group_name: "原登记群"},
+    {platform_id: "bot", group_id: "10002", group_name: "新登记群"},
+    {platform_id: "other-bot", group_id: "10003", group_name: "其他 Bot 的群"},
+  ];
+  state.overview = {activity: {active: true, days_left: 20}, schedule: {}, settings: {}, bindings, teams: [team]};
+  const content = () => $("teams-content").innerHTML;
+  state.teamSearch = $("teams-search").value = "原登记群";
+  renderTeams();
+  assert(state.collapsed.groups.has("bot/10002"));
+  openTeamMove(team.team_id);
+  let options = content().match(/<option\b[^>]*>[^<]+<\/option>/g);
+  assert.deepEqual(options, [
+    '<option value="" disabled selected>选择新登记群</option>',
+    '<option value="10002">新登记群（10002）</option>',
+  ]);
+  assert(focused.at(-1).endsWith(".team-move-form select"));
+  cancelTeamMove();
+  assert(!content().includes("确认迁移"));
+  assert(focused.at(-1).endsWith('[data-action="open-team-move"]'));
+
+  const posts = [];
+  let reads = 0;
+  let failFirst;
+  bridge.apiPost = (path, body) => {
+    posts.push(JSON.stringify([path, body]));
+    if (posts.length === 1) return new Promise((resolve, reject) => { failFirst = reject; });
+    return Promise.resolve({moved: true});
+  };
+  bridge.apiGet = async (path) => {
+    assert.equal(path, "panel/overview");
+    if (++reads === 1) throw new Error("网络不可用");
+    return {...state.overview, teams: [{...team, group_id: "10002"}]};
+  };
+  openTeamMove(team.team_id);
+  const form = {dataset: {team: team.team_id}, elements: {group_id: {value: "10002"}}};
+  const pending = saveTeamMove(form);
+  await saveTeamMove(form);
+  assert.equal(posts.length, 1);
+  assert(content().includes("正在迁移"));
+  failFirst(new Error("目标群已退出"));
+  await pending;
+  assert(content().includes("目标群已退出"));
+  assert(content().includes('value="10002" selected'));
+  assert.equal(reads, 0);
+
+  await saveTeamMove(form);
+  assert.deepEqual(posts.map((entry) => JSON.parse(entry)), [
+    ["panel/teams/local%2Fteam-1/group", {from_group_id: "10001", group_id: "10002"}],
+    ["panel/teams/local%2Fteam-1/group", {from_group_id: "10001", group_id: "10002"}],
+  ]);
+  assert(content().includes("已迁移，但未能刷新小队列表"));
+  assert(!content().includes("确认迁移"));
+  await saveTeamMove({dataset: {team: team.team_id}});
+  assert.equal(posts.length, 2);
+  assert.equal(reads, 2);
+  assert.equal($("teams-search").value, "");
+  const destinationCard = content().split('data-group-key="bot/10002"')[1].split("</section>")[0];
+  assert(destinationCard.includes('aria-expanded="true"'));
+  assert(destinationCard.includes('data-team="local/team-1"'));
+  assert.equal($("toast").textContent, "小队登记群已调整");
+})()
 ''')
 
 

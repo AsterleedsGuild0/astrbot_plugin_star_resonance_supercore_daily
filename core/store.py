@@ -104,6 +104,10 @@ class TeamError(ValueError):
     pass
 
 
+class TeamRouteConflict(TeamError):
+    """The team's registration changed since it was read."""
+
+
 def _group_qqs(members: list[dict[str, Any]]) -> set[str]:
     return {
         str(item.get("user_id", item.get("qq", "")))
@@ -1579,6 +1583,11 @@ class Store:
             team = self.state["teams"].get(team_id)
             return {"team_id": team_id, **copy.deepcopy(team)} if team else None
 
+    def team_route_matches(self, team_id: str, umo: str) -> bool:
+        with self._locked():
+            team = self.state["teams"].get(team_id)
+            return team is not None and team["umo"] == umo
+
     def team_of_member(self, umo: str, qq: str) -> dict[str, Any] | None:
         with self._locked():
             for team_id, team in self.state["teams"].items():
@@ -2343,6 +2352,24 @@ class Store:
                     changed = True
             if changed:
                 self._save_state()
+
+    def move_team_group(
+        self, team_id: str, *, platform_id: str, from_group_id: str, group_id: str
+    ) -> bool:
+        with self._locked(write=True):
+            team = self.state["teams"].get(team_id)
+            if team is None:
+                return False
+            if (team["platform_id"], team["group_id"]) != (platform_id, from_group_id):
+                raise TeamRouteConflict("小队登记群已变更，请刷新后重试")
+            if group_id == from_group_id:
+                raise TeamError("目标群不能与当前登记群相同")
+            if not self.is_bound(platform_id, group_id):
+                raise TeamError("目标群未在当前 Bot 下绑定")
+            team["group_id"] = group_id
+            team["umo"] = f"{platform_id}:GroupMessage:{group_id}"
+            self._replace_team(team_id, team)
+            return True
 
     def delete_team(self, team_id: str, *, suppress_recovery: bool = True) -> bool:
         with self._locked(write=True):

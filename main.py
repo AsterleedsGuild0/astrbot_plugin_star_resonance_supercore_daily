@@ -65,7 +65,7 @@ from .core.panel_login import PanelCredentialLogin, PanelLoginError
 from .core.log_buffer import PluginLogBuffer, attach_log_buffer, detach_log_buffer
 from .core.onebot import OneBotQueryCache, bot_self_id, friend_ids, group_members, membership_check
 from .core.scheduler import ScheduledTask, TaskScheduler
-from .core.store import SettingsError, Store, TeamError
+from .core.store import SettingsError, Store, TeamError, TeamRouteConflict
 from .core import store as store_module
 
 PLUGIN_NAME = "astrbot_plugin_star_resonance_supercore_checkin"
@@ -554,6 +554,7 @@ class SupercoreCheckin(Star):
             ("parse-activity", self.panel_parse_activity, "POST"),
             ("clear-activity", self.panel_clear_activity, "POST"),
             ("teams/<team_id>/delete", self.panel_delete_team, "POST"),
+            ("teams/<team_id>/group", self.panel_move_team_group, "POST"),
             ("teams/<team_id>/points", self.panel_sync_points, "POST"),
             ("teams/<team_id>/mapping", self.panel_map_member, "POST"),
             ("teams/<team_id>/unmapping", self.panel_unmap_member, "POST"),
@@ -4594,6 +4595,7 @@ class SupercoreCheckin(Star):
                 groups = [str(current["group_id"])] + self._subscription_groups(
                     current, queue, exclude=str(current["group_id"])
                 )
+                registered_umo = current["umo"]
                 for group_id in groups:
                     if not self._notify_enabled("invalid_credential", platform_id, group_id):
                         continue
@@ -4604,7 +4606,8 @@ class SupercoreCheckin(Star):
                         continue
                     current = self.store.get_team(team["team_id"])
                     record = self.credentials.get(owner)
-                    if (not current or owner not in (current.get("pending_invalid_owners") or [])
+                    if (not current or current["umo"] != registered_umo
+                            or owner not in (current.get("pending_invalid_owners") or [])
                             or not record or not record.get("invalid")):
                         break
                     if not self.store.is_bound(platform_id, group_id):
@@ -5781,7 +5784,7 @@ class SupercoreCheckin(Star):
         lock = self._reminder_locks.setdefault(team["team_id"], asyncio.Lock())
         async with lock:
             current = self.store.get_team(team["team_id"])
-            if current is not None:
+            if current is not None and current["umo"] == team["umo"]:
                 await self._send_team_reminder(
                     current, members, self_id, now_dt, settings
                 )
@@ -5996,11 +5999,20 @@ class SupercoreCheckin(Star):
             logger.info("[超核签到] stage=reminder_preflight reason=%s", reason)
             return
         today = timeutil.today(now_dt)
+        # The member list belongs to this registration, not a refreshed route.
+        team_id, registered_umo = team["team_id"], team["umo"]
         if team.get("server_team_id") is not None:
             team, _ = await self._refresh_team(
                 team, members, slot=now_dt.isoformat(timespec="minutes")
             )
+            if team["umo"] != registered_umo:
+                return
             team = await self._refresh_gifts(team, reuse_today_claim=True)
+        if (
+            team["umo"] != registered_umo
+            or not self.store.team_route_matches(team_id, registered_umo)
+        ):
+            return
         recovered = [owner for owner in team.get("pending_invalid_owners") or []
                      if self.credentials.usable(owner) is not None]
         if recovered:
@@ -6027,7 +6039,9 @@ class SupercoreCheckin(Star):
                 now_dt=now_dt, today=today, rows=rows, points=points,
                 crossed_tiers=crossed, settings=settings,
             )
-            team = self.store.get_team(team["team_id"]) or team
+            team = self.store.get_team(team_id)
+            if team is None or team["umo"] != registered_umo:
+                return
         if not self._notify_enabled("checkin", platform_id, group_id):
             # 过期的签到提醒不补发；其他类型各自控制记账。
             self.store.mark_reminder_sent(team["team_id"], today)
@@ -6055,7 +6069,8 @@ class SupercoreCheckin(Star):
         settings, baseline_early, *, registered,
     ) -> None:
         """登记群和订阅群共用段落过滤、发送和记账，避免三者的条件漂移。"""
-        if team.get("notifications_enabled") is False:
+        if (team.get("notifications_enabled") is False
+                or not self.store.team_route_matches(team["team_id"], team["umo"])):
             return
         platform_id = str(team["platform_id"])
         day = self.store.day_record(team["team_id"], today)
@@ -6156,6 +6171,8 @@ class SupercoreCheckin(Star):
         if activity_url and (card_url or not registered or reward_rows or claimed_rows):
             chain.append(Comp.Plain("\n" + activity_url))
         umo = team["umo"] if registered else f"{platform_id}:GroupMessage:{group_id}"
+        if not self.store.team_route_matches(team["team_id"], team["umo"]):
+            return
         if not await self._send_chain(umo, chain):
             return
         kinds = {kind for kind, _ in sections}
@@ -6176,6 +6193,8 @@ class SupercoreCheckin(Star):
     ) -> None:
         platform_id = str(team["platform_id"])
         for group_id in self._subscription_groups(team, queue, exclude=str(team["group_id"])):
+            if not self.store.team_route_matches(team["team_id"], team["umo"]):
+                return
             members = await self._cached_group_members(platform_id, group_id)
             if members is None:
                 continue
@@ -6272,6 +6291,8 @@ class SupercoreCheckin(Star):
         activity_url = (settings.get("activity_url") or "").strip()
         if activity_url:
             chain.append(Comp.Plain("\n" + activity_url))
+        if not self.store.team_route_matches(team["team_id"], team["umo"]):
+            return
         if await self._send_chain(team["umo"], chain):
             self.store.mark_tier_congrats_sent(team["team_id"], crossed_tiers)
             if tier_unconfirmed:
@@ -6834,6 +6855,49 @@ class SupercoreCheckin(Star):
         if not self.store.delete_team(team_id):
             return error_response("小队不存在", status_code=404)
         return json_response({"deleted": team_id})
+
+    async def panel_move_team_group(self, team_id: str):
+        denied = self._panel_denied()
+        if denied is not None:
+            return denied
+        team = self.store.get_team(team_id)
+        if team is None:
+            return error_response("小队不存在", status_code=404)
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求体必须是 JSON 对象", status_code=400)
+        from_group_id, group_id = payload.get("from_group_id"), payload.get("group_id")
+        if not all(
+            isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value)
+            for value in (from_group_id, group_id)
+        ):
+            return error_response("当前群和目标群的群号必须是 1 到 19 位的正整数数字字符串", status_code=400)
+        if team["group_id"] != from_group_id:
+            return error_response("小队登记群已变更，请刷新后重试", status_code=409)
+        if group_id == from_group_id:
+            return error_response("目标群不能与当前登记群相同", status_code=400)
+        platform_id = team["platform_id"]
+        if not self.store.is_bound(platform_id, group_id):
+            return error_response("目标群未在当前 Bot 下绑定", status_code=400)
+        members, self_id = await asyncio.gather(
+            group_members(self.context, platform_id, group_id),
+            bot_self_id(self.context, platform_id),
+        )
+        if members is None or self_id is None:
+            return error_response("无法确认当前 Bot 是否在目标群，请稍后重试", status_code=502)
+        if not any(str(member.get("user_id")) == self_id for member in members):
+            return error_response("当前 Bot 不在目标群", status_code=400)
+        try:
+            moved = self.store.move_team_group(
+                team_id, platform_id=platform_id, from_group_id=from_group_id, group_id=group_id,
+            )
+        except TeamRouteConflict as exc:
+            return error_response(str(exc), status_code=409)
+        except TeamError as exc:
+            return error_response(str(exc), status_code=400)
+        if not moved:
+            return error_response("小队不存在", status_code=404)
+        return json_response({"moved": True})
 
     async def panel_sync_points(self, team_id: str):
         """服务器小队只读刷新；旧手动小队仍支持数字校准。"""

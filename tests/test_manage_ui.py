@@ -504,7 +504,7 @@ const context = vm.createContext({
     documentElement: {dataset: {scheme: "light"}},
     get activeElement() { return focused; },
     addEventListener(type, fn) { (handlers[type] ||= []).push(fn); },
-    getElementById(id) { return id === "toast" ? toastEl : {innerHTML: "", hidden: false, dataset: {}}; },
+    getElementById(id) { return id === "toast" ? toastEl : {innerHTML: "", hidden: false, dataset: {}, addEventListener() {}}; },
     querySelector(sel) {
       if (sel.startsWith(".claim-picker.is-open .claim-option")) {
         return currentNodes.find((n) => n.kind === "option" && !n.disabled) || null;

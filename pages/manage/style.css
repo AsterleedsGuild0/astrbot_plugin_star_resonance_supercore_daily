@@ -966,14 +966,66 @@ h1 {
   cursor: default;
 }
 .team-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 16px;
+  display: grid;
+  gap: 8px;
   padding: 10px 24px;
   border-top: 1px solid var(--line-neutral);
   min-height: 52px;
 }
+
+.team-foot-actions,
+.team-move-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.team-foot-actions {
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.team-move-action {
+  padding-inline: 10px;
+  color: var(--ink-2);
+}
+
+.team-move-action:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.team-move-note,
+.team-move-form {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.team-move-form {
+  display: grid;
+  gap: 8px;
+  padding-block: 4px 6px;
+  overflow-wrap: anywhere;
+}
+
+.team-move-controls {
+  align-items: end;
+}
+
+.team-move-controls .field {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+.team-move-controls select {
+  width: 100%;
+  font: inherit;
+}
+
+.team-move-controls select:disabled {
+  opacity: 0.55;
+}
+
 .confirm {
   display: flex;
   align-items: center;
@@ -2130,10 +2182,6 @@ h1 {
 
   .vital {
     padding: 0 16px;
-  }
-
-  .team-foot {
-    flex-wrap: wrap;
   }
 
   /* 窄屏时群统计换行，小队和个人状态也能在标题下方显示。 */

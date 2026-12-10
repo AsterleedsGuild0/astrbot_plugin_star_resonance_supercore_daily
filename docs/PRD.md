@@ -352,6 +352,7 @@ AstrBot 把“回复 Bot 的消息”视为唤醒。插件注册一个群消息�
 | `POST bindings` | 整体替换绑定列表 |
 | `POST settings` | 保存除绑定以外的设置，并重新调度提醒、每日领取与活动结束任务 |
 | `POST teams/<team_id>/delete` | 删除小队 |
+| `POST teams/<team_id>/group` | `{from_group_id, group_id}`；确认原登记群仍与页面一致，目标在同一 Bot 下已绑定且 Bot 在群内。迁移登记群，保留本期小队记录及个人设置，不发送消息 |
 | `POST teams/<team_id>/points` | 空对象刷新服务器与本人资格；`{points}` 数字仅用于旧手动小队，服务器小队拒绝数字覆盖 |
 | `POST teams/<team_id>/mapping` | `{member_id, qq}`；校验 QQ 号格式、同一 Bot 已绑定群成员及一对一和跨队冲突后保存；允许更改自动对应 |
 | `POST teams/<team_id>/unmapping` | `{member_id, qq}`；仅登录管理员可用，校验小队所在群已绑定、目标已对应及确认 QQ 未变更；清除当前对应与提醒关联，保留服务器成员、凭证及历史 |

@@ -23,7 +23,7 @@ const context = vm.createContext({
     apiPost: (path, body) => { posted.push({path, body}); return new Promise(resolve => {resolvePost = resolve;}); },
   }},
   document: {documentElement: {dataset: {scheme: "light"}},
-    getElementById: id => elements[id] ||= {innerHTML: "", textContent: "", hidden: false, dataset: {}},
+    getElementById: id => elements[id] ||= {innerHTML: "", textContent: "", hidden: false, dataset: {}, addEventListener() {}},
     addEventListener: (kind, fn) => { if (kind === "click") handlers.push(fn); },
     querySelector: () => null,
   },
