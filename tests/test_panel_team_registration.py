@@ -1,11 +1,12 @@
 import asyncio
+import json
 from datetime import datetime
 
 import pytest
 
 from test_server_team_flow import TZ
 from test_team_recovery import (
-    A, B, C, D, E, F, G, H, GROUP, OTHER_GROUP, by_uid, december, discover,
+    A, B, C, D, E, F, G, H, GROUP, OTHER_GROUP, by_uid, december, discover, restart_store,
 )
 from test_team_recovery import env as recovery_env  # noqa: F401
 
@@ -121,6 +122,26 @@ def test_registers_an_existing_cross_group_team_and_keeps_personal_routes(cross_
     result = register(env, group=GROUP)
     assert (result[0], result[2]) == ("error", 409)
     assert store.get_team(team["team_id"])["group_id"] == OTHER_GROUP
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_same_period_legacy_state_allows_team_registration(cross_group, explicit):
+    env = cross_group
+    legacy = env.plugin.store.snapshot()
+    assert legacy["activity_key"]
+    legacy.pop("suppressed_teams")
+    env.plugin.store.state_path.write_text(json.dumps(legacy), encoding="utf-8")
+    restart_store(env)
+    if explicit:
+        assert register(env)[0] == "json"
+    else:
+        for owner in (A, B, C, D):
+            credential(env, owner)
+        discover(env)
+    assert [(team["server_team_id"], team["group_id"]) for team in env.plugin.store.teams()] == [
+        (SERVER_ID, OTHER_GROUP if explicit else GROUP),
+    ]
+    assert env.context.sent == []
 
 
 @pytest.mark.parametrize("case", ["anonymous", "unbound", "other_bot", "bot_absent", "no_local_identity", "inactive"])

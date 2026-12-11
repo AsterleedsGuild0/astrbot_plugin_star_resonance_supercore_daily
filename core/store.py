@@ -750,6 +750,9 @@ class Store:
         self.state.setdefault("notices", {})
         self.state.setdefault("probes", {})
         self.state.setdefault("supercore_rewards", {})
+        if "suppressed_teams" not in self.state:
+            self.state["suppressed_teams"] = []
+            changed = True
         if "member_links" not in self.state:
             self.state["member_links"] = {}
             for team in self.state["teams"].values():
