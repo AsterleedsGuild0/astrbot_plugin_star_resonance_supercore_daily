@@ -186,8 +186,8 @@ assert.equal($("teams-search-bar").hidden, true);
 def test_team_move_retries_only_overview_after_the_move_is_confirmed():
     run_node(r'''
 (async () => {
-  const team = {team_id: "local/team-1", name: "示例队伍", group_id: "10001", platform_id: "bot",
-    server_team_id: "team-1", bound: true, day_index: 2, points: 1, done_today: 0, member_count: 0,
+  const team = {team_id: "t-1", name: "示例队伍", group_id: "10001", platform_id: "bot",
+    server_team_id: "s-1", bound: true, day_index: 2, points: 1, done_today: 0, member_count: 0,
     members: [], rewards: [], gifts: []};
   const bindings = [
     {platform_id: "bot", group_id: "10001", group_name: "原登记群"},
@@ -237,8 +237,8 @@ def test_team_move_retries_only_overview_after_the_move_is_confirmed():
 
   await saveTeamMove(form);
   assert.deepEqual(posts.map((entry) => JSON.parse(entry)), [
-    ["panel/teams/local%2Fteam-1/group", {from_group_id: "10001", group_id: "10002"}],
-    ["panel/teams/local%2Fteam-1/group", {from_group_id: "10001", group_id: "10002"}],
+    ["panel/teams/t-1/group", {from_group_id: "10001", group_id: "10002"}],
+    ["panel/teams/t-1/group", {from_group_id: "10001", group_id: "10002"}],
   ]);
   assert(content().includes("已迁移，但未能刷新小队列表"));
   assert(!content().includes("确认迁移"));
@@ -248,7 +248,7 @@ def test_team_move_retries_only_overview_after_the_move_is_confirmed():
   assert.equal($("teams-search").value, "");
   const destinationCard = content().split('data-group-key="bot/10002"')[1].split("</section>")[0];
   assert(destinationCard.includes('aria-expanded="true"'));
-  assert(destinationCard.includes('data-team="local/team-1"'));
+  assert(destinationCard.includes('data-team="t-1"'));
   assert.equal($("toast").textContent, "小队登记群已调整");
 })()
 ''')
@@ -292,13 +292,13 @@ def test_team_registration_selects_one_bot_group_and_retries_only_the_refresh():
   bridge.apiPost = (path, body) => {
     posts.push(JSON.stringify([path, body]));
     if (posts.length === 1) return new Promise((_, reject) => { rejectWrite = reject; });
-    return Promise.resolve({registered: true, team_id: "local-1"});
+    return Promise.resolve({registered: true, team_id: "t-1"});
   };
   bridge.apiGet = async (path) => {
     assert.equal(path, "panel/overview");
     if (++reads === 1) throw new Error("网络不可用");
     return {...state.overview, unregistered_teams: [], teams: [{
-      team_id: "local-1", server_team_id: candidate.server_team_id, name: candidate.name,
+      team_id: "t-1", server_team_id: candidate.server_team_id, name: candidate.name,
       platform_id: "bot-b", group_id: "10002", bound: true, day_index: 2, points: 1,
       done_today: 0, member_count: 0, members: [], rewards: [], gifts: [],
     }]};
@@ -332,7 +332,7 @@ def test_team_registration_selects_one_bot_group_and_retries_only_the_refresh():
   assert(!content().includes("待登记小队"));
   const destination = content().split('data-group-key="bot-b/10002"')[1].split("</section>")[0];
   assert(destination.includes('aria-expanded="true"'));
-  assert(destination.includes('data-team="local-1"'));
+  assert(destination.includes('data-team="t-1"'));
   assert.equal($("toast").textContent, "小队已登记并挂靠");
 })()
 ''')
