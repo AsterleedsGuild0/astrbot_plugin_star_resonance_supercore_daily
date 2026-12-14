@@ -21,7 +21,9 @@ const context = vm.createContext({
   window: {matchMedia: () => ({matches: false}), AstrBotPluginPage: {}},
   document: {
     documentElement: {dataset: {scheme: "light"}},
-    getElementById: id => elements[id] ||= {innerHTML: "", textContent: "", hidden: false, dataset: {}},
+    getElementById: id => elements[id] ||= Object.assign(new EventTarget(), {
+      innerHTML: "", textContent: "", hidden: false, dataset: {},
+    }),
     addEventListener: (kind, fn) => { if (kind === "click") handlers.push(fn); },
     querySelector: selector => ({focus: () => focused.push(selector)}),
   },
